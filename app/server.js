@@ -261,6 +261,7 @@ const routes = {
       noVideos: all.filter((u) => u.fetchedAt && !u.videos?.length).length,
       failed: all.filter((u) => u.status === 'fail').length,
       missing: all.filter((u) => !u.fetchedAt).length,
+      special: all.filter((u) => u.special).length,
     };
 
     let ups = all;
@@ -268,6 +269,7 @@ const routes = {
     else if (filter === 'noVideos') ups = all.filter((u) => u.fetchedAt && !u.videos?.length);
     else if (filter === 'failed') ups = all.filter((u) => u.status === 'fail');
     else if (filter === 'missing') ups = all.filter((u) => !u.fetchedAt);
+    else if (filter === 'special') ups = all.filter((u) => u.special);
 
     const kw = String(q || '').trim().toLowerCase();
     if (kw) {
@@ -292,6 +294,7 @@ const routes = {
       status: u.status || '',
       fans: u.fans ?? null,
       origTag: u.origTag || 0,
+      special: !!u.special,
       fetchedMode: u.fetchedMode || '',
       error: u.error || '',
     }));

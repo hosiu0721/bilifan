@@ -124,12 +124,15 @@ eq('期望视频数 = 最近 + 热门', normalizeTarget({ recentN: 3, hotN: 4 })
     up({ mid: 4, special: true, videos: [] }),
   ];
   const r = planAll(ups, normalizeTarget({ mode: 'full' }));
-  eq('全抓 1 个', r.stats.full, 1);
+  eq('全抓 2 个（含特别关注）', r.stats.full, 2);
   eq('补抓 1 个', r.stats.fill, 1);
   eq('跳过 1 个', r.stats.skip, 1);
-  eq('特别关注不参与', r.stats.total, 3);
+  eq('特别关注也进入计划', r.stats.total, 4);
   ok('全抓排在补抓前面', r.items[0].plan.action === 'full');
-  ok('摘要能给人看', /全抓 1 个/.test(r.stats.summary));
+  ok('摘要能给人看', /全抓 2 个/.test(r.stats.summary));
+  // 特别关注只是不写回，不等于不抓 —— 之前搞混过，导致这些 UP 永远没数据
+  ok('特别关注的动作是 full', r.items.find((i) => i.up.mid === 4)?.plan.action === 'full');
+  ok('特别关注不会被跳过', r.items.some((i) => i.up.special));
 
   const capped = planAll(ups, normalizeTarget({ mode: 'full' }), { limit: 1 });
   eq('limit 生效', capped.items.length, 1);

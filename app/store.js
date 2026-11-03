@@ -191,7 +191,6 @@ export class Store {
     const now = Date.now();
     const ttlMs = ttlHours * 3600e3;
     let list = this.listUps().filter((u) => {
-      if (u.special) return false;
       const hasVideos = Array.isArray(u.videos) && u.videos.length > 0;
       const fresh = ttlHours > 0 ? u.fetchedAt && now - u.fetchedAt < ttlMs : !!u.fetchedAt;
       if (hasVideos && fresh) return false;
@@ -278,7 +277,7 @@ export class Store {
       failed,
       empty: ups.filter((u) => u.status === 'empty').length,
       // 待抓 = 从没抓过（特别关注按设计不参与，不算）
-      pending: ups.filter((u) => !u.fetchedAt && !u.special).length,
+      pending: ups.filter((u) => !u.fetchedAt).length,
       // 抓过但确实没有投稿（空号/注销/纯动态 UP）
       noVideos: ups.filter((u) => u.fetchedAt && !u.videos?.length).length,
       videos,

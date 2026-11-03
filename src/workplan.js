@@ -96,7 +96,7 @@ export function planAll(ups, target, { ttlHours = 0, limit = 0, now = Date.now()
 
   for (const up of ups) {
     if (only && !only.has(up.mid)) continue;
-    if (up.special) continue; // 特别关注不参与分组整理
+    // 特别关注（tagid = -10）只是不参与写回，抓取照常 —— 否则这些 UP 永远没有数据
     considered += 1;
 
     const p = planWork(up, target, { ttlHours, now });

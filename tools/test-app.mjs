@@ -41,19 +41,21 @@ const mkCrawler = (opts) =>
 
   eq('同步后收录 3 个 UP', s.listUps().length, 3);
   ok('特别关注被标记', s.getUp(102).special);
-  eq('特别关注不进待抓队列', s.pendingUps().length, 2);
+  // 特别关注只是不参与写回，抓取照常 —— 否则这些 UP 永远没有数据
+  eq('特别关注也要进待抓队列', s.pendingUps().length, 3);
 
   s.saveUpVideos(100, { videos: [{ bvid: 'BV1', title: 't', play: 1, tags: ['x'] }] });
-  eq('存了视频后不再待抓', s.pendingUps().length, 1);
+  eq('存了视频后不再待抓', s.pendingUps().length, 2);
   eq('有视频的 UP 状态为 ok', s.getUp(100).status, 'ok');
 
   // 抓过但没投稿 ≠ 待抓
   s.saveUpVideos(101, { videos: [] });
-  eq('抓过但没投稿不算待抓', s.stats().pending, 0);
+  eq('抓过但没投稿不算待抓', s.stats().pending, 1); // 只剩特别关注那个没抓
   eq('抓过但没投稿单独计数', s.stats().noVideos, 1);
 
   s.failUp(101, '请求超时', -992);
-  eq('失败后仍在待抓队列（要重试）', s.pendingUps().length, 1);
+  // 用「在不在队列里」判断，别用总数（队列里还有别的 UP）
+  ok('失败后仍在待抓队列（要重试）', s.pendingUps().some((u) => u.mid === 101));
   eq('失败状态记录', s.getUp(101).status, 'fail');
 
   // 取关

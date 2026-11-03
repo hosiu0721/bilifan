@@ -649,7 +649,7 @@ async function loadData(page) {
 
 function renderDataList(r) {
   const c = r.counts;
-  $('#dataStat').textContent = `共 ${c.all} 个 · 有视频 ${c.withVideos} · 无视频 ${c.noVideos} · 失败 ${c.failed} · 未抓 ${c.missing}`;
+  $('#dataStat').textContent = `共 ${c.all} 个 · 有视频 ${c.withVideos} · 无视频 ${c.noVideos} · 失败 ${c.failed} · 未抓 ${c.missing} · 特别关注 ${c.special}`;
   $('#dataCount').textContent = `${r.total} 个匹配`;
 
   if (!r.items.length) {
@@ -685,7 +685,7 @@ function dataRow(u) {
     <div class="data-row">
       ${u.face ? `<img class="avatar" src="${esc(u.face)}" alt="" loading="lazy">` : '<div class="avatar placeholder"></div>'}
       <div style="min-width:0;flex:1">
-        <div class="up-name">${esc(u.uname)}</div>
+        <div class="up-name">${esc(u.uname)}${u.special ? '<span class="badge" style="margin-left:6px">特别关注</span>' : ''}</div>
         <div class="up-sub">${esc(sub)}</div>
         ${u.error ? `<div class="up-sub err-text">${esc(u.error)}</div>` : ''}
       </div>

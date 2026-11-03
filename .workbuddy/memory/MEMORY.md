@@ -105,3 +105,13 @@ node tools/test-api.mjs && node tools/test-classify.mjs && node tools/test-plan.
 - 已打标签 `v0.4.0`
 
 注意：这个仓库有另一条线在并行改同一批文件，git 能让冲突显式暴露，别用 `checkout --ours/--theirs` 粗暴覆盖。
+
+## 特别关注（tagid = -10）的语义
+
+**抓取照常，只在写回时跳过。** 这两件事曾经被我搞混过一次：
+`planAll` 里写了 `if (up.special) continue`，导致 14 个特别关注里 11 个永远没有数据
+（表现为「所有未抓过的 UP 都在特别关注里」）。
+
+- 抓取：`src/workplan.js` 不排除 special
+- 写回：`src/plan.js` 的 `special` 集合里排除（B 站不允许把特别关注直接塞进普通分组）
+- 统计：`stats().pending` 包含 special

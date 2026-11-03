@@ -2,6 +2,35 @@
 
 > 另有一个**桌面版**（Electron，适合长时间抓取）：见 [app/README.md](app/README.md)。
 
+## 版本管理
+
+用 git。仓库里只放源码，构建产物和抓取数据都在 `.gitignore` 里：
+
+```
+node_modules/  releases/  dist/  build/  data/  *.zip
+```
+
+**提交规范**：`类型: 简述`，类型用 feat / fix / refactor / docs / chore。
+
+```bash
+git add -A
+git commit -m "fix: 空间链接改为 /upload/video"
+```
+
+**改 `src/` 必须跑测试**——那是两端共用的引擎：
+
+```bash
+node tools/test-classify.mjs && node tools/test-workplan.mjs && node tools/test-fill.mjs
+```
+
+**回退**：
+
+```bash
+git log --oneline                 # 找目标提交
+git checkout v0.4.0 -- app/ui/app.js   # 只回退某个文件
+git revert <commit>               # 撤销某次提交
+```
+
 ## 两条路线同时推进
 
 插件版和桌面版**并行维护**，不是替代关系：

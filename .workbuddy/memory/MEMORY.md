@@ -93,3 +93,15 @@ node tools/test-api.mjs && node tools/test-classify.mjs && node tools/test-plan.
 - jsdom 装在 `C:/Users/Administrator/.workbuddy/binaries/node/workspace`
 - 截图验证用本机 Edge：`/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe --headless=new --screenshot`
 - 本机出口 IP 曾被 B 站风控（-412），无法在本机验证真实接口连通性，只能靠用户浏览器验收
+
+## 版本管理
+
+已启用 git（2026-11-03 起）。**新功能先建分支，改动前先 `git status`**。
+
+- 只跟踪源码；`node_modules/ releases/ dist/ build/ data/ *.zip` 全部忽略
+- 发布产物在 `releases/<版本>-<时间戳>/`，不进仓库
+- 提交规范：`类型: 简述`（feat / fix / refactor / docs / chore）
+- **改 `src/` 必须跑对应测试**（两端共用引擎）
+- 已打标签 `v0.4.0`
+
+注意：这个仓库有另一条线在并行改同一批文件，git 能让冲突显式暴露，别用 `checkout --ours/--theirs` 粗暴覆盖。

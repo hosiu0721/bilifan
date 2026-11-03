@@ -1,0 +1,190 @@
+/**
+ * channel.js — 数据通道（Playwright 驱动本机 Edge）
+ *
+ * 和浏览器插件的取舍：
+ *   插件  = 借用用户日常浏览器的登录态，最省事，但受 MV3 生命周期折磨
+ *   本方案 = 独立 profile 的 Edge，登录一次，之后长期驻留；进程活着任务就活着
+ *
+ * 为什么不直接用 Node 的 fetch：B 站的鉴权靠 Cookie + 浏览器指纹 + 同源来源，
+ * 在页面里发请求才天然具备这三样，和插件版本走的是同一条路。
+ */
+
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { SRC_DIR, APP_DIR } from './paths.js';
+
+/** 把 ESM 源码变成可直接 eval 的普通脚本 */
+function stripEsm(src) {
+  return src
+    .replace(/^export\s+default\s+/gm, '')
+    .replace(/^export\s+(?=(const|let|var|function|class|async\s+function))/gm, '')
+    .replace(/^export\s*\{[^}]*\}\s*;?\s*$/gm, '');
+}
+
+function buildBundle() {
+  const biliApi = readFileSync(join(SRC_DIR, 'bili-api.js'), 'utf8');
+  const fetchUp = readFileSync(join(SRC_DIR, 'fetch-up.js'), 'utf8');
+  const inpage = readFileSync(join(APP_DIR, 'inpage.js'), 'utf8');
+  return `${stripEsm(biliApi)}\n${stripEsm(fetchUp)}\n${inpage}`;
+}
+
+const log = (...a) => console.log('[channel]', ...a);
+
+let _pw = null;
+async function playwright() {
+  if (!_pw) {
+    try {
+      _pw = await import('playwright-core');
+    } catch (e) {
+      throw new Error('未安装 playwright-core（仅在非 Electron 模式下需要）：' + e.message);
+    }
+  }
+  return _pw;
+}
+
+/**
+ * 通道工厂：Electron 里用内嵌窗口，纯 Node 下退回 Playwright 驱动本机 Edge。
+ * 两者对外契约完全一致：launch / call / login / close。
+ */
+export async function createChannel({ dataDir, headless = true } = {}) {
+  if (process.versions.electron) {
+    const { ElectronChannel } = await import('./channel-electron.js');
+    return new ElectronChannel({ show: false });
+  }
+  return new Channel({ profileDir: join(dataDir ?? '.', 'profile'), headless });
+}
+
+export class Channel {
+  constructor({ profileDir, headless = true } = {}) {
+    this.profileDir = profileDir;
+    this.headless = headless;
+    this.ctx = null;
+    this.page = null;
+    this._bundle = null;
+  }
+
+  async launch() {
+    if (this.ctx) return this;
+    const { chromium } = await playwright();
+    this.ctx = await chromium.launchPersistentContext(this.profileDir, {
+      channel: 'msedge',
+      headless: this.headless,
+      viewport: { width: 1280, height: 860 },
+      args: [
+        '--no-first-run',
+        '--no-default-browser-check',
+        // 尽量贴近真实用户环境，减少被判定为自动化的概率
+        '--disable-blink-features=AutomationControlled',
+      ],
+    });
+    this.ctx.setDefaultTimeout(45000);
+    this.page = this.ctx.pages()[0] ?? (await this.ctx.newPage());
+    await this.page.goto('https://www.bilibili.com/', { waitUntil: 'domcontentloaded', timeout: 45000 });
+    await this.inject();
+    log('已启动数据通道');
+    return this;
+  }
+
+  /** 注入命令层；页面被导航/刷新后需要重新注入 */
+  async inject() {
+    this._bundle ??= buildBundle();
+    await this.page.evaluate((code) => {
+      // eslint-disable-next-line no-eval
+      (0, eval)(code);
+    }, this._bundle);
+    const ok = await this.page.evaluate(() => !!window.__bfReady);
+    if (!ok) throw new Error('注入失败：页面未挂载命令层');
+    return this;
+  }
+
+  async ensurePage() {
+    if (!this.ctx) await this.launch();
+    if (this.page.isClosed()) {
+      this.page = await this.ctx.newPage();
+      await this.page.goto('https://www.bilibili.com/', { waitUntil: 'domcontentloaded' });
+    }
+    const ready = await this.page.evaluate(() => !!window.__bfReady).catch(() => false);
+    if (!ready) await this.inject();
+    return this.page;
+  }
+
+  /** 与插件版 helper 完全一致的调用契约：返回 data 或抛 {code,message} */
+  async call(cmd, args = {}, { retry = 1 } = {}) {
+    let lastErr;
+    for (let i = 0; i <= retry; i++) {
+      try {
+        await this.ensurePage();
+        const res = await this.page.evaluate(([c, a]) => window.__bfCall(c, a), [cmd, args]);
+        if (!res) throw Object.assign(new Error('页面无响应'), { code: -993 });
+        if (!res.ok) {
+          const err = new Error(res.error?.message || '请求失败');
+          err.code = res.error?.code;
+          throw err;
+        }
+        return res.data;
+      } catch (e) {
+        lastErr = e;
+        // 未登录 / 参数错误不重试
+        if ([-101, -111, -400, -404].includes(e.code)) throw e;
+        if (i < retry) {
+          log(`调用失败，重建页面后重试：${cmd} · ${e.message}`);
+          await this.hardReset();
+        }
+      }
+    }
+    throw lastErr;
+  }
+
+  /** 页面级重建：关掉旧页开新页，比 reload 更能摆脱卡死状态 */
+  async hardReset() {
+    try {
+      if (this.page && !this.page.isClosed()) await this.page.close();
+    } catch {}
+    try {
+      this.page = await this.ctx.newPage();
+      await this.page.goto('https://www.bilibili.com/', { waitUntil: 'domcontentloaded', timeout: 45000 });
+      await this.inject();
+    } catch (e) {
+      log('重建页面失败', e.message);
+    }
+  }
+
+  /** 打开有头窗口让用户登录（首次使用） */
+  static async loginWindow(profileDir) {
+    const { chromium } = await playwright();
+    const ctx = await chromium.launchPersistentContext(profileDir, {
+      channel: 'msedge',
+      headless: false,
+      viewport: { width: 1280, height: 860 },
+      args: ['--no-first-run', '--no-default-browser-check'],
+    });
+    const page = ctx.pages()[0] ?? (await ctx.newPage());
+    await page.goto('https://passport.bilibili.com/login', { waitUntil: 'domcontentloaded' });
+    return { ctx, page };
+  }
+
+  async login() {
+    await this.close();
+    const { ctx, page } = await Channel.loginWindow(this.profileDir);
+    const started = Date.now();
+    let ok = false;
+    while (Date.now() - started < 10 * 60 * 1000) {
+      await new Promise((r) => setTimeout(r, 1000));
+      const logged = await page.evaluate(() => /DedeUserID=\d+/.test(document.cookie)).catch(() => false);
+      if (logged) { ok = true; break; }
+      if (page.isClosed()) break;
+    }
+    await new Promise((r) => setTimeout(r, 1200));
+    await ctx.close().catch(() => {});
+    return { loggedIn: ok };
+  }
+
+  async close() {
+    try {
+      await this.ctx?.close();
+    } catch {}
+    this.ctx = null;
+    this.page = null;
+  }
+}

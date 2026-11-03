@@ -1,0 +1,117 @@
+// 构建可分发桌面程序：把 app/ 与共享 src/ 组装进一个包，再交给 electron-packager
+import { packager } from '@electron/packager';
+import { readFileSync, writeFileSync, mkdirSync, cpSync, rmSync, existsSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const APP = dirname(fileURLToPath(import.meta.url));
+const ROOT = join(APP, '..');
+const pkg = JSON.parse(readFileSync(join(APP, 'package.json'), 'utf8'));
+const BUILD = join(ROOT, 'build');
+// 输出到带时间戳的目录：程序运行时 exe 被占用，固定目录会让构建直接失败
+const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12);
+const DIST = process.env.BF_OUT || join(ROOT, 'releases', `${pkg.version}-${stamp}`);
+
+const APP_FILES = [
+  'server.js',
+  'crawler.js',
+  'store.js',
+  'channel.js',
+  'channel-electron.js',
+  'inpage.js',
+  'login.js',
+  'paths.js',
+  'ui',
+  'electron',
+];
+
+
+const electronVersion = JSON.parse(readFileSync(join(APP, 'node_modules/electron/package.json'), 'utf8')).version;
+
+console.log(`[build] Electron ${electronVersion} · v${pkg.version}`);
+
+/* 1. 清空并组装 */
+rmSync(BUILD, { recursive: true, force: true });
+mkdirSync(BUILD, { recursive: true });
+
+for (const f of APP_FILES) {
+  const from = join(APP, f);
+  if (!existsSync(from)) throw new Error(`缺少文件：${f}`);
+  cpSync(from, join(BUILD, f), { recursive: true });
+}
+
+// 共享引擎：打包后与 app 文件同级
+cpSync(join(ROOT, 'src'), join(BUILD, 'src'), { recursive: true });
+
+// 包内 package.json：只要最小信息，不要 devDependencies
+writeFileSync(
+  join(BUILD, 'package.json'),
+  JSON.stringify(
+    {
+      name: 'bilifan-app',
+      productName: pkg.productName,
+      version: pkg.version,
+      description: pkg.description,
+      type: 'module',
+      main: 'electron/main.js',
+    },
+    null,
+    2
+  )
+);
+
+const files = [
+  'server.js',
+  'crawler.js',
+  'store.js',
+  'channel.js',
+  'channel-electron.js',
+  'inpage.js',
+  'login.js',
+  'paths.js',
+  'package.json',
+  'ui/**',
+  'electron/**',
+  'src/**',
+];
+console.log(`[build] 已组装 ${files.length} 类文件 → build/`);
+
+/* 2. 打包 */
+try {
+  rmSync(DIST, { recursive: true, force: true });
+} catch (e) {
+  console.error('');
+  console.error('[build] 无法清空 dist —— 程序很可能正在运行，exe 被占用。');
+  console.error('[build] 请先关掉「B站关注整理器」窗口再重新构建。');
+  process.exit(1);
+}
+let out;
+try {
+  out = await packager({
+  dir: BUILD,
+  out: DIST,
+  name: 'BiliFollowing',
+  executableName: 'BiliFollowing',
+  appVersion: pkg.version,
+  platform: 'win32',
+  arch: 'x64',
+  asar: true,
+  overwrite: true,
+  prune: true,
+  ignore: [/^\/data/, /^\/\.git/],
+  win32metadata: {
+    CompanyName: 'local',
+    FileDescription: pkg.description || 'B站关注整理器',
+    ProductName: pkg.productName || 'B站关注整理器',
+    InternalName: 'BiliFollowing',
+    OriginalFilename: 'BiliFollowing.exe',
+  },
+  electronVersion,
+  });
+} catch (e) {
+  console.error('[build] 打包失败：' + e.message);
+  console.error('[build] 如果是 EBUSY/EPERM，请先关闭正在运行的程序。');
+  process.exit(1);
+}
+
+console.log(`[build] 输出：${out.join(', ')}`);

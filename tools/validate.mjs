@@ -1,0 +1,96 @@
+// 静态校验：manifest 完整性 + DOM 引用一致性 + HTML 结构
+import { readFileSync, existsSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const read = (p) => readFileSync(join(ROOT, p), 'utf8');
+
+let pass = 0, fail = 0;
+const ok = (name, cond, extra = '') => {
+  cond ? pass++ : fail++;
+  console.log(`${cond ? '✅' : '❌'} ${name}${cond ? '' : `  ${extra}`}`);
+};
+
+/* ---------- manifest ---------- */
+const manifest = JSON.parse(read('manifest.json'));
+ok('manifest 版本 3', manifest.manifest_version === 3);
+ok('manifest 有 name/version', !!manifest.name && /^\d+\.\d+\.\d+$/.test(manifest.version));
+
+const refs = [
+  manifest.background?.service_worker,
+  manifest.action?.default_popup,
+  ...Object.values(manifest.action?.default_icon ?? {}),
+  ...Object.values(manifest.icons ?? {}),
+  ...(manifest.content_scripts ?? []).flatMap((c) => c.js ?? []),
+  ...(manifest.web_accessible_resources ?? []).flatMap((r) => r.resources ?? []),
+].filter(Boolean);
+
+for (const r of refs) ok(`文件存在：${r}`, existsSync(join(ROOT, r)));
+
+ok('content_scripts 覆盖 bilibili', (manifest.content_scripts ?? []).some((c) => (c.matches ?? []).some((m) => m.includes('bilibili'))));
+ok('host_permissions 覆盖 bilibili', (manifest.host_permissions ?? []).some((h) => h.includes('bilibili')));
+ok('web_accessible 暴露 bili-api.js', JSON.stringify(manifest.web_accessible_resources).includes('bili-api.js'));
+
+/* ---------- HTML 结构 ---------- */
+const html = read('ui/workbench.html');
+const htmlIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
+const dupIds = [...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
+const dupes = dupIds.filter((id, i) => dupIds.indexOf(id) !== i);
+ok('HTML 无重复 id', dupes.length === 0, `重复：${[...new Set(dupes)].join(',')}`);
+
+for (const m of html.matchAll(/(?:href|src)="([^"]+)"/g)) {
+  const p = m[1];
+  if (/^(https?:|#|data:)/.test(p)) continue;
+  ok(`HTML 引用存在：${p}`, existsSync(join(ROOT, 'ui', p)));
+}
+
+ok('workbench 用 module 脚本', /<script type="module" src="workbench\.js">/.test(html));
+ok('声明了 UTF-8', /charset="utf-8"/i.test(html));
+
+/* ---------- JS ↔ DOM 引用一致性 ---------- */
+const jsFiles = ['ui/workbench.js', 'ui/popup.js'];
+const selectorIds = new Map();
+for (const f of jsFiles) {
+  const src = read(f);
+  const found = new Set();
+  for (const m of src.matchAll(/\$\('#([A-Za-z0-9_-]+)'\)/g)) found.add(m[1]);
+  for (const m of src.matchAll(/getElementById\('([A-Za-z0-9_-]+)'\)/g)) found.add(m[1]);
+  selectorIds.set(f, found);
+}
+
+const htmlOf = (f) => (f.includes('popup') ? read('ui/popup.html') : html);
+// 抽屉/卡片等动态渲染的节点，其 id 写在 JS 模板字符串里，也算已定义
+const dynamicIds = new Set(
+  jsFiles.flatMap((f) => [
+    ...[...read(f).matchAll(/\bid="([A-Za-z0-9_-]+)"/g)].map((m) => m[1]),
+    ...[...read(f).matchAll(/\.id = '([A-Za-z0-9_-]+)'/g)].map((m) => m[1]),
+  ])
+);
+for (const [f, ids] of selectorIds) {
+  const doc = htmlOf(f);
+  const docIds = new Set([...doc.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
+  const missing = [...ids].filter((id) => !docIds.has(id) && !dynamicIds.has(id));
+  ok(`${f} 引用的 DOM id 全部存在`, missing.length === 0, `缺失：${missing.join(', ')}`);
+}
+
+// 动态拼接的 id（如 #panel-N）单独确认
+for (const n of [1, 2, 3]) ok(`panel-${n} 存在`, htmlIds.has(`panel-${n}`));
+
+/* ---------- 事件绑定目标存在 ---------- */
+const wb = read('ui/workbench.js');
+const clicked = [...wb.matchAll(/\$\('#([A-Za-z0-9_-]+)'\)\.addEventListener/g)].map((m) => m[1]);
+const notInHtml = [...new Set(clicked)].filter((id) => !htmlIds.has(id) && !dynamicIds.has(id));
+ok('addEventListener 目标都存在', notInHtml.length === 0, `缺失：${notInHtml.join(', ')}`);
+
+/* ---------- 关键安全/健壮性 ---------- */
+ok('用户数据统一转义（存在 esc 函数）', /const esc = /.test(wb) && wb.split('esc(').length > 20);
+ok('写回前有二次确认复选框', /wbConfirm/.test(wb));
+ok('写回按批次限速', /BATCH_SIZE/.test(wb) && /BATCH_DELAY/.test(wb));
+ok('分组上限已做校验', /MAX_GROUPS/.test(wb));
+ok('CSRF 缺失会拦截', /csrf/.test(read('src/bili-api.js')));
+ok('未登录会拦截', /isLogin/.test(read('src/bili-api.js')));
+ok('无硬编码密钥', !/SESSDATA\s*=\s*['"][A-Za-z0-9%]/.test(wb + read('src/helper.js')));
+
+console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
+if (fail) process.exit(1);

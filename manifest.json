@@ -1,0 +1,42 @@
+{
+  "manifest_version": 3,
+  "name": "B站关注整理器",
+  "version": "1.4.2",
+  "description": "按最近视频与高播放视频的标题、标签给已关注 UP 分类，支持自动提取标签，预览确认后可写回关注分组。",
+  "minimum_chrome_version": "110",
+  "permissions": ["storage", "tabs"],
+  "host_permissions": ["*://*.bilibili.com/*"],
+  "background": {
+    "service_worker": "src/background.js"
+  },
+  "action": {
+    "default_title": "B站关注整理器",
+    "default_popup": "ui/popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.bilibili.com/*", "https://space.bilibili.com/*"],
+      "js": ["src/helper.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["src/bili-api.js", "src/fetch-up.js"],
+      "matches": ["https://www.bilibili.com/*", "https://space.bilibili.com/*"]
+    }
+  ]
+}

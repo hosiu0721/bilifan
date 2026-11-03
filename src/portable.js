@@ -1,0 +1,182 @@
+/**
+ * portable.js — 可移植数据包（插件 ⇄ 应用 互导）
+ *
+ * 为什么要单独定格式：两条产品线同时推进，用户会在两边切换。
+ * 抓一次数据要好几十分钟，不能让数据只能活在某个宿主里。
+ *
+ * 合并原则（默认，偏保守）：
+ *   - UP 数据按 mid 对齐，谁的数据新用谁（fetchedAt 大的胜出）
+ *   - 手动归属**默认不覆盖**本地已有值（那是人工判断，不该被导入冲掉）
+ *   - 分类标准只在本地为空时采用对方的
+ * 这些都是纯函数，可以单测 —— 合并逻辑写错会静默毁掉用户几小时的工作。
+ */
+
+export const SCHEMA = 'bilifan/1';
+
+const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+
+/** 把任意来源的 UP 记录规范化成统一形状 */
+export function normalizeUp(u) {
+  if (!u || u.mid == null) return null;
+  const videos = Array.isArray(u.videos) ? u.videos : [];
+  return {
+    mid: num(u.mid),
+    uname: String(u.uname ?? ''),
+    face: String(u.face ?? ''),
+    sign: String(u.sign ?? ''),
+    origTag: num(u.origTag),
+    special: !!u.special || num(u.origTag) === -10,
+    videos: videos
+      .filter((v) => v && v.bvid)
+      .map((v) => ({
+        bvid: String(v.bvid),
+        title: String(v.title ?? ''),
+        play: num(v.play),
+        pubdate: num(v.pubdate),
+        tname: String(v.tname ?? ''),
+        source: v.source === 'recent' ? 'recent' : 'hot',
+        tags: Array.isArray(v.tags) ? v.tags.filter(Boolean).map(String) : [],
+      })),
+    fetchedAt: num(u.fetchedAt ?? u.ts),
+    status: u.status || (videos.length ? 'ok' : 'pending'),
+  };
+}
+
+/**
+ * 组装数据包
+ * @param {object} src { account, followings, ups, categories, assignments, source }
+ */
+export function buildBundle({ account = null, followings = null, ups = [], categories = [], assignments = {}, source = 'unknown' } = {}) {
+  const list = (Array.isArray(ups) ? ups : Object.values(ups))
+    .map(normalizeUp)
+    .filter(Boolean);
+
+  return {
+    schema: SCHEMA,
+    exportedAt: new Date().toISOString(),
+    source,
+    account: account ? { mid: num(account.mid), uname: String(account.uname ?? ''), face: String(account.face ?? '') } : null,
+    followings: followings
+      ? {
+          total: num(followings.total),
+          pages: num(followings.pages),
+          ts: num(followings.ts),
+          list: (followings.list ?? []).map((u) => ({
+            mid: num(u.mid),
+            uname: String(u.uname ?? ''),
+            face: String(u.face ?? ''),
+            sign: String(u.sign ?? ''),
+            mtime: num(u.mtime),
+            tag: u.tag ?? null,
+          })),
+        }
+      : null,
+    ups: list,
+    categories: (categories ?? []).map((c) => ({
+      name: String(c.name ?? ''),
+      keywords: Array.isArray(c.keywords) ? c.keywords.map(String) : [String(c.name ?? '')],
+    })),
+    assignments: Object.fromEntries(Object.entries(assignments ?? {}).map(([k, v]) => [String(k), String(v)])),
+  };
+}
+
+export function validateBundle(obj) {
+  if (!obj || typeof obj !== 'object') return { ok: false, error: '文件内容不是对象' };
+  if (obj.schema !== SCHEMA) {
+    return { ok: false, error: `数据包版本不匹配（期望 ${SCHEMA}，实际 ${obj.schema ?? '无'}）` };
+  }
+  if (!Array.isArray(obj.ups)) return { ok: false, error: '缺少 ups 数组' };
+  if (obj.ups.length > 20000) return { ok: false, error: 'UP 数量异常（>20000），拒绝导入' };
+  return { ok: true };
+}
+
+/**
+ * 合并：把 incoming 并进 current，返回新数据 + 统计
+ * @param {object} current { ups: {mid: rec} | [], followings, categories, assignments }
+ * @param {object} bundle 已通过 validateBundle 的数据包
+ * @param {object} opts { preferNewer=true, overwriteAssignments=false, overwriteCategories=false }
+ */
+export function mergeBundle(current = {}, bundle = {}, opts = {}) {
+  const { preferNewer = true, overwriteAssignments = false, overwriteCategories = false } = opts;
+
+  const curUps = Array.isArray(current.ups) ? Object.fromEntries(current.ups.map((u) => [num(u.mid), u])) : { ...(current.ups ?? {}) };
+  const stats = { addedUps: 0, updatedUps: 0, keptUps: 0, addedVideos: 0, addedAssignments: 0, keptAssignments: 0 };
+
+  for (const raw of bundle.ups ?? []) {
+    const inc = normalizeUp(raw);
+    if (!inc) continue;
+    const cur = curUps[inc.mid];
+
+    if (!cur) {
+      curUps[inc.mid] = inc;
+      stats.addedUps += 1;
+      stats.addedVideos += inc.videos.length;
+      continue;
+    }
+
+    const curAt = num(cur.fetchedAt ?? cur.ts);
+    const incAt = inc.fetchedAt;
+    const curHasVideos = (cur.videos?.length ?? 0) > 0;
+    // 本地没数据时无条件采用对方；都有数据时按时间裁决
+    const takeIncoming = !curHasVideos || (preferNewer ? incAt > curAt : true);
+
+    if (takeIncoming) {
+      const before = cur.videos?.length ?? 0;
+      curUps[inc.mid] = { ...cur, ...inc, special: inc.special || cur.special, origTag: cur.origTag || inc.origTag };
+      stats.updatedUps += 1;
+      stats.addedVideos += Math.max(0, inc.videos.length - before);
+    } else {
+      // 保留本地：但补上本地空着的元信息
+      curUps[inc.mid] = {
+        ...cur,
+        uname: cur.uname || inc.uname,
+        face: cur.face || inc.face,
+        sign: cur.sign || inc.sign,
+      };
+      stats.keptUps += 1;
+    }
+  }
+
+  const assignments = { ...(current.assignments ?? {}) };
+  for (const [mid, cat] of Object.entries(bundle.assignments ?? {})) {
+    if (!cat) continue;
+    if (assignments[mid] === undefined) {
+      assignments[mid] = cat;
+      stats.addedAssignments += 1;
+    } else if (overwriteAssignments) {
+      assignments[mid] = cat;
+      stats.updatedAssignments = (stats.updatedAssignments ?? 0) + 1;
+    } else {
+      stats.keptAssignments += 1;
+    }
+  }
+
+  const curCats = current.categories ?? [];
+  const categories = curCats.length && !overwriteCategories ? curCats : (bundle.categories?.length ? bundle.categories : curCats);
+
+  const curFol = current.followings;
+  const incFol = bundle.followings;
+  const followings = !incFol?.list?.length
+    ? curFol
+    : !curFol?.list?.length || num(incFol.ts) > num(curFol.ts)
+      ? incFol
+      : curFol;
+
+  return { data: { ups: curUps, followings, categories, assignments }, stats };
+}
+
+/** 给 UI 用的摘要：导入导出前后都能拿这个显示"有多少东西" */
+export function summarizeBundle(bundle = {}) {
+  const ups = Array.isArray(bundle.ups) ? bundle.ups : [];
+  const videos = ups.reduce((n, u) => n + (Array.isArray(u.videos) ? u.videos.length : 0), 0);
+  return {
+    ups: ups.length,
+    withVideos: ups.filter((u) => Array.isArray(u.videos) && u.videos.length > 0).length,
+    videos,
+    categories: Array.isArray(bundle.categories) ? bundle.categories.length : 0,
+    assignments: Object.keys(bundle.assignments ?? {}).length,
+    followings: bundle.followings?.list?.length ?? 0,
+    exportedAt: bundle.exportedAt ?? '',
+    source: bundle.source ?? 'unknown',
+  };
+}

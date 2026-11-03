@@ -1,0 +1,23 @@
+{
+  "name": "bilifan-app",
+  "productName": "B站关注整理器",
+  "private": true,
+  "type": "module",
+  "version": "0.2.0",
+  "description": "按视频标题与标签给已关注 UP 分类，可写回关注分组",
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "electron .",
+    "smoke": "electron . --smoke",
+    "start:node": "node server.js",
+    "login": "node login.js",
+    "login:node": "node login.js",
+    "build": "node build.mjs"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@electron/packager": "^20.3.0",
+    "electron": "^45.0.0",
+    "playwright-core": "^1.64.1"
+  }
+}

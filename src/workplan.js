@@ -1,0 +1,142 @@
+/**
+ * workplan.js — 抓取计划（纯函数）
+ *
+ * 解决的问题：已经用低强度抓过一遍，再切高强度时不该整条重抓。
+ *
+ *   有数据的 UP  → 只补「目标强度要求、但本地缺」的部分（补标签 / 补分区 / 补真正的热门池）
+ *   没数据的 UP  → 全抓
+ *   已经达标的    → 跳过
+ *
+ * 数据默认永久保存：除了显式设置过期、或用户主动重抓，否则不会因为"放久了"而重来。
+ */
+
+/** 强度高低：只有 lite 的「热门池」不可信（取自最近 30 个，不是历史最热） */
+export const MODE_RANK = { lite: 0, standard: 1, full: 2 };
+
+export const TAG_LIMIT_BY_MODE = { lite: 2, standard: 5, full: 10 };
+
+/** 把 UI 的选择归一成一个目标描述 */
+export function normalizeTarget({ mode = 'standard', recentN = 5, hotN = 5, withTname = false, tagLimit, withInfo = false } = {}) {
+  const m = MODE_RANK[mode] === undefined ? 'standard' : mode;
+  const tags = Number.isFinite(Number(tagLimit)) && Number(tagLimit) >= 0 ? Number(tagLimit) : TAG_LIMIT_BY_MODE[m];
+  return {
+    mode: m,
+    recentN: Math.max(1, recentN),
+    hotN: Math.max(1, hotN),
+    withTname: !!withTname,
+    tagLimit: Math.min(10, tags),
+    withInfo: !!withInfo, // 是否补齐粉丝数/发布时间（每个 UP 多 1 个请求）
+    wantVideos: Math.max(1, recentN) + Math.max(1, hotN),
+  };
+}
+
+const hasTags = (v) => Array.isArray(v?.tags) && v.tags.length > 0;
+
+/**
+ * 单个 UP 该做什么
+ * @param {object} up { videos, fetchedAt, fetchedMode, ... }
+ * @param {object} target normalizeTarget() 的结果
+ * @param {object} [opts] { ttlHours=0, now=Date.now() }  ttlHours=0 表示永久不因为"旧"而重抓
+ * @returns {{action:'full'|'fill'|'skip', reason:string, needTags:number, needTname:boolean, needList:boolean}}
+ */
+export function planWork(up, target, { ttlHours = 0, now = Date.now() } = {}) {
+  const videos = Array.isArray(up?.videos) ? up.videos : [];
+
+  if (!videos.length) {
+    return { action: 'full', reason: up?.status === 'fail' ? 'retry-failed' : 'no-data', needTags: 0, needTname: false, needList: false };
+  }
+
+  // ttlHours < 0：用户明确要求"每次都重抓"
+  if (ttlHours < 0) {
+    return { action: 'full', reason: 'forced', needTags: 0, needTname: false, needList: false };
+  }
+
+  // 显式设置了过期时间：超时则整体刷新
+  if (ttlHours > 0 && up.fetchedAt && now - up.fetchedAt > ttlHours * 3600e3) {
+    return { action: 'full', reason: 'expired', needTags: 0, needTname: false, needList: false };
+  }
+
+  const tagged = videos.filter(hasTags).length;
+  const untagged = videos.length - tagged;
+  // 缺口不能超过"还没标签的视频数"，否则视频本来就少时会永远显示缺标签、无限补抓
+  const needTags = Math.min(untagged, Math.max(0, target.tagLimit - tagged));
+  const needTname = target.withTname && videos.some((v) => !v.tname);
+
+  // 低强度抓的「热门」来自最近 30 个，换到标准/完整时要重新取真正的历史热门
+  const prevRank = MODE_RANK[up.fetchedMode ?? 'standard'] ?? 1;
+  const needList = MODE_RANK[target.mode] > prevRank && (up.fetchedMode ?? 'standard') === 'lite';
+
+  // 粉丝数、发布时间分开判断：已补过 pubdate 的 UP 不该再拉一次列表
+  const needFans = target.withInfo && up.fans == null;
+  // 排序只用最大值，只要有一个视频带时间就够了，不必为每个视频补
+  const needPubdate = target.withInfo && !videos.some((v) => v.pubdate);
+  const needInfo = needFans || needPubdate;
+
+  if (needTags > 0 || needTname || needList || needInfo) {
+    const reasons = [];
+    if (needList) reasons.push('hot-pool');
+    if (needInfo) reasons.push('info');
+    if (needTags > 0) reasons.push(`tags+${needTags}`);
+    if (needTname) reasons.push('tname');
+    return { action: 'fill', reason: reasons.join(','), needTags, needTname, needList, needInfo, needFans, needPubdate };
+  }
+
+  return { action: 'skip', reason: 'up-to-date', needTags: 0, needTname: false, needList: false, needInfo: false, needFans: false, needPubdate: false };
+}
+
+/**
+ * 批量生成计划
+ * @returns {{items: Array, stats: object}}
+ */
+export function planAll(ups, target, { ttlHours = 0, limit = 0, now = Date.now(), mids = null } = {}) {
+  const only = mids ? new Set(mids.map(Number)) : null;
+  const items = [];
+  const stats = { full: 0, fill: 0, skip: 0, needTags: 0, needTname: 0, needList: 0 };
+  let considered = 0;
+
+  for (const up of ups) {
+    if (only && !only.has(up.mid)) continue;
+    if (up.special) continue; // 特别关注不参与分组整理
+    considered += 1;
+
+    const p = planWork(up, target, { ttlHours, now });
+    if (p.action === 'skip') {
+      stats.skip += 1;
+      continue;
+    }
+    items.push({ up, plan: p });
+    stats[p.action] += 1;
+    if (p.needTags) stats.needTags += 1;
+    if (p.needTname) stats.needTname += 1;
+    if (p.needList) stats.needList += 1;
+  }
+
+  // 全抓优先（这些才是"没有数据"的），补抓排在后面
+  items.sort((a, b) => {
+    const rank = (x) => (x.plan.action === 'full' ? 0 : 1);
+    if (rank(a) !== rank(b)) return rank(a) - rank(b);
+    return (a.up.fetchedAt || 0) - (b.up.fetchedAt || 0);
+  });
+
+  const capped = limit > 0 ? items.slice(0, limit) : items;
+
+  return {
+    items: capped,
+    stats: {
+      ...stats,
+      total: considered,
+      planned: capped.length,
+      // 给 UI 一句人话
+      summary: describe({ full: stats.full, fill: stats.fill, skip: stats.skip, planned: capped.length }),
+    },
+  };
+}
+
+function describe({ full, fill, skip, planned }) {
+  if (!planned) return skip ? `全部 ${skip} 个都已是目标强度，无需抓取` : '没有可抓的 UP';
+  const parts = [];
+  if (full) parts.push(`全抓 ${full} 个`);
+  if (fill) parts.push(`补抓 ${fill} 个`);
+  const tail = skip ? `，跳过 ${skip} 个已达标` : '';
+  return parts.join(' · ') + tail;
+}

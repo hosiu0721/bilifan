@@ -1,0 +1,152 @@
+// 自测：MD5 与 WBI 签名正确性
+import crypto from 'node:crypto';
+import { md5, getMixinKey, encWbi, MIXIN_KEY_ENC_TAB, BiliApi } from '../src/bili-api.js';
+
+let pass = 0;
+let fail = 0;
+function check(name, actual, expected) {
+  const ok = String(actual) === String(expected);
+  ok ? pass++ : fail++;
+  console.log(`${ok ? '✅' : '❌'} ${name}${ok ? '' : `\n   期望 ${expected}\n   实际 ${actual}`}`);
+}
+
+// ---- 1. MD5 对照 node:crypto ----
+const cases = [
+  '',
+  'abc',
+  'a'.repeat(55),
+  'a'.repeat(56),
+  'a'.repeat(64),
+  'a'.repeat(1000),
+  'mid=2&order=pubdate&pn=1&ps=5&wts=1700000000',
+  '中文标题也要能算：原神 攻略',
+  '~!@#$%^&*()_+{}|:"<>?`-=[]\\;\',./',
+];
+for (const c of cases) {
+  check(`md5(${JSON.stringify(c.slice(0, 24))}${c.length > 24 ? '…' : ''})`,
+    md5(c), crypto.createHash('md5').update(c).digest('hex'));
+}
+
+// 随机串批量对拍
+let randOk = 0;
+for (let i = 0; i < 300; i++) {
+  const s = crypto.randomBytes(Math.floor(Math.random() * 200)).toString('base64');
+  if (md5(s) === crypto.createHash('md5').update(s).digest('hex')) randOk++;
+  else console.log('❌ 随机对拍失败:', s);
+}
+check('md5 随机 300 组对拍', randOk, 300);
+
+// ---- 2. mixin key ----
+const IMG = '7cd084941338484aae1ad9425b84077c';
+const SUB = '4932caff0ff746eab6f01bf08b70ac45';
+const mixin = getMixinKey(IMG + SUB);
+check('mixin key 长度', mixin.length, 32);
+check('mixin key 前 8 位', mixin.slice(0, 8), [46, 47, 18, 2, 53, 8, 23, 32].map((n) => (IMG + SUB)[n]).join(''));
+check('mixinKeyEncTab 长度', MIXIN_KEY_ENC_TAB.length, 64);
+check('mixinKeyEncTab 覆盖 0..63', new Set(MIXIN_KEY_ENC_TAB).size, 64);
+
+// ---- 3. WBI 与独立参考实现交叉验证 ----
+// 参考实现：用 node:crypto 的 md5 独立实现一遍签名流程（不复用被测代码）
+function refSign(params, imgKey, subKey, wts) {
+  const tab = MIXIN_KEY_ENC_TAB;
+  const mixin = tab.map((n) => (imgKey + subKey)[n]).join('').slice(0, 32);
+  const p = { ...params, wts };
+  const q = Object.keys(p).sort().map((k) =>
+    encodeURIComponent(k) + '=' + encodeURIComponent(String(p[k]).replace(/[!'()*]/g, ''))
+  ).join('&');
+  return { q, wid: crypto.createHash('md5').update(q + mixin).digest('hex') };
+}
+
+const sampleParams = { mid: 2, pn: 1, ps: 5, order: 'pubdate', platform: 'web', web_location: 1550101, order_avoided: 'true' };
+const WTS = 1761471600;
+const mine = encWbi(sampleParams, IMG, SUB, WTS);
+const ref = refSign(sampleParams, IMG, SUB, WTS);
+check('WBI query 一致', mine.query, ref.q);
+check('WBI w_rid 一致', mine.w_rid, ref.wid);
+check('WBI 参数按 key 排序', mine.query.split('&')[0], 'mid=2');
+check('WBI 含 wts', mine.query.includes(`wts=${WTS}`), true);
+check('WBI 不含非法字符', /[!'()*]/.test(decodeURIComponent(mine.query)), false);
+
+// 特殊字符过滤：参数值中的 !'()* 必须被剔除
+const sp = encWbi({ q: "a!b'c(d)e*f" }, IMG, SUB, WTS);
+check('特殊字符已剔除', sp.query.includes('q=abcdef'), true);
+
+// 中文参数（标题搜索场景）编码正确
+const cn = encWbi({ keyword: '原神', mid: 1 }, IMG, SUB, WTS);
+check('中文参数 urlencode', cn.query.includes(encodeURIComponent('原神')), true);
+check('中文参数 w_rid 与参考一致', cn.w_rid, refSign({ keyword: '原神', mid: 1 }, IMG, SUB, WTS).wid);
+
+// ---- 4. 请求超时必须能真正中止底层连接（否则会越抓越慢）----
+{
+  let aborted = false;
+  let fetchCount = 0;
+  const hangingFetch = (url, init) => {
+    fetchCount += 1;
+    return new Promise((_, rej) => {
+      init.signal.addEventListener('abort', () => {
+        aborted = true;
+        rej(Object.assign(new Error('The operation was aborted'), { name: 'AbortError' }));
+      });
+    });
+  };
+
+  const api = new BiliApi({ fetchImpl: hangingFetch, getCookie: () => '', defaultTimeout: 120 });
+  const t0 = Date.now();
+  let err = null;
+  try {
+    await api.get('/x/tag/archive/tags', { bvid: 'BV1' }, { retry: 0, timeout: 120 });
+  } catch (e) {
+    err = e;
+  }
+  const cost = Date.now() - t0;
+
+  check('超时会真正 abort 底层 fetch', aborted, true);
+  check('超时错误码为 -995', err?.code, -995);
+  check('在时限内返回（未悬挂）', cost < 1500, true);
+  check('超时不重试（只发一次请求）', fetchCount, 1);
+}
+
+// ---- 5. 默认超时生效 ----
+{
+  let aborted = false;
+  const hangingFetch = (url, init) =>
+    new Promise((_, rej) =>
+      init.signal.addEventListener('abort', () => {
+        aborted = true;
+        rej(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+      })
+    );
+  const api = new BiliApi({ fetchImpl: hangingFetch, getCookie: () => '', defaultTimeout: 100 });
+  let err = null;
+  try {
+    await api.get('/x/web-interface/view', { bvid: 'BV1' }, { retry: 0 });
+  } catch (e) {
+    err = e;
+  }
+  check('未指定 timeout 时用 defaultTimeout', aborted && err?.code === -995, true);
+}
+
+// ---- 6. 返回非 JSON 时给出可读错误 ----
+{
+  const htmlFetch = async () => ({ status: 412, text: async () => '<!DOCTYPE html><html>风控</html>' });
+  const api = new BiliApi({ fetchImpl: htmlFetch, getCookie: () => '' });
+  let err = null;
+  try {
+    await api.get('/x/space/wbi/arc/search', { mid: 2 }, { retry: 0 });
+  } catch (e) {
+    err = e;
+  }
+  check('HTML 响应报 -999', err?.code, -999);
+  check('提示被风控拦截', /风控/.test(err?.message ?? ''), true);
+}
+
+// ---- 7. 正常响应能拿到 data ----
+{
+  const okFetch = async () => ({ status: 200, text: async () => JSON.stringify({ code: 0, data: [{ tag_name: '原神' }] }) });
+  const api = new BiliApi({ fetchImpl: okFetch, getCookie: () => '' });
+  const tags = await api.videoTags('BV1');
+  check('正常解析标签', JSON.stringify(tags), JSON.stringify(['原神']));
+}
+
+console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
+if (fail) process.exit(1);

@@ -1,0 +1,11 @@
+# 统一换行符：批处理必须是 CRLF，否则 cmd 会读坏
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# 二进制
+*.png binary
+*.jpg binary
+*.ico binary
+*.exe binary
+*.zip binary

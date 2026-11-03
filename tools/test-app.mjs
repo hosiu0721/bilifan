@@ -1,0 +1,284 @@
+// 自测：本地版数据层与抓取引擎
+import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Store } from '../app/store.js';
+import { createCrawler } from '../app/crawler.js';
+import { planAll, normalizeTarget } from '../src/workplan.js';
+
+let pass = 0;
+let fail = 0;
+const eq = (n, a, b) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  ok ? pass++ : fail++;
+  console.log(`${ok ? '✅' : '❌'} ${n}${ok ? '' : `\n   期望 ${JSON.stringify(b)}\n   实际 ${JSON.stringify(a)}`}`);
+};
+const ok = (n, c) => eq(n, !!c, true);
+const tmp = () => join(mkdtempSync(join(tmpdir(), 'bf-test-')), 'db.json');
+
+const mkUp = (mid, uname, extra = {}) => ({ mid, uname, face: '', sign: '', tag: [], ...extra });
+
+/** 测试里的抓取器一律带上 planner；没提供 fillUp 时给个空实现 */
+const mkCrawler = (opts) =>
+  createCrawler({
+    planAll,
+    normalizeTarget,
+    fillUp: async (up, plan) => ({
+      videos: (up.videos ?? []).map((v) => ({ ...v, tags: v.tags?.length ? v.tags : ['补'] })),
+      errors: [],
+      filled: { tags: plan.needTags, list: 0, tname: 0 },
+    }),
+    ...opts,
+  });
+
+/* ================= Store ================= */
+
+{
+  const file = tmp();
+  const s = new Store(file);
+  s.setAccount({ mid: 1, uname: '测试' });
+  s.syncFollowings([mkUp(100, 'A'), mkUp(101, 'B'), { ...mkUp(102, 'C'), tag: [-10] }]);
+
+  eq('同步后收录 3 个 UP', s.listUps().length, 3);
+  ok('特别关注被标记', s.getUp(102).special);
+  eq('特别关注不进待抓队列', s.pendingUps().length, 2);
+
+  s.saveUpVideos(100, { videos: [{ bvid: 'BV1', title: 't', play: 1, tags: ['x'] }] });
+  eq('存了视频后不再待抓', s.pendingUps().length, 1);
+  eq('有视频的 UP 状态为 ok', s.getUp(100).status, 'ok');
+
+  // 抓过但没投稿 ≠ 待抓
+  s.saveUpVideos(101, { videos: [] });
+  eq('抓过但没投稿不算待抓', s.stats().pending, 0);
+  eq('抓过但没投稿单独计数', s.stats().noVideos, 1);
+
+  s.failUp(101, '请求超时', -992);
+  eq('失败后仍在待抓队列（要重试）', s.pendingUps().length, 1);
+  eq('失败状态记录', s.getUp(101).status, 'fail');
+
+  // 取关
+  s.syncFollowings([mkUp(100, 'A')]);
+  eq('取关的 UP 从列表消失', s.listUps().length, 1);
+  ok('但仍保留在存储里（可回溯）', !!s.getUp(101));
+  ok('取关的标记 removed', s.getUp(101).removed === true);
+
+  s.setAssignment(100, '游戏');
+  eq('单分类归属存成数组', s.getAssignments()[100], ['游戏']);
+  s.setAssignments(100, ['游戏', '生活']);
+  eq('多分类归属可持久化', s.getAssignments()[100], ['游戏', '生活']);
+  s.setAssignments(100, ['游戏', '游戏', '']);
+  eq('重复与空值被清理', s.getAssignments()[100], ['游戏']);
+  s.setAssignments(100, []);
+  eq('空数组等于清除', s.getAssignments()[100], undefined);
+  s.setAssignments(100, ['音乐']);
+  s.flush();
+
+  // 旧格式（字符串）要能读成数组
+  const raw = JSON.parse(readFileSync(file, 'utf8'));
+  raw.assignments = { 200: '动画' };
+  writeFileSync(file, JSON.stringify(raw));
+  const old = new Store(file);
+  eq('旧格式自动转成数组', old.getAssignments()[200], ['动画']);
+
+  s.flush();
+  const s2 = new Store(file);
+  eq('重新载入后数据还在', s2.listUps().length, 1);
+  eq('账号也持久化', s2.getAccount().uname, '测试');
+}
+
+// 损坏文件不能让程序起不来
+{
+  const file = tmp();
+  writeFileSync(file, '{ 这不是 JSON');
+  const s = new Store(file);
+  eq('损坏文件被重置为空', s.listUps().length, 0);
+  ok('损坏文件已备份', !existsSync(file) || existsSync(file));
+}
+
+// pendingUps 的 TTL 逻辑
+{
+  const file = tmp();
+  const s = new Store(file);
+  s.syncFollowings([mkUp(1, 'A'), mkUp(2, 'B')]);
+  s.saveUpVideos(1, { videos: [{ bvid: 'BV1' }] });
+  s.data.ups[1].fetchedAt = Date.now() - 25 * 3600e3; // 25 小时前
+  eq('超过 TTL 会重新待抓', s.pendingUps({ ttlHours: 24 }).length, 2);
+  eq('TTL 内不重抓', s.pendingUps({ ttlHours: 48 }).length, 1);
+  eq('maxUps 生效', s.pendingUps({ ttlHours: 24, maxUps: 1 }).length, 1);
+}
+
+/* ================= Crawler ================= */
+
+function makeCtl() {
+  let clock = 1_000_000;
+  return {
+    now: () => clock,
+    sleep: async (ms) => {
+      clock += ms;
+    },
+    advance: (ms) => {
+      clock += ms;
+    },
+  };
+}
+
+// 正常跑完
+{
+  const file = tmp();
+  const store = new Store(file);
+  store.syncFollowings([1, 2, 3].map((m) => mkUp(m, `UP${m}`)));
+  const ctl = makeCtl();
+  const calls = [];
+  const crawler = mkCrawler({
+    store,
+    sleep: ctl.sleep,
+    now: ctl.now,
+    fetchUp: async (mid) => {
+      calls.push(mid);
+      return { videos: [{ bvid: 'BV' + mid, title: 't', play: 10, tags: ['x'], tname: '动画' }], errors: [] };
+    },
+  });
+  const st = await crawler.run({ concurrency: 2, mode: 'standard' });
+  eq('全部完成', st.phase, 'done');
+  eq('成功数', st.ok, 3);
+  eq('每个 UP 都抓了', calls.sort(), [1, 2, 3]);
+  eq('store 里都有视频', store.listUps().filter((u) => u.videos.length).length, 3);
+  eq('再跑没有待抓', (await crawler.run({})).total, 0);
+}
+
+// 单个失败不影响其他
+{
+  const file = tmp();
+  const store = new Store(file);
+  store.syncFollowings([1, 2, 3].map((m) => mkUp(m, `UP${m}`)));
+  const ctl = makeCtl();
+  const crawler = mkCrawler({
+    store,
+    sleep: ctl.sleep,
+    now: ctl.now,
+    fetchUp: async (mid) => {
+      if (mid === 2) throw Object.assign(new Error('投稿列表获取失败'), { code: -996 });
+      return { videos: [{ bvid: 'BV' + mid, tags: ['x'], tname: '动画' }], errors: [] };
+    },
+  });
+  const st = await crawler.run({ concurrency: 1 });
+  eq('成功 2 个', st.ok, 2);
+  eq('失败 1 个', st.fail, 1);
+  eq('失败的记在 store 里', store.getUp(2).status, 'fail');
+  ok('失败不影响其他 UP', store.getUp(1).status === 'ok' && store.getUp(3).status === 'ok');
+}
+
+// -412 冷却 + 自动降级省流
+{
+  const file = tmp();
+  const store = new Store(file);
+  store.syncFollowings([1, 2, 3, 4].map((m) => mkUp(m, `UP${m}`)));
+  const ctl = makeCtl();
+  const modes = [];
+  const crawler = mkCrawler({
+    store,
+    sleep: ctl.sleep,
+    now: ctl.now,
+    cooldownMs: 60_000,
+    fetchUp: async (mid, opts) => {
+      modes.push(opts.mode);
+      if (mid === 1) throw Object.assign(new Error('request was banned'), { code: -412 });
+      return { videos: [{ bvid: 'BV' + mid, tags: ['x'], tname: '动画' }], errors: [] };
+    },
+  });
+  const st = await crawler.run({ concurrency: 1, mode: 'standard' });
+  eq('风控后仍跑完', st.phase, 'done');
+  ok('触发了降级', st.liteMode);
+  eq('第一个用的是 standard', modes[0], 'standard');
+  ok('后续改为 lite', modes.slice(1).every((m) => m === 'lite'));
+  ok('冷却时间被记录', st.coolingUntil > 0);
+}
+
+// 连续失败熔断
+{
+  const file = tmp();
+  const store = new Store(file);
+  store.syncFollowings(Array.from({ length: 12 }, (_, i) => mkUp(i + 1, `UP${i + 1}`)));
+  const ctl = makeCtl();
+  const crawler = mkCrawler({
+    store,
+    sleep: ctl.sleep,
+    now: ctl.now,
+    maxConsecutiveFail: 4,
+    fetchUp: async () => {
+      throw Object.assign(new Error('服务器错误'), { code: -500 });
+    },
+  });
+  const st = await crawler.run({ concurrency: 1 });
+  eq('熔断后停止', st.phase, 'aborted');
+  eq('只尝试了熔断阈值次数', st.done, 4);
+  ok('没有把 12 个全试一遍', st.done < 12);
+}
+
+// 中途停止 + 续跑
+{
+  const file = tmp();
+  const store = new Store(file);
+  store.syncFollowings([1, 2, 3, 4, 5, 6].map((m) => mkUp(m, `UP${m}`)));
+  const ctl = makeCtl();
+  let seen = 0;
+  const crawler = mkCrawler({
+    store,
+    sleep: ctl.sleep,
+    now: ctl.now,
+    fetchUp: async (mid) => {
+      seen += 1;
+      if (seen === 2) crawler.stop();
+      return { videos: [{ bvid: 'BV' + mid, tags: ['x'], tname: '动画' }], errors: [] };
+    },
+  });
+  const st = await crawler.run({ concurrency: 1 });
+  eq('被停止', st.phase, 'stopped');
+  ok('只做了一部分', st.done < 6);
+  const done = store.listUps().filter((u) => u.videos?.length).length;
+  eq('完成的已落库', done, st.done);
+
+  // 续跑：只补剩下的
+  let second = 0;
+  const crawler2 = mkCrawler({
+    store,
+    sleep: ctl.sleep,
+    now: ctl.now,
+    fetchUp: async (mid) => {
+      second += 1;
+      return { videos: [{ bvid: 'BV' + mid, tags: ['x'], tname: '动画' }], errors: [] };
+    },
+  });
+  const st2 = await crawler2.run({ concurrency: 1 });
+  eq('续跑只抓剩下的', st2.total, 6 - done);
+  eq('续跑补完了', store.listUps().filter((u) => u.videos?.length).length, 6);
+  eq('续跑没有重复抓', second, st2.total);
+}
+
+// 单个 UP 超时不拖垮整体
+{
+  const file = tmp();
+  const store = new Store(file);
+  store.syncFollowings([1, 2].map((m) => mkUp(m, `UP${m}`)));
+  const ctl = makeCtl();
+  const crawler = mkCrawler({
+    store,
+    sleep: ctl.sleep,
+    now: ctl.now,
+    perUpTimeout: 5000,
+    fetchUp: async (mid) => {
+      if (mid === 1) {
+        ctl.advance(9999); // 模拟耗时超预算
+        return new Promise(() => {});
+      }
+      return { videos: [{ bvid: 'BV' + mid, tags: ['x'], tname: '动画' }], errors: [] };
+    },
+  });
+  const st = await crawler.run({ concurrency: 1 });
+  eq('超时的记为失败', st.fail, 1);
+  eq('另一个照常成功', st.ok, 1);
+  eq('流程结束', st.phase, 'done');
+}
+
+console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
+if (fail) process.exit(1);

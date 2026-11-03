@@ -1,0 +1,29 @@
+# 依赖
+node_modules/
+app/node_modules/
+
+# 构建产物（体积大，随时可重新生成）
+build/
+dist/
+dist-tmp/
+dist-verify/
+releases/
+
+# 本地数据：可能包含你账号的抓取结果，不进仓库
+data/
+*.db.json
+
+# 临时 / 调试产物
+.edge-tmp*/
+.rt/
+*.log
+.shot*.png
+.chk*.mjs
+.t.mjs
+
+# 打包压缩包
+*.zip
+
+# 工作记忆只保留 memory
+.workbuddy/*
+!.workbuddy/memory/

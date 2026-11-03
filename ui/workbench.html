@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>B站关注整理器</title>
+<link rel="stylesheet" href="workbench.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true"></span>
+    <div class="brand-text">
+      <h1>关注整理器</h1>
+      <p>按「最近 5 个 + 播放最高 5 个」视频的标题与标签给已关注 UP 分类</p>
+    </div>
+  </div>
+  <div class="topbar-actions">
+    <span class="pill" id="accountPill">未连接</span>
+    <button class="pill" id="versionPill" title="查看版本与加载信息">v–</button>
+    <button class="btn ghost" id="btnDiag">诊断</button>
+  </div>
+</header>
+
+<nav class="steps" id="steps">
+  <button class="step is-active" data-step="1"><b>1</b><span>抓取数据</span></button>
+  <button class="step" data-step="2" disabled><b>2</b><span>分类标准</span></button>
+  <button class="step" data-step="3" disabled><b>3</b><span>结果与写回</span></button>
+</nav>
+
+<main>
+  <!-- ==================== 步骤 1 ==================== -->
+  <section class="panel is-active" id="panel-1">
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-head"><h2>抓取范围</h2><span class="muted" id="reqEstimate"></span></div>
+        <div class="field-grid">
+          <label class="field">
+            <span>最近视频数</span>
+            <input type="number" id="recentN" value="5" min="1" max="20">
+          </label>
+          <label class="field">
+            <span>播放最高数</span>
+            <input type="number" id="hotN" value="5" min="1" max="20">
+          </label>
+          <label class="field">
+            <span>请求速度</span>
+            <select id="speed">
+              <option value="safe">保守（最稳）</option>
+              <option value="normal" selected>标准</option>
+              <option value="fast">激进（快，易被限流）</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>缓存有效期</span>
+            <select id="cacheTtl">
+              <option value="-1" selected>永久保存（推荐）</option>
+              <option value="24">24 小时后视为过期</option>
+              <option value="6">6 小时后视为过期</option>
+              <option value="1">1 小时后视为过期</option>
+              <option value="0">不用缓存，每次全部重抓</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>抓取数量上限</span>
+            <input type="number" id="limitUps" value="0" min="0" max="5000">
+          </label>
+          <label class="field">
+            <span>抓取强度</span>
+            <select id="fetchMode">
+              <option value="lite">省流（约 4 请求/UP）</option>
+              <option value="standard" selected>标准（约 7 请求/UP）</option>
+              <option value="full">完整（约 12 请求/UP）</option>
+            </select>
+          </label>
+        </div>
+        <label class="check"><input type="checkbox" id="withTname"> 补充分区信息（每个 UP 多 5~10 个请求，更准但更慢）</label>
+        <p class="hint">
+          规则固定为「最近 N 个 + 播放最高 N 个」两池合并去重，两池都出现的视频按「最近」计权。<br>
+          <b>缓存有效期</b>同时管两样东西：关注列表（30 多页）和每个 UP 的视频。有效期内再点「开始抓取」不会重复翻页，
+          只补抓还没抓到的 UP —— 想强制刷新关注列表就点「重新拉取关注列表」。<br>
+          上限填 <code>0</code> 表示抓全部。被风控时先把强度降到「省流」。
+        </p>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>账号与缓存</h2></div>
+        <div id="accountBox" class="account-box">
+          <div class="avatar placeholder"></div>
+          <div><strong>尚未连接</strong><p class="muted">点「开始抓取」会自动打开一个 bilibili 页面作为数据通道</p></div>
+        </div>
+        <div class="kv-row" id="cacheStat"></div>
+        <div class="kv-row" id="followStat"></div>
+        <div class="row-actions">
+          <button class="btn ghost small" id="btnRefreshFollow">重新拉取关注列表</button>
+          <button class="btn ghost small" id="btnClearCache">清空缓存</button>
+          <button class="btn ghost small" id="btnSwitchChannel">切换数据通道</button>
+        </div>
+        <div class="row-actions" style="margin-top:8px">
+          <button class="btn ghost small" id="btnExportBundle">导出数据包</button>
+          <button class="btn ghost small" id="btnImportBundle">导入数据包</button>
+          <input type="file" id="importFile" accept=".json,application/json" hidden>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>抓取进度</h2>
+        <div class="row-actions">
+          <button class="btn primary" id="btnFetch">开始抓取</button>
+          <button class="btn ghost hidden" id="btnStop">停止</button>
+        </div>
+      </div>
+      <div class="progress-wrap">
+        <div class="progress"><i id="progressBar"></i></div>
+        <span id="progressText" class="muted">就绪</span>
+      </div>
+      <div class="stat-row" id="statRow"></div>
+      <details class="logbox" id="logBox">
+        <summary>运行日志 <span class="muted" id="logCount"></span></summary>
+        <div id="logList"></div>
+      </details>
+    </div>
+  </section>
+
+  <!-- ==================== 步骤 2 ==================== -->
+  <section class="panel" id="panel-2">
+    <div class="card">
+      <div class="card-head">
+        <h2>分类标准</h2>
+        <span class="muted" id="dataSummary"></span>
+      </div>
+
+      <div class="tabs" id="modeTabs">
+        <button class="tab is-active" data-mode="manual">我来定标签</button>
+        <button class="tab" data-mode="auto">自动提取</button>
+        <button class="tab" data-mode="preset">常用模板</button>
+      </div>
+
+      <div class="tabpane is-active" data-pane="manual">
+        <textarea id="catInput" rows="7" spellcheck="false" placeholder="游戏: 单机, 实况, 攻略, 原神&#10;科技数码: 手机, 评测, 装机&#10;美食&#10;生活: vlog, 日常, 旅行"></textarea>
+        <p class="hint">
+          每行一个分类，写法 <code>分类名: 关键词1, 关键词2</code>；不写关键词就用分类名本身去匹配标题和标签。
+          分类名 ≤ 16 字（B站分组硬限制），最多 20 个分类。
+        </p>
+        <div class="preview" id="catPreview"></div>
+      </div>
+
+      <div class="tabpane" data-pane="auto">
+        <p class="hint">从已抓到的真实视频标签里挖候选分类，按「热度 × 覆盖 UP 数」排序，长尾噪声会被丢掉。</p>
+        <div class="inline-row">
+          <label class="field inline">至少覆盖 <input type="number" id="minCoverage" value="2" min="1" max="20" style="width:64px"> 个 UP</label>
+          <button class="btn" id="btnExtract">分析候选标签</button>
+          <span class="muted" id="candCount">未分析</span>
+        </div>
+        <div class="chips" id="candChips"></div>
+        <div class="row-actions right">
+          <button class="btn" id="btnSelectTop">选前 8 个</button>
+          <button class="btn primary" id="btnUseCands" disabled>用选中的标签 → 生成分类</button>
+        </div>
+      </div>
+
+      <div class="tabpane" data-pane="preset">
+        <p class="hint">内置常见分区模板，点选后可直接分类，也可以在「我来定标签」里改。</p>
+        <div class="chips" id="presetChips"></div>
+        <div class="row-actions right">
+          <button class="btn primary" id="btnUsePresets" disabled>用选中的模板 → 生成分类</button>
+        </div>
+      </div>
+
+      <div class="divider"></div>
+
+      <div class="inline-row wrap">
+        <label class="field inline">置信度阈值
+          <input type="range" id="threshold" min="10" max="90" value="30">
+          <b id="thresholdVal">0.30</b>
+        </label>
+        <label class="check"><input type="checkbox" id="multiLabel" checked> 允许副分类</label>
+        <button class="btn ghost small" id="btnTplFill">填入当前分类示例</button>
+        <button class="btn primary" id="btnClassify" disabled>开始分类</button>
+      </div>
+      <div id="catSummary" class="muted"></div>
+      <p id="groupHint" class="hint"></p>
+    </div>
+  </section>
+
+  <!-- ==================== 步骤 3 ==================== -->
+  <section class="panel" id="panel-3">
+    <div class="result-layout">
+      <aside class="group-nav" id="groupNav"></aside>
+      <div class="result-main">
+        <div class="toolbar">
+          <input id="search" placeholder="搜索 UP 名 / 命中标签">
+          <select id="sortBy">
+            <option value="conf">按置信度</option>
+            <option value="name">按名称</option>
+          </select>
+          <button class="btn ghost" id="btnExportJson">导出 JSON</button>
+          <button class="btn ghost" id="btnExportCsv">导出 CSV</button>
+          <button class="btn primary" id="btnWriteback">写回分组</button>
+        </div>
+        <div id="cards" class="cards"></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div class="scrim" id="scrim"></div>
+
+<aside class="drawer" id="drawer" aria-hidden="true">
+  <header class="drawer-head">
+    <h2>写入 B站关注分组</h2>
+    <button class="icon-btn" id="btnCloseDrawer" aria-label="关闭">×</button>
+  </header>
+  <div class="drawer-body" id="drawerBody"></div>
+  <footer class="drawer-foot" id="drawerFoot"></footer>
+</aside>
+
+<div class="modal" id="modal" aria-hidden="true">
+  <div class="modal-card">
+    <header class="modal-head">
+      <h2 id="modalTitle">诊断</h2>
+      <button class="icon-btn" id="btnCloseModal" aria-label="关闭">×</button>
+    </header>
+    <div class="modal-body" id="modalBody"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script type="module" src="workbench.js"></script>
+</body>
+</html>

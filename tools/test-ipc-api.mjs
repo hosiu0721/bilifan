@@ -1,0 +1,179 @@
+// 自测：IPC 层（handleApi）必须能处理带查询串的路径
+//
+// 事故背景：界面调 `/api/results?threshold=0.3&multi=true`，
+// IPC 把整串当路径去匹配路由 → 一条都匹配不上 → 返回「未知接口」，
+// 表现为「点分类没反应」。HTTP 模式因为先解析了 URL 所以不会暴露这个问题。
+
+import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const dataDir = mkdtempSync(join(tmpdir(), 'bf-ipc-'));
+mkdirSync(dataDir, { recursive: true });
+
+// 预置数据：3 个 UP，其中 2 个能归类
+const V = (bvid, tags) => ({ bvid, title: 't', play: 100, pubdate: 0, tname: '', source: 'hot', tags });
+writeFileSync(
+  join(dataDir, 'db.json'),
+  JSON.stringify({
+    version: 1,
+    account: { mid: 9, uname: 'tester' },
+    followings: { list: [], total: 3, pages: 1, ts: Date.now() },
+    ups: {
+      1: { mid: 1, uname: '游戏UP', face: '', origTag: 0, videos: [V('BV1', ['游戏实况']), V('BV2', ['游戏攻略'])], fetchedAt: Date.now(), status: 'ok' },
+      2: { mid: 2, uname: '音乐UP', face: '', origTag: 0, videos: [V('BV3', ['翻唱']), V('BV4', ['原创曲'])], fetchedAt: Date.now(), status: 'ok' },
+      3: { mid: 3, uname: '杂谈UP', face: '', origTag: 0, videos: [V('BV5', [])], fetchedAt: Date.now(), status: 'ok' },
+    },
+    categories: [],
+    assignments: {},
+    writebackLog: [],
+  })
+);
+
+process.env.BF_NO_LISTEN = '1';
+process.env.BF_DATA = dataDir;
+process.env.BF_PORT = '0';
+
+const { handleApi } = await import(pathToFileURL(join(ROOT, 'app', 'server.js')).href);
+
+let pass = 0;
+let fail = 0;
+const eq = (n, a, b) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  ok ? pass++ : fail++;
+  console.log(`${ok ? '✅' : '❌'} ${n}${ok ? '' : `\n   期望 ${JSON.stringify(b)}\n   实际 ${JSON.stringify(a)}`}`);
+};
+const ok = (n, c) => eq(n, !!c, true);
+
+await handleApi('/api/categories', {
+  categories: [
+    { name: '游戏', keywords: ['游戏', '实况', '攻略'] },
+    { name: '音乐', keywords: ['翻唱', '原创曲'] },
+  ],
+});
+
+/* 核心：带查询串的路径能不能路由到 */
+{
+  const r = await handleApi('/api/results?threshold=0.2&multi=true');
+  ok('带查询串的路径能路由', Array.isArray(r.results));
+  eq('结果条数', r.results.length, 3);
+  eq('游戏UP 归类', r.results.find((x) => x.mid === 1).primary, '游戏');
+  eq('音乐UP 归类', r.results.find((x) => x.mid === 2).primary, '音乐');
+}
+
+/* 查询串参数要真的生效，而不是被丢掉 */
+{
+  const loose = await handleApi('/api/results?threshold=0.01&multi=true');
+  const strict = await handleApi('/api/results?threshold=0.99&multi=true');
+  const looseClassified = loose.results.filter((r) => r.primary !== '未分类').length;
+  const strictClassified = strict.results.filter((r) => r.primary !== '未分类').length;
+  ok('阈值低时归类更多', looseClassified > strictClassified);
+}
+
+/* 不带查询串也要能用 */
+{
+  const r = await handleApi('/api/results');
+  ok('不带查询串同样可用', Array.isArray(r.results));
+}
+
+/* body 参数不能被查询串覆盖掉 */
+{
+  const r = await handleApi('/api/classify?threshold=0.01', { threshold: 0.99, multi: true });
+  ok('body 优先于查询串', Array.isArray(r.results));
+}
+
+/* 多分类：一个 UP 可以同时属于多个分组 */
+{
+  await handleApi('/api/assignment', { mid: 1, categories: ['游戏', '音乐'] });
+  const r = await handleApi('/api/results?threshold=0.01&multi=true&goneMode=group');
+  const one = r.results.find((x) => x.mid === 1);
+  eq('多分类都记下来', one.categories, ['游戏', '音乐']);
+  eq('第一个作为主分类（写回用）', one.primary, '游戏');
+  ok('标记为手动', one.manual);
+
+  const g = r.groups.map((x) => x.name);
+  ok('同时出现在两个分组', g.includes('游戏') && g.includes('音乐'));
+  const inMusic = r.groups.find((x) => x.name === '音乐').items.some((x) => x.mid === 1);
+  ok('音乐分组里也有它', inMusic);
+
+  // 清空 = 恢复算法结果
+  await handleApi('/api/assignment', { mid: 1, categories: [] });
+  const r2 = await handleApi('/api/results?threshold=0.01&multi=true');
+  const back = r2.results.find((x) => x.mid === 1);
+  eq('清除后回到算法结果', back.categories, ['游戏']);
+  ok('不再标记手动', !back.manual);
+}
+
+/* 排序字段：粉丝数与最新视频时间 */
+{
+  const r = await handleApi('/api/results?threshold=0.3&multi=true');
+  const one = r.results[0];
+  ok('结果带 fans 字段', 'fans' in one);
+  ok('结果带 latestAt 字段', 'latestAt' in one);
+  ok('结果带 gone 标记', 'gone' in one);
+}
+
+/* 已注销：单开一组 or 沉底 */
+{
+  const r = await handleApi('/api/results?threshold=0.01&multi=true&goneMode=group');
+  ok('goneMode=group 时分组结构正常', Array.isArray(r.groups));
+}
+
+/* 数据检查（不需要分类标准） */
+{
+  const r = await handleApi('/api/data/list', { filter: 'all' });
+  eq('列表返回全部', r.total, 3);
+  eq('统计总数正确', r.counts.all, 3);
+  eq('统计有视频数', r.counts.withVideos, 3);
+  eq('没有无视频的', r.counts.noVideos, 0);
+  ok('带抓取时间', r.items.every((u) => u.fetchedAt > 0));
+  ok('带视频数', r.items.every((u) => u.videoCount > 0));
+
+  const filtered = await handleApi('/api/data/list', { filter: 'noVideos' });
+  eq('筛选无视频为空', filtered.total, 0);
+
+  const q = await handleApi('/api/data/list', { q: '游戏UP' });
+  eq('按名字搜索', q.total, 1);
+  eq('搜到的是对的', q.items[0].mid, 1);
+
+  const byId = await handleApi('/api/data/list', { q: '2' });
+  ok('按 UID 搜索能命中', byId.items.some((u) => u.mid === 2));
+
+  const detail = await handleApi('/api/data/up', { mid: 1 });
+  eq('明细里的视频数', detail.videos.length, 2);
+  ok('视频带标题与播放', detail.videos[0].title && detail.videos[0].play >= 0);
+  eq('明细里保留标签', detail.videos[0].tags, ['游戏实况']);
+
+  let err = '';
+  try {
+    await handleApi('/api/data/up', { mid: 99999 });
+  } catch (e) {
+    err = e.message;
+  }
+  ok('查不存在的 UP 会报错', /没有这个/.test(err));
+
+  const page2 = await handleApi('/api/data/list', { pageSize: 10, page: 1 });
+  eq('分页字段齐全', [page2.page, page2.size, page2.pages], [1, 10, 1]);
+}
+
+/* 不存在的接口仍然报错 */
+{
+  let code = 0;
+  try {
+    await handleApi('/api/nope');
+  } catch (e) {
+    code = e.code;
+  }
+  eq('未知接口抛 -404', code, -404);
+}
+
+/* 状态接口（无参） */
+{
+  const st = await handleApi('/api/status');
+  eq('status 读到 UP 数', st.stats.ups, 3);
+}
+
+console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
+process.exit(fail ? 1 : 0);

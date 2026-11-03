@@ -1,0 +1,610 @@
+/**
+ * server.js — 本地服务：静态 UI + JSON API
+ *
+ * 所有长任务（抓取、写回）都在这个进程里跑，UI 只负责下发指令和展示状态。
+ * 这样关掉浏览器页面也不影响任务，进程活着任务就活着。
+ */
+
+import http from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
+import { join, extname, normalize } from 'node:path';
+
+import { Store } from './store.js';
+import { createCrawler } from './crawler.js';
+import { createChannel } from './channel.js';
+import { pathToFileURL } from 'node:url';
+import { SRC_DIR, APP_DIR } from './paths.js';
+
+// 共享模块用动态导入：打包后 src/ 在 asar 内，静态相对路径会解析错
+const loadSrc = (f) => import(pathToFileURL(join(SRC_DIR, f)).href);
+
+const { collectFollowings } = await loadSrc('paginate.js');
+const { parseCategories, classifyAll, groupResults } = await loadSrc('classify.js');
+const { extractCandidates, categoriesFromSelection } = await loadSrc('tagpool.js');
+const { buildWritePlan, finalize, chunk, MAX_GROUPS } = await loadSrc('plan.js');
+const { planAll, normalizeTarget } = await loadSrc('workplan.js');
+const { buildBundle, validateBundle, mergeBundle } = await loadSrc('portable.js');
+
+const PORT = Number(process.env.BF_PORT || 7799);
+const DATA_DIR = process.env.BF_DATA || join(APP_DIR, '..', 'data');
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.json': 'application/json; charset=utf-8',
+};
+
+const store = new Store(join(DATA_DIR, 'db.json'));
+let channel = null;
+async function getChannel() {
+  if (!channel) channel = await createChannel({ dataDir: DATA_DIR });
+  return channel;
+}
+
+const crawler = createCrawler({
+  store,
+  fetchUp: async (mid, opts) => {
+    const ch = await getChannel();
+    return ch.call('upVideos', { mid, ...opts }, { retry: 0 });
+  },
+  fillUp: async (up, plan, target) => {
+    const ch = await getChannel();
+    return ch.call('fillUp', { up, plan, target }, { retry: 0 });
+  },
+  planAll,
+  normalizeTarget,
+  log: (m) => console.log('[crawl]', m),
+});
+
+let APP_VERSION = '';
+try {
+  APP_VERSION = JSON.parse(readFileSync(join(APP_DIR, 'package.json'), 'utf8')).version;
+} catch {}
+
+const log = (...a) => console.log('[server]', ...a);
+
+/* ---------------- 通道生命周期 ---------------- */
+
+let channelState = { loaded: false, loggedIn: false, error: '' };
+
+async function ensureChannel() {
+  const ch = await getChannel();
+  if (!channelState.loaded) {
+    try {
+      await ch.launch();
+      channelState.loaded = true;
+      channelState.error = '';
+    } catch (e) {
+      channelState.error = e.message;
+      throw Object.assign(new Error(`数据通道启动失败：${e.message}`), { code: -990 });
+    }
+  }
+  const me = await ch.call('self', {}, { retry: 0 }).catch((e) => {
+    channelState.error = e.message;
+    return null;
+  });
+  channelState.loggedIn = !!me?.isLogin;
+  if (me?.isLogin) {
+    store.setAccount({ mid: me.mid, uname: me.uname, face: me.face });
+  }
+  return me;
+}
+
+/* ---------------- 关注列表 ---------------- */
+
+async function syncFollowings({ force = false, ttlHours = 24 } = {}) {
+  const cached = store.getFollowings();
+  if (!force && cached && Date.now() - cached.ts < ttlHours * 3600e3 && cached.list?.length) {
+    return { list: cached.list, total: cached.total, pages: cached.pages ?? 0, cached: true };
+  }
+
+  const ch = await getChannel();
+  const collected = await collectFollowings({
+    ps: 50,
+    delay: 420,
+    fetchPage: (pn) => ch.call('followings', { pn, ps: 50 }),
+    onProgress: ({ page, got, total }) => {
+      if (page % 5 === 1) log(`关注列表 第 ${page} 页 · 已取 ${got}/${total || '?'}`);
+    },
+  });
+
+  if (!collected.list.length) throw new Error('没读到任何关注，确认通道窗口已登录 B 站');
+  store.setFollowings({ list: collected.list, total: collected.total, pages: collected.pages });
+  store.syncFollowings(collected.list);
+  return { ...collected, cached: false };
+}
+
+/* ---------------- 分类 ---------------- */
+
+/**
+ * 分类结果缓存：1522 个 UP / 13122 个视频全量算一次要 3 秒，
+ * 而界面每次改一个 UP 的归属都会重新请求。数据没变就必须复用。
+ */
+let classifyCache = { key: '', results: null };
+
+/** 只反映"会影响分类"的数据：UP 数、视频数、抓取时间。
+ *  不能用 store.version —— 改一个手动归属也会让它变，等于缓存永远失效。 */
+function dataFingerprint() {
+  const ups = store.listUps();
+  let videos = 0;
+  let stamps = 0;
+  for (const u of ups) {
+    videos += u.videos?.length ?? 0;
+    stamps += u.fetchedAt || 0;
+  }
+  return `${ups.length}:${videos}:${stamps}`;
+}
+
+function buildResults({ categories, threshold = 0.3, multi = true, goneMode = 'group' }) {
+  const cats = categories ?? store.getCategories();
+  if (!Array.isArray(cats) || !cats.length) throw new Error('还没有分类标准');
+
+  const key = JSON.stringify([cats, threshold, multi, dataFingerprint()]);
+  if (classifyCache.key === key && classifyCache.results) {
+    return applyAssignments(classifyCache.results, cats, { goneMode });
+  }
+
+  const ups = store.listUps().map((u) => ({ ...u, videos: u.videos ?? [] }));
+  const results = classifyAll(ups, cats, { threshold, multi });
+  const infoMap = new Map(
+    ups.map((u) => [
+      u.mid,
+      {
+        videoCount: u.videos.length,
+        fans: u.fans ?? null,
+        latestAt: u.videos.reduce((m, x) => Math.max(m, Number(x.pubdate) || 0), 0),
+        gone: !u.uname || /注销/.test(u.uname),
+      },
+    ])
+  );
+
+  for (const r of results) {
+    const info = infoMap.get(r.mid) ?? { videoCount: 0, fans: null, latestAt: 0, gone: false };
+    r.videoCount = info.videoCount;
+    r.fans = info.fans;
+    r.latestAt = info.latestAt;
+    r.gone = info.gone;
+    // 算法给出的分类集合（主 + 副）
+    const algoCats = [r.primary, ...(r.secondary ?? [])].filter(Boolean);
+    r.algoCategories = algoCats.length ? algoCats : [];
+    if (!r.primary) r.primary = '未分类';
+    r.categories = r.algoCategories.length ? [...r.algoCategories] : [];
+  }
+
+  classifyCache = { key, results };
+  return applyAssignments(results, cats, { goneMode });
+}
+
+/** 套用手动归属 + 分组（很便宜，每次都可以重算） */
+function applyAssignments(baseResults, cats, { goneMode = 'group' } = {}) {
+  const assignments = store.getAssignments();
+  const results = baseResults.map((r) => {
+    const forced = assignments[r.mid];
+    if (!forced || !forced.length) {
+      // 没有手动归属：用算法结果（多分类时包含副分类）
+      return { ...r, categories: r.algoCategories ?? [], primary: r.algoCategories?.[0] ?? r.primary, manual: false };
+    }
+    return { ...r, categories: [...forced], primary: forced[0], manual: true };
+  });
+  return { categories: cats, results, groups: groupResults(results, { goneMode }) };
+}
+
+/* ---------------- HTTP ---------------- */
+
+function send(res, code, body, type = 'application/json; charset=utf-8') {
+  res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store' });
+  res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    req.on('data', (c) => {
+      raw += c;
+      if (raw.length > 4e6) reject(new Error('请求体过大'));
+    });
+    req.on('end', () => {
+      if (!raw) return resolve({});
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        reject(new Error('请求体不是合法 JSON'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+const routes = {
+  'GET /api/status': async () => ({
+    account: store.getAccount(),
+    stats: store.stats(),
+    crawl: crawler.snapshot(),
+    channel: channelState,
+    categories: store.getCategories(),
+  }),
+
+  'POST /api/channel/start': async () => {
+    const me = await ensureChannel();
+    return { channel: channelState, me };
+  },
+
+  'POST /api/followings/sync': async ({ force = true, ttlHours = 24 }) => {
+    await ensureChannel();
+    const r = await syncFollowings({ force, ttlHours });
+    return { count: r.list.length, pages: r.pages, cached: !!r.cached, stats: store.stats() };
+  },
+
+  'POST /api/crawl/start': async ({ limit = 0, ttlHours = 0, mode = 'standard', concurrency = 2, withTname = false, withInfo = false, recentN = 5, hotN = 5, tagLimit } = {}) => {
+    if (crawler.state.running) throw new Error('已有抓取任务在跑');
+    await ensureChannel();
+    // 关注列表为空时先同步，否则没有可抓的对象
+    if (!store.listUps().length) await syncFollowings({ force: false, ttlHours });
+    crawler
+      .run({ maxUps: limit, ttlHours, mode, concurrency, withTname, withInfo, recentN, hotN, tagLimit })
+      .catch((e) => log('抓取异常', e.message));
+    return { crawl: crawler.snapshot() };
+  },
+
+  /* ---------------- 数据检查（分类之前用，不依赖分类标准） ---------------- */
+
+  'POST /api/data/list': async ({ filter = 'all', q = '', page = 1, pageSize = 50 } = {}) => {
+    const all = store.listUps();
+    const counts = {
+      all: all.length,
+      withVideos: all.filter((u) => u.videos?.length).length,
+      noVideos: all.filter((u) => u.fetchedAt && !u.videos?.length).length,
+      failed: all.filter((u) => u.status === 'fail').length,
+      missing: all.filter((u) => !u.fetchedAt).length,
+    };
+
+    let ups = all;
+    if (filter === 'withVideos') ups = all.filter((u) => u.videos?.length);
+    else if (filter === 'noVideos') ups = all.filter((u) => u.fetchedAt && !u.videos?.length);
+    else if (filter === 'failed') ups = all.filter((u) => u.status === 'fail');
+    else if (filter === 'missing') ups = all.filter((u) => !u.fetchedAt);
+
+    const kw = String(q || '').trim().toLowerCase();
+    if (kw) {
+      ups = ups.filter((u) => String(u.uname ?? '').toLowerCase().includes(kw) || String(u.mid).includes(kw));
+    }
+
+    // 默认把没抓到视频的排前面，方便逐个补
+    const rank = (u) => (u.videos?.length ? 1 : 0);
+    ups = [...ups].sort((a, b) => rank(a) - rank(b) || String(a.uname).localeCompare(String(b.uname), 'zh'));
+
+    const size = Math.min(200, Math.max(10, Number(pageSize) || 50));
+    const pages = Math.max(1, Math.ceil(ups.length / size));
+    const p = Math.min(Math.max(1, Number(page) || 1), pages);
+
+    const items = ups.slice((p - 1) * size, p * size).map((u) => ({
+      mid: u.mid,
+      uname: u.uname,
+      face: u.face,
+      videoCount: u.videos?.length ?? 0,
+      fetchedAt: u.fetchedAt || 0,
+      latestAt: (u.videos ?? []).reduce((m, v) => Math.max(m, Number(v.pubdate) || 0), 0),
+      status: u.status || '',
+      fans: u.fans ?? null,
+      origTag: u.origTag || 0,
+      fetchedMode: u.fetchedMode || '',
+      error: u.error || '',
+    }));
+
+    return { total: ups.length, page: p, pages, size, items, counts, filter };
+  },
+
+  /** 单个 UP 的抓取明细 */
+  'POST /api/data/up': async ({ mid }) => {
+    const up = store.getUp(Number(mid));
+    if (!up) throw new Error('没有这个 UP 的记录');
+    return {
+      mid: up.mid,
+      uname: up.uname,
+      face: up.face,
+      fans: up.fans ?? null,
+      status: up.status || '',
+      fetchedAt: up.fetchedAt || 0,
+      fetchedMode: up.fetchedMode || '',
+      error: up.error || '',
+      videos: (up.videos ?? []).map((v) => ({
+        bvid: v.bvid,
+        title: v.title,
+        play: v.play || 0,
+        pubdate: v.pubdate || 0,
+        tname: v.tname || '',
+        source: v.source || '',
+        tags: v.tags ?? [],
+      })),
+    };
+  },
+
+  /** 单个 UP 重新抓取 */
+  'POST /api/data/refetch': async ({ mid, mode = 'standard', tagLimit, withTname = false, recentN = 5, hotN = 5 } = {}) => {
+    const id = Number(mid);
+    if (!id) throw new Error('缺少 mid');
+    await ensureChannel();
+    const ch = await getChannel();
+    const target = normalizeTarget({ mode, recentN, hotN, withTname, tagLimit });
+    const started = Date.now();
+    const r = await ch.call(
+      'upVideos',
+      { mid: id, mode: target.mode, tagLimit: target.tagLimit, recentN: target.recentN, hotN: target.hotN, withTname: target.withTname },
+      { retry: 0 }
+    );
+    store.saveUpVideos(id, { ...r, mode: target.mode, tagLimit: target.tagLimit, withTname: target.withTname });
+    store.flush();
+    log(`单个重抓 ${id}：${r.videos?.length ?? 0} 个视频（${Date.now() - started}ms）`);
+    return { mid: id, videoCount: r.videos?.length ?? 0, errors: r.errors ?? [], elapsed: Date.now() - started };
+  },
+
+  'POST /api/crawl/plan': async ({ ttlHours = 0, mode = 'standard', withTname = false, withInfo = false, recentN = 5, hotN = 5, tagLimit, limit = 0 } = {}) => {
+    const target = normalizeTarget({ mode, recentN, hotN, withTname, withInfo, tagLimit });
+    const plan = planAll(store.listUps(), target, { ttlHours, limit });
+    return { target, stats: plan.stats, sample: plan.items.slice(0, 5).map((i) => ({ uname: i.up.uname, action: i.plan.action, reason: i.plan.reason })) };
+  },
+
+  'POST /api/crawl/stop': async () => ({ crawl: crawler.stop() }),
+
+  'GET /api/crawl/status': async () => ({ crawl: crawler.snapshot(), stats: store.stats() }),
+
+  'POST /api/categories': async ({ categories }) => {
+    const parsed = Array.isArray(categories) ? categories : parseCategories(categories ?? '');
+    store.setCategories(parsed);
+    return { categories: parsed };
+  },
+
+  /** 把用户 B 站上已有的分组变成分类，并按 UP 当前所在分组直接归属 */
+  'POST /api/categories/from-groups': async ({ mode = 'merge' } = {}) => {
+    await ensureChannel();
+    const ch = await getChannel();
+    const groups = (await ch.call('groups')).filter((g) => Number(g.tagid) > 0);
+    if (!groups.length) throw new Error('B 站账号还没有任何关注分组');
+
+    const cats = groups.map((g) => ({ name: String(g.name).slice(0, 16), keywords: [String(g.name)] }));
+    const existing = store.getCategories();
+    let merged;
+    if (mode === 'replace') {
+      merged = cats;
+    } else {
+      const seen = new Set(existing.map((c) => c.name));
+      merged = [...existing, ...cats.filter((c) => !seen.has(c.name))];
+    }
+    store.setCategories(merged);
+
+    // 用户已经整理好的分组归属直接落成手动归属，作为起点
+    const byTag = new Map(groups.map((g) => [Number(g.tagid), String(g.name).slice(0, 16)]));
+    let assigned = 0;
+    for (const up of store.listUps()) {
+      const name = byTag.get(Number(up.origTag));
+      if (name) {
+        store.setAssignments(up.mid, [name]);
+        assigned += 1;
+      }
+    }
+    return { mode, categories: merged, groups: groups.length, assigned };
+  },
+
+  'POST /api/candidates': async ({ minUpCoverage = 2 } = {}) => {
+    const ups = store.listUps().filter((u) => u.videos?.length);
+    const r = extractCandidates(ups, { minUpCoverage, maxTags: 30 });
+    return r;
+  },
+
+  'POST /api/candidates/apply': async ({ groups = [], splits = [], merges = [] }) => {
+    const cats = categoriesFromSelection({ groups, splits, merges });
+    store.setCategories(cats);
+    return { categories: cats };
+  },
+
+  'POST /api/classify': async ({ threshold = 0.3, multi = true } = {}) => buildResults({ threshold, multi }),
+
+  'GET /api/results': async ({ threshold = 0.3, multi = true, goneMode = 'group' } = {}) =>
+    buildResults({ threshold: Number(threshold), multi: multi !== 'false', goneMode }),
+
+  'POST /api/assignment': async ({ mid, category, categories }) => {
+    const list = Array.isArray(categories) ? categories : category == null ? [] : [category];
+    store.setAssignments(Number(mid), list);
+    return { ok: true, categories: store.getAssignments()[String(Number(mid))] ?? [] };
+  },
+
+  'GET /api/groups': async () => {
+    await ensureChannel();
+    await ensureChannel();
+    const ch = await getChannel();
+    return { groups: await ch.call('groups') };
+  },
+
+  'POST /api/writeback/plan': async () => {
+    await ensureChannel();
+    const ch = await getChannel();
+    const groups = await ch.call('groups');
+    const built = buildResults({});
+    const plan = buildWritePlan(built.groups, groups);
+    return { groups, plan, maxGroups: MAX_GROUPS };
+  },
+
+  'POST /api/writeback/apply': async ({ rows }) => {
+    if (!Array.isArray(rows) || !rows.length) throw new Error('没有可执行的写回行');
+    await ensureChannel();
+    const ch = await getChannel();
+    const groups = await ch.call('groups');
+    const plan = finalize(rows, groups);
+    if (plan.overLimit) throw new Error(`分组数会超过 ${MAX_GROUPS} 个`);
+    if (plan.invalidNames.length) throw new Error(`组名超长：${plan.invalidNames.join('、')}`);
+
+    const logLines = [];
+    const undo = [];
+    for (const row of plan.rows) {
+      if (row.skip) continue;
+      let tagid = row.target === 'new' ? null : Number(row.target);
+      if (row.target === 'new') {
+        const created = await ch.call('createGroup', { name: row.category });
+        tagid = created.tagid;
+        logLines.push(`新建分组「${row.category}」(${tagid})`);
+        await new Promise((r) => setTimeout(r, 800));
+      }
+      for (const batch of chunk(row.fids)) {
+        await ch.call('setGroup', { fids: batch, tagid });
+        for (const fid of batch) {
+          const up = store.getUp(fid);
+          undo.push({ fid, tagid: up?.origTag ?? 0 });
+        }
+        logLines.push(`「${row.category}」+${batch.length}`);
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+    }
+    store.data.writebackLog = undo.slice(-5000);
+    store.touch().flush();
+    return { moved: undo.length, log: logLines, undoCount: undo.length };
+  },
+
+  /** 导出：直接返回数据包对象，写文件与摘要由调用方决定 */
+  'POST /api/export': async () =>
+    buildBundle({
+      account: store.data.account,
+      followings: store.data.followings,
+      ups: store.listUps(),
+      categories: store.data.categories,
+      assignments: store.data.assignments,
+      source: 'app',
+    }),
+
+  /** 导入：接受文件文本，按 portable.js 的保守策略合并 */
+  'POST /api/import': async ({ text, bundle: rawBundle, options } = {}) => {
+    let bundle = rawBundle;
+    if (!bundle) {
+      if (!text) throw new Error('没有收到文件内容');
+      try {
+        bundle = JSON.parse(text);
+      } catch {
+        throw new Error('不是合法的 JSON 文件');
+      }
+    }
+    const v = validateBundle(bundle);
+    if (!v.ok) throw new Error(v.error);
+
+    const before = store.stats();
+    const { data, stats } = mergeBundle(
+      {
+        ups: store.data.ups,
+        followings: store.data.followings,
+        categories: store.data.categories,
+        assignments: store.data.assignments,
+      },
+      bundle,
+      options ?? {}
+    );
+    store.applyMerge(data);
+    return { stats, before, after: store.stats() };
+  },
+
+  'POST /api/diag': async () => {
+    await ensureChannel();
+    const ch = await getChannel();
+    return ch.call('diag');
+  },
+
+  'POST /api/login': async () => {
+    const ch = await getChannel();
+    const r = await ch.login();
+    channelState = { loaded: true, loggedIn: !!r.loggedIn, error: '' };
+    if (r.loggedIn) await ensureChannel();
+    return { loggedIn: !!r.loggedIn, mid: r.mid ?? 0 };
+  },
+};
+
+/** 供 IPC 复用的统一入口：按路径找路由，不关心 HTTP 方法 */
+export async function handleApi(rawPath, body = {}) {
+  // IPC 传过来的是整串（含 ?a=b），必须自己拆；
+  // 之前没拆，'/api/results?threshold=0.3' 匹配不到任何路由，界面表现为"分类没反应"。
+  const [path, qs] = String(rawPath).split('?');
+  const query = qs ? Object.fromEntries(new URLSearchParams(qs)) : {};
+  const key = Object.keys(routes).find((k) => k.endsWith(' ' + path));
+  if (!key) throw Object.assign(new Error(`未知接口 ${path}`), { code: -404 });
+  return routes[key]({ ...query, ...(body ?? {}) });
+}
+
+async function serveStatic(res, urlPath) {
+  // normalize 在 Windows 上会把 / 换成 \，前缀匹配前必须换回来
+  const rel = normalize(urlPath.replace(/^\/+/, '')).replace(/\\/g, '/');
+  const bases = [
+    { prefix: '', dir: join(APP_DIR, 'ui') },
+    { prefix: 'src/', dir: SRC_DIR },
+    
+  ];
+  for (const b of bases) {
+    if (rel.startsWith(b.prefix) || b.prefix === '') {
+      const file = join(b.dir, b.prefix ? rel.slice(b.prefix.length) : rel);
+      if (!file.startsWith(b.dir)) continue; // 防目录穿越
+      if (existsSync(file)) {
+        const body = await readFile(file);
+        return send(res, 200, body, MIME[extname(file)] ?? 'application/octet-stream');
+      }
+    }
+  }
+  return send(res, 404, { error: 'not found' });
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
+  const path = url.pathname;
+
+  if (path === '/' || path === '/index.html') {
+    return serveStatic(res, 'app.html');
+  }
+
+  if (path.startsWith('/api/')) {
+    const key = `${req.method} ${path}`;
+    const handler = routes[key];
+    if (!handler) return send(res, 404, { error: `未知接口 ${key}` });
+
+    const started = Date.now();
+    try {
+      const body = req.method === 'POST' ? await readBody(req) : Object.fromEntries(url.searchParams);
+      const data = await handler(body);
+      log(`${key} ${Date.now() - started}ms`);
+      return send(res, 200, { ok: true, data });
+    } catch (e) {
+      log(`${key} 失败：${e.message}`);
+      return send(res, 200, { ok: false, error: { code: e.code ?? -1, message: e.message } });
+    }
+  }
+
+  return serveStatic(res, path);
+});
+
+export const ready = new Promise((resolve) => {
+  // Electron 用 IPC，不需要监听端口；BF_NO_LISTEN=1 时直接放行
+  if (process.env.BF_NO_LISTEN === '1') {
+    log('IPC 模式：不监听端口');
+    return resolve(0);
+  }
+  server.listen(PORT, '127.0.0.1', () => {
+    const actual = server.address().port;
+    log(`已启动 → http://127.0.0.1:${actual}`);
+    log(`数据目录：${DATA_DIR}`);
+    resolve(actual);
+  });
+});
+
+export async function shutdown() {
+  try {
+    store.flush();
+  } catch {}
+  try {
+    if (channel) await channel.close();
+  } catch {}
+}
+
+process.on('SIGINT', async () => {
+  log('正在退出…');
+  store.flush();
+  await channel.close();
+  process.exit(0);
+});

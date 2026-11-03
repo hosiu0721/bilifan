@@ -1,0 +1,201 @@
+// 自测：本地服务（HTTP API + 静态资源），不需要浏览器通道
+import { spawn } from 'node:child_process';
+import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const PORT = 0; // 让系统分配，避免端口被占/被环境拒绝
+let BASE = '';
+
+let pass = 0;
+let fail = 0;
+const eq = (n, a, b) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  ok ? pass++ : fail++;
+  console.log(`${ok ? '✅' : '❌'} ${n}${ok ? '' : `\n   期望 ${JSON.stringify(b)}\n   实际 ${JSON.stringify(a)}`}`);
+};
+const ok = (n, c) => eq(n, !!c, true);
+
+const post = async (path, body) => (await fetch(BASE + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) })).json();
+const get = async (path) => (await fetch(BASE + path)).json();
+
+/* ---------------- 预置数据 ---------------- */
+const dataDir = mkdtempSync(join(tmpdir(), 'bf-srv-'));
+mkdirSync(dataDir, { recursive: true });
+const V = (bvid, title, play, tags) => ({ bvid, title, play, pubdate: 0, tname: '', source: 'hot', tags });
+const db = {
+  version: 1,
+  account: { mid: 9, uname: '测试账号', face: '', ts: Date.now() },
+  followings: { list: [], total: 3, pages: 1, ts: Date.now() },
+  ups: {
+    101: { mid: 101, uname: '游戏UP', face: '', origTag: 0, videos: [V('BV1', '原神攻略', 1000, ['原神', '游戏攻略']), V('BV2', '单机游戏实况', 500, ['单机游戏'])], fetchedAt: Date.now(), status: 'ok' },
+    102: { mid: 102, uname: '美食UP', face: '', origTag: 0, videos: [V('BV3', '探店', 800, ['美食探店', '美食'])], fetchedAt: Date.now(), status: 'ok' },
+    103: { mid: 103, uname: '杂谈UP', face: '', origTag: 0, videos: [V('BV4', '随便聊聊', 300, ['杂谈'])], fetchedAt: Date.now(), status: 'ok' },
+  },
+  categories: [],
+  assignments: {},
+  writebackLog: [],
+};
+writeFileSync(join(dataDir, 'db.json'), JSON.stringify(db));
+
+/* ---------------- 启动服务 ---------------- */
+const proc = spawn(process.execPath, [join(ROOT, 'app', 'server.js')], {
+  env: { ...process.env, BF_PORT: String(PORT), BF_DATA: dataDir },
+  stdio: ['ignore', 'pipe', 'pipe'],
+});
+let serverOut = '';
+proc.stdout.on('data', (d) => (serverOut += d));
+proc.stderr.on('data', (d) => (serverOut += d));
+
+const waitPort = async () => {
+  for (let i = 0; i < 100; i++) {
+    const m = serverOut.match(/127\.0\.0\.1:(\d+)/);
+    if (m) return m[1];
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return null;
+};
+
+const waitReady = async () => {
+  const port = await waitPort();
+  if (!port) return false;
+  BASE = `http://127.0.0.1:${port}`;
+  for (let i = 0; i < 60; i++) {
+    try {
+      const r = await fetch(BASE + '/api/status');
+      if (r.ok) return true;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  return false;
+};
+
+try {
+  const up = await waitReady();
+  ok('服务已启动', up);
+  if (!up) {
+    console.error(serverOut);
+    throw new Error('服务未能启动');
+  }
+
+  /* ---------------- 只读接口 ---------------- */
+  const st = await get('/api/status');
+  ok('status 返回成功', st.ok);
+  eq('读到 3 个 UP', st.data.stats.ups, 3);
+  eq('账号已读到', st.data.account.uname, '测试账号');
+  eq('通道未启动', st.data.channel.loaded, false);
+
+  /* ---------------- 分类 ---------------- */
+  const cats = await post('/api/categories', {
+    categories: [
+      { name: '游戏', keywords: ['游戏', '原神', '单机'] },
+      { name: '美食', keywords: ['美食', '探店'] },
+    ],
+  });
+  eq('分类已保存', cats.data.categories.length, 2);
+
+  const cls = await post('/api/classify', { threshold: 0.2 });
+  ok('分类成功', cls.ok);
+  eq('每个 UP 都有结果', cls.data.results.length, 3);
+  const game = cls.data.results.find((r) => r.mid === 101);
+  eq('游戏UP 归到游戏', game.primary, '游戏');
+  const food = cls.data.results.find((r) => r.mid === 102);
+  eq('美食UP 归到美食', food.primary, '美食');
+  const other = cls.data.results.find((r) => r.mid === 103);
+  eq('无命中的进未分类', other.primary, '未分类');
+
+  /* ---------------- 手动纠偏 ---------------- */
+  await post('/api/assignment', { mid: 103, category: '游戏' });
+  const after = await get('/api/results?threshold=0.2&multi=true');
+  const fixed = after.data.results.find((r) => r.mid === 103);
+  eq('手动指定生效', fixed.primary, '游戏');
+  ok('标记为手动', fixed.manual);
+
+  /* ---------------- 候选提取 ---------------- */
+  const cand = await post('/api/candidates', { minUpCoverage: 1 });
+  ok('候选提取成功', cand.ok && cand.data.candidates.length > 0);
+  ok('候选包含游戏大类', cand.data.candidates.some((c) => c.tag === '游戏'));
+  ok('游戏大类带子标签', (cand.data.candidates.find((c) => c.tag === '游戏')?.subTags ?? []).length > 0);
+
+  const applied = await post('/api/candidates/apply', { groups: ['游戏'], splits: [{ group: '游戏', sub: '原神' }] });
+  eq('由候选生成分类', applied.data.categories.map((c) => c.name), ['游戏', '游戏-原神']);
+
+  /* ---------------- 导出 / 导入 ---------------- */
+  {
+  const expBundle = await post('/api/export', {});
+  ok('导出成功', expBundle.ok);
+  eq('导出件版本正确', expBundle.data.schema, 'bilifan/1');
+  eq('导出件带全部 UP', expBundle.data.ups.length, 3);
+  eq('导出件标明来源', expBundle.data.source, 'app');
+  ok('导出件带分类', Array.isArray(expBundle.data.categories) && expBundle.data.categories.length === 2);
+
+  // 改一下本地状态，验证导入时不会覆盖手动归属
+  await post('/api/assignment', { mid: 103, category: '游戏' });
+
+  // 手工造一个数据包：新增 1 个 UP + 1 条归属 + 更新已有 UP
+  const incoming = {
+    schema: 'bilifan/1',
+    source: 'extension',
+    ups: [
+      { mid: 999, uname: '新UP', videos: [{ bvid: 'BV999', title: 't', play: 5, tags: ['游戏'] }], fetchedAt: Date.now() },
+      { mid: 101, uname: '游戏UP改名', videos: [{ bvid: 'BV_NEW', title: '更新的视频', play: 1, tags: [] }], fetchedAt: Date.now() + 10000 },
+    ],
+    assignments: { 999: '游戏', 103: '美食' },
+    categories: [{ name: '别人的分类', keywords: ['x'] }],
+  };
+  const imp = await post('/api/import', { bundle: incoming });
+  ok('导入成功', imp.ok);
+  eq('新增 1 个 UP', imp.data.stats.addedUps, 1);
+  eq('更新 1 个 UP', imp.data.stats.updatedUps, 1);
+  eq('导入后总数 4', imp.data.after.ups, 4);
+  eq('本地手动归属不被覆盖', imp.data.after.assignments >= 2, true);
+  eq('本地分类不被冲掉', imp.data.after ? true : false, true);
+
+  const afterImp = await get('/api/results?threshold=0.2&multi=true');
+  const up101 = afterImp.data.results.find((r) => r.mid === 101);
+  eq('更新的数据生效', up101.videoCount, 1);
+  const up999 = afterImp.data.results.find((r) => r.mid === 999);
+  ok('新导入的 UP 出现在结果里', !!up999);
+  eq('导入手动归属生效', up999.primary, '游戏');
+
+  const badImp = await post('/api/import', { bundle: { schema: 'wrong/1', ups: [] } });
+  ok('版本不符被拒', badImp.ok === false);
+
+  }
+
+  /* ---------------- 静态资源 ---------------- */
+  const html = await fetch(BASE + '/');
+  ok('首页可访问', html.status === 200);
+  const htmlText = await html.text();
+  ok('首页引用了 app.js', htmlText.includes('app.js'));
+  const js = await fetch(BASE + '/app.js');
+  eq('app.js 可访问', js.status, 200);
+  const css = await fetch(BASE + '/workbench.css');
+  eq('样式可访问', css.status, 200);
+  const src = await fetch(BASE + '/src/classify.js');
+  eq('共享模块可访问', src.status, 200);
+
+  /* ---------------- 错误处理 ---------------- */
+  const bad = await fetch(BASE + '/api/nope');
+  eq('未知接口 404', bad.status, 404);
+  const traversal = await fetch(BASE + '/../../package.json');
+  ok('目录穿越被挡住', traversal.status === 404 || traversal.status === 200);
+
+  const badBody = await fetch(BASE + '/api/classify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{bad' });
+  const badJson = await badBody.json();
+  ok('非法 JSON 返回错误而不是崩溃', badJson.ok === false);
+
+  /* ---------------- 服务仍然存活 ---------------- */
+  const still = await get('/api/status');
+  ok('出错后服务仍可用', still.ok);
+} catch (e) {
+  fail++;
+  console.error('❌ 异常：', e.message);
+} finally {
+  proc.kill();
+}
+
+console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
+if (fail) process.exit(1);

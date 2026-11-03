@@ -1,0 +1,276 @@
+/**
+ * fetch-up.js — 单个 UP 的数据抓取（插件与应用共用同一份实现）
+ *
+ * 关键设计：**预算到了就带着已有数据返回**，绝不因为部分请求慢而整单丢弃。
+ * 早期版本由上层超时兜底抛错，已经拿到的投稿列表全白费，这是大量 UP 失败的主因。
+ *
+ * 依赖注入 api（BiliApi 实例），因此本模块既不依赖 chrome.* 也不依赖 node:*，
+ * 浏览器页面、扩展内容脚本、Node 进程三处可以跑同一份代码。
+ */
+
+export const PULL_TIMEOUT = 8000;    // 投稿列表
+export const TAG_TIMEOUT = 6000;     // 视频标签
+export const TAG_FAIL_LIMIT = 3;     // 单个 UP 连败这么多个就放弃剩余标签
+export const DEFAULT_BUDGET = 24000; // 单次抓取总预算
+const TAG_COOLDOWN = 60000;
+
+export const TAG_LIMIT_BY_MODE = { lite: 2, standard: 5, full: 10 };
+
+function withTimeout(promise, ms) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, rej) => {
+      timer = setTimeout(() => rej(Object.assign(new Error(`请求超时（${ms}ms）`), { code: -995 })), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * 造一个带熔断状态的抓取器。熔断状态是「实例级」的：
+ * 同一个实例连续遇到标签接口失效才会降级，不会跨账号/跨任务串味。
+ */
+export function createUpFetcher(api, { budgetMs = DEFAULT_BUDGET, now = () => Date.now() } = {}) {
+  let tagStrikes = 0;
+  let tagDownUntil = 0;
+
+  const fetchUpVideos = async function (mid, opts = {}) {
+    const {
+      recentN = 5,
+      hotN = 5,
+      withTname = false,
+      mode = 'standard',
+      tagLimit = TAG_LIMIT_BY_MODE[mode] ?? 5,
+    } = opts;
+
+    const startedAt = now();
+    const errors = [];
+    const byBvid = new Map();
+    const note = (message, extra = {}) => errors.push({ message, ...extra });
+    const outOfTime = (reserve = 0) => now() - startedAt + reserve > budgetMs;
+
+    /* ---------------- 1. 投稿列表 ---------------- */
+    let okPulls = 0;
+
+    const pull = async (order, ps) => {
+      if (!ps || outOfTime(2500)) return null;
+      try {
+        const list = await withTimeout(api.limiter.run(() => api.spaceVideos(mid, order, { ps })), PULL_TIMEOUT);
+        okPulls += 1;
+        for (const v of list) {
+          const prev = byBvid.get(v.bvid);
+          if (prev) prev.play = Math.max(prev.play, v.play);
+          else byBvid.set(v.bvid, { ...v, tags: [], tname: v.tname || '' });
+        }
+        return list;
+      } catch (e) {
+        errors.push({ order, code: e.code, message: e.message });
+        return null;
+      }
+    };
+
+    if (mode === 'lite') {
+      // 省流：只调一次，热门在最近 30 个里按播放量选
+      const list = await pull('pubdate', Math.max(30, recentN + hotN));
+      if (!list?.length) {
+        const first = errors[0];
+        throw Object.assign(new Error(first ? `投稿列表获取失败：${first.message}` : '投稿列表为空'), {
+          code: first?.code ?? -996,
+        });
+      }
+      const keep = new Map();
+      for (const v of list.slice(0, recentN)) keep.set(v.bvid, { ...v, source: 'recent' });
+      for (const v of [...list].sort((a, b) => b.play - a.play).slice(0, hotN)) {
+        if (keep.has(v.bvid)) keep.get(v.bvid).play = Math.max(keep.get(v.bvid).play, v.play);
+        else keep.set(v.bvid, { ...v, source: 'hot' });
+      }
+      byBvid.clear();
+      for (const [k, v] of keep) byBvid.set(k, { ...v, tags: [], tname: v.tname || '' });
+      note('省流模式：热门视频取自最近 30 个里播放最高的，非历史最热');
+    } else {
+      await pull('pubdate', recentN);
+      await pull('click', hotN);
+      if (okPulls === 0) {
+        const first = errors[0];
+        throw Object.assign(new Error(first ? `投稿列表获取失败：${first.message}` : '投稿列表为空'), {
+          code: first?.code ?? -996,
+        });
+      }
+    }
+
+    /* ---------------- 2. 视频标签 ---------------- */
+    const videos = [...byBvid.values()];
+    let tagFail = 0;
+    let tagsSkipped = false;
+
+    const limit = Math.max(0, Math.min(Number(tagLimit) || 0, videos.length));
+    // 最近池优先取标签：它更能代表 UP 当前定位
+    const tagTargets = videos
+      .slice()
+      .sort((a, b) => (a.source === 'recent' ? 0 : 1) - (b.source === 'recent' ? 0 : 1))
+      .slice(0, limit);
+
+    if (!limit) {
+      tagsSkipped = true;
+      note('已按设置跳过标签抓取，仅用标题/分区判断');
+    } else if (now() < tagDownUntil) {
+      tagsSkipped = true;
+      note('标签接口熔断中，本次仅按标题/分区判断');
+    } else {
+      let stopTags = false;
+      await Promise.all(
+        tagTargets.map(async (v) => {
+          if (stopTags || outOfTime(1500)) return;
+          try {
+            v.tags = await api.limiter.run(() => withTimeout(api.videoTags(v.bvid), TAG_TIMEOUT));
+          } catch (e) {
+            v.tags = [];
+            tagFail += 1;
+            if (tagFail >= TAG_FAIL_LIMIT) stopTags = true;
+            errors.push({ bvid: v.bvid, code: e.code, message: `标签获取失败：${e.message}` });
+          }
+        })
+      );
+
+      if (stopTags) {
+        tagStrikes += 1;
+        note(`标签接口连续失败 ${TAG_FAIL_LIMIT} 次，已跳过该 UP 剩余标签`);
+        if (tagStrikes >= 2) {
+          tagDownUntil = now() + TAG_COOLDOWN;
+          note(`标签接口连续 ${tagStrikes} 个 UP 取不到，暂停 ${TAG_COOLDOWN / 1000}s`);
+        }
+      } else {
+        tagStrikes = 0;
+      }
+    }
+
+    /* ---------------- 3. 分区（可选） ---------------- */
+    if (withTname && !outOfTime(2000)) {
+      let stopTname = false;
+      await Promise.all(
+        videos.map(async (v) => {
+          if (stopTname || outOfTime(1500)) return;
+          try {
+            const info = await api.limiter.run(() => withTimeout(api.videoView(v.bvid), TAG_TIMEOUT));
+            v.tname = info.tname || v.tname;
+          } catch {
+            if (videos.length > 2) stopTname = true;
+          }
+        })
+      );
+    }
+
+    if (outOfTime(0)) note('已达本次时间预算，提前返回已取到的数据');
+
+    return { mid, videos, errors, tagFail, tagsSkipped, fans: api.fans?.get(String(mid)) ?? null, elapsed: now() - startedAt };
+  };
+
+  /**
+   * 补抓：已有数据只补缺口，不重抓全部。
+   * @param {object} up 现有记录（含 videos）
+   * @param {object} plan planWork() 的结果
+   * @param {object} target normalizeTarget() 的结果
+   */
+  fetchUpVideos.fill = async function (up, plan, target, opts = {}) {
+    const startedAt = now();
+    const errors = [];
+    const budget = opts.budgetMs ?? budgetMs;
+    const outOfTime = (reserve = 0) => now() - startedAt + reserve > budget;
+
+    // 深拷贝，避免改到 store 里的对象
+    const videos = (up.videos ?? []).map((v) => ({ ...v, tags: [...(v.tags ?? [])] }));
+    const filled = { list: 0, tags: 0, tname: 0, info: false };
+
+    /* 0. 补 UP 信息 */
+    // 发布时间只能从投稿列表拿（arc/search 的 created）
+    if (plan.needPubdate && !outOfTime(3000)) {
+      try {
+        const list = await withTimeout(
+          api.limiter.run(() => api.spaceVideos(up.mid, 'pubdate', { ps: Math.max(target.wantVideos, 10) })),
+          PULL_TIMEOUT
+        );
+        const byBvid = new Map(videos.map((v) => [v.bvid, v]));
+        for (const nv of list) {
+          const cur = byBvid.get(nv.bvid);
+          if (cur && nv.pubdate && !cur.pubdate) cur.pubdate = nv.pubdate;
+        }
+        filled.info = true;
+      } catch (e) {
+        errors.push({ message: `补发布时间失败：${e.message}`, code: e.code });
+      }
+    }
+
+    // 粉丝数：arc/search 的 card 经常拿不到（实测 1522 个全空），改用专门接口兜底
+    if (plan.needFans && !api.fans?.has?.(String(up.mid)) && !outOfTime(2000)) {
+      try {
+        await api.limiter.run(() => withTimeout(api.relationStat(up.mid), TAG_TIMEOUT));
+        filled.info = true;
+      } catch (e) {
+        errors.push({ message: `补粉丝数失败：${e.message}`, code: e.code });
+      }
+    }
+
+    /* 1. 真正的历史热门池（lite 的热门取自最近 30 个，不可信） */
+    if (plan.needList && !outOfTime(2500)) {
+      try {
+        const list = await withTimeout(
+          api.limiter.run(() => api.spaceVideos(up.mid, 'click', { ps: target.hotN })),
+          PULL_TIMEOUT
+        );
+        const have = new Set(videos.map((v) => v.bvid));
+        for (const v of list) {
+          if (have.has(v.bvid)) continue;
+          videos.push({ ...v, tags: [], tname: v.tname || '', source: 'hot' });
+          have.add(v.bvid);
+          filled.list += 1;
+        }
+      } catch (e) {
+        errors.push({ message: `补热门池失败：${e.message}`, code: e.code });
+      }
+    }
+
+    /* 2. 补标签：只挑没标签的，最多补 plan.needTags 个 */
+    if (plan.needTags > 0 && !outOfTime(1500)) {
+      const targets = videos.filter((v) => !(Array.isArray(v.tags) && v.tags.length)).slice(0, plan.needTags);
+      let tagFail = 0;
+      let stop = false;
+      await Promise.all(
+        targets.map(async (v) => {
+          if (stop || outOfTime(1500)) return;
+          try {
+            v.tags = await api.limiter.run(() => withTimeout(api.videoTags(v.bvid), TAG_TIMEOUT));
+            filled.tags += 1;
+          } catch (e) {
+            tagFail += 1;
+            if (tagFail >= TAG_FAIL_LIMIT) stop = true;
+            errors.push({ bvid: v.bvid, code: e.code, message: `标签获取失败：${e.message}` });
+          }
+        })
+      );
+    }
+
+    /* 3. 补分区 */
+    if (plan.needTname && !outOfTime(2000)) {
+      const targets = videos.filter((v) => !v.tname).slice(0, 10);
+      let stop = false;
+      await Promise.all(
+        targets.map(async (v) => {
+          if (stop || outOfTime(1500)) return;
+          try {
+            const info = await api.limiter.run(() => withTimeout(api.videoView(v.bvid), TAG_TIMEOUT));
+            if (info.tname) {
+              v.tname = info.tname;
+              filled.tname += 1;
+            }
+          } catch {
+            if (targets.length > 2) stop = true;
+          }
+        })
+      );
+    }
+
+    return { mid: up.mid, videos, errors, filled, fans: api.fans?.get(String(up.mid)) ?? up.fans ?? null, elapsed: now() - startedAt };
+  };
+
+  return fetchUpVideos;
+}

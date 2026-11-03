@@ -1,0 +1,95 @@
+# 项目：bilifan（B站关注整理器）
+
+两条并行路线：
+
+| | 插件版（根目录 + `manifest.json`） | 桌面版（`app/`，主线） |
+|---|---|---|
+| 形态 | Chrome/Edge MV3 扩展 | Electron 桌面程序 |
+| 任务生命周期 | 依附标签页，会被 MV3 回收 | 独立进程，关窗口不中断 |
+| 登录态 | 日常浏览器 | 内嵌 BrowserWindow（`persist:bilifan`） |
+| UI 通道 | `chrome.runtime.sendMessage` | `window.bili.api()` → IPC |
+| 数据 | IndexedDB | `%APPDATA%\B站关注整理器\data\db.json` |
+
+**新功能优先做在 `app/`**。插件版保留可用，不再加特性。
+
+**两条路线并行推进**（用户 2026-10-27 定调），不是替代关系。
+
+两条纪律：
+
+1. **抓取与分类逻辑只写在 `src/`**，两端只做壳。共享层：
+   `bili-api` / `fetch-up` / `classify` / `tagpool` / `plan` / `paginate` / `dict` / `portable`。
+   改这些必须两边都验证。
+2. **数据格式统一走 `src/portable.js`**（`schema: bilifan/1`），插件与桌面版可互导。
+   合并策略：UP 按 `fetchedAt` 新的胜出；**手动归属默认不覆盖**；分类只在本地为空时采用。
+
+**动手加功能前先扫一遍 `src/`**，避免再造第二套实现（已经踩过一次：写过 `bundle.js` 才发现 `portable.js` 存在）。
+
+## 桌面版构建/调试备忘
+
+- **给用户写的 `.bat` 必须是 ASCII + CRLF**。中文 Windows 的 cmd 按 GBK 读批处理，
+  UTF-8 中文会让整份文件变乱码、每行都成了非法命令。中文只放 exe 元数据和窗口标题。
+- 可执行文件用 ASCII 名 `BiliFollowing.exe`，`productName`/窗口标题保持中文
+- 数据/日志统一 `%APPDATA%\BiliFollowing\`（ASCII 路径），日志 `logs\app.log`
+- 本机环境有 `ELECTRON_RUN_AS_NODE=1`（WorkBuddy 自身是 Electron 应用），
+  跑 electron.exe 必须 `env -u ELECTRON_RUN_AS_NODE`，否则退化成纯 Node
+- 沙箱里跑 GUI 需要 `--no-sandbox`（否则 GPU 进程崩溃）
+- `electron` 用 `createRequire` + `require('electron')`，别用 ESM 具名导入
+- 打包必须设 `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/`
+- `build.mjs` 放在 `app/` 下，否则解析不到 node_modules
+- 自检：`electron . --smoke` 会打印 `SMOKE_RESULT {…}` 然后退出
+
+## 共用引擎（两边都用，改动要两边验证）
+
+- `src/bili-api.js` 自包含（零 import），可 strip 掉 `export` 后注入页面 eval
+- `src/fetch-up.js` 的 `createUpFetcher(api)` 持有标签熔断状态
+- `src/classify.js` / `tagpool.js` / `plan.js` / `paginate.js` / `dict.js` 全为纯函数
+
+## 架构铁律
+
+- **所有 B 站接口请求必须发在 bilibili 页面上下文里**（`src/helper.js` 作为数据通道，background 开后台标签页）。不要在扩展页面直接跨站 fetch —— 会丢 httpOnly 的 SESSDATA。
+- 接口层 `src/bili-api.js` 是**纯 ES Module，不依赖 chrome.\* 和 node:\***，这样浏览器与 Node 测试可共用同一份实现。新增接口时保持这个约束。
+- 会改动用户账号的逻辑必须抽成纯函数（如 `src/plan.js`）并单独测试，不能写在 UI 事件里。
+
+## B 站接口约束（硬限制，别忘）
+
+| 项 | 限制 |
+|---|---|
+| 关注分组 | 最多 10 个（不含默认分组），组名 ≤16 字 |
+| 分组归属 | 一对一，`tags/addUsers` 写入即移动，会覆盖原分组 |
+| 单批人数 | `tags/addUsers` ≤20，本项目按 10 人 + 1.5s 间隔 |
+| 特别关注 | tagid = -10，写回时必须跳过 |
+| 写操作鉴权 | 需 Cookie `bili_jct` 作为 `csrf` 参数 |
+| WBI 签名 | `space/wbi/*`、`relation/followings` 必须签，否则 -352 |
+
+## 测试（改动后必须全跑）
+
+```
+node tools/test-api.mjs && node tools/test-classify.mjs && node tools/test-plan.mjs && node tools/test-paginate.mjs && node tools/validate.mjs && node tools/smoke.mjs
+```
+
+`validate.mjs` 会校验 JS 里引用的 DOM id 是否真实存在（含 JS 模板动态生成的 id），改 UI 后尤其要跑。
+
+## 健壮性铁律（v1.1~v1.2 两次卡死事故的教训）
+
+- **超时必须真正 abort 底层 fetch**（`AbortController` + `signal`）。只靠 `Promise.race` 提前返回，挂住的请求会一直占着连接与并发流，越抓越慢最后堵死。这是 v1.2 的根因。
+- 超时**不要重试**：预算已用尽，重试只会让上层等更久。只对风控码（-352/-412/-799）重试。
+- **任何跨上下文 await 都必须带超时**：扩展页→后台→内容脚本→fetch→IndexedDB，五段链路任何一段静默挂住，没有超时就是永久卡死。
+- IndexedDB 事务必须同时监听 `oncomplete` / `onerror` / **`onabort`**（漏 abort 是隐藏死锁），并处理 `conn.onclose`。
+- 通道标签页要 `autoDiscardable: false`，否则被浏览器休眠冻结后内容脚本不再响应。
+- 翻页一律 mid 去重 + 停滞检测，B 站深翻页会返回重复数据。
+- 计数器类状态（如看门狗的 stallCount）**必须在真实进展时清零**，否则前一阶段的故障会累积到下一阶段。
+- **禁止裸用 window 全局**（`location`、`confirm` 等），一律 `window.xxx`，否则 jsdom 测试直接崩，也掩盖真实依赖。
+
+## 分类语义规则（v1.3.0 定的）
+
+- **一条标签只归属一个分类**（`pickBestCategory`）。以前每个分类各自扫全部标签，同一条标签同时喂饱多个分类，分数一起虚高。
+- 具体程度 = 关键词字数×10 + 完全相等 5 + **与分类名相等 20**。分类名权重最高，否则「游戏攻略」永远输给「游戏」。
+- 归属判定**不做反向包含**，否则「美食探店」会抢走「美食」这种更宽的标签。反向包含只用于 `matchKeyword` 的宽泛匹配。
+- 自动提取走两级：tag → 内置大类（PRESETS 当分类法）→ 大类内保留子标签清单。默认只出大类，用户选细分才拆，**拆分时把子标签从父类关键词剔除**。
+
+## 环境备忘
+
+- Node：`C:/Users/Administrator/.workbuddy/binaries/node/versions/22.22.2-6/node.exe`
+- jsdom 装在 `C:/Users/Administrator/.workbuddy/binaries/node/workspace`
+- 截图验证用本机 Edge：`/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe --headless=new --screenshot`
+- 本机出口 IP 曾被 B 站风控（-412），无法在本机验证真实接口连通性，只能靠用户浏览器验收

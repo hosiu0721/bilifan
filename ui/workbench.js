@@ -1300,7 +1300,6 @@ function exportCsv() {
 let writePlan = null;
 let wbLines = []; // 写回日志，重渲染后要能回填
 
-const isSpecial = (mid) => !!state.ups.find((u) => u.mid === mid)?.special;
 
 async function openWriteback() {
   if (!state.results.length) return toast('先完成分类', 'err');
@@ -1432,9 +1431,8 @@ async function runWriteback() {
         await sleep(800);
       }
 
-      const targets = row.fids.filter((mid) => !isSpecial(mid));
-      const skipped = row.fids.length - targets.length;
-      if (skipped) wbLog(`· 「${row.category}」跳过 ${skipped} 个特别关注`);
+      // 特别关注也一起写回（和普通分组可以并存）
+      const targets = row.fids;
 
       const batches = chunk(targets);
       for (let i = 0; i < batches.length; i++) {

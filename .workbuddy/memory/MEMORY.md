@@ -115,3 +115,13 @@ node tools/test-api.mjs && node tools/test-classify.mjs && node tools/test-plan.
 - 抓取：`src/workplan.js` 不排除 special
 - 写回：`src/plan.js` 的 `special` 集合里排除（B 站不允许把特别关注直接塞进普通分组）
 - 统计：`stats().pending` 包含 special
+
+## 特别关注（tagid = -10）的语义（更正）
+
+**抓取和写回都照常参与。** 特别关注是独立属性，和普通分组可以并存。
+
+- 抓取：`src/workplan.js` 不排除 special（曾错误排除，导致 11 个 UP 永远没数据）
+- 写回：两端都包含特别关注；`buildActions` 的 `excludeSpecial` 默认 false
+- 插件端曾用 `row.fids.filter(mid => !isSpecial(mid))` 跳过，已移除
+- 桌面端写回本来就没跳过（走 `chunk(row.fids)`，没经过 buildActions）
+- 写回预览会显示「含 N 个特别关注」

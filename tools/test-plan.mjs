@@ -74,13 +74,17 @@ eq('恰好 10 人 1 批', chunk(Array.from({ length: 10 }, (_, i) => i)).length,
 eq('空数组 0 批', chunk([]).length, 0);
 eq('批次大小常量', BATCH_SIZE, 10);
 
-// ---------- 特别关注跳过 ----------
+// ---------- 特别关注：默认一起写回 ----------
 const plan2 = buildWritePlan([mk('游戏', 3)], existing);
 const ups = [{ mid: 1000, special: true, origTag: -10 }, { mid: 1001, special: false, origTag: 111 }, { mid: 1002, special: false, origTag: 0 }];
 const actions = buildActions(plan2, ups, () => 111);
 const moves = actions.filter((a) => a.action === 'move');
 eq('只剩 1 批移动', moves.length, 1);
-eq('特别关注被剔除', moves[0].fids, [1001, 1002]);
+// 特别关注和普通分组在 B 站可以并存，默认不该丢
+eq('特别关注也被写回', moves[0].fids, [1000, 1001, 1002]);
+
+const actionsEx = buildActions(plan2, ups, () => 111, { excludeSpecial: true });
+eq('显式要求时才剔除特别关注', actionsEx.filter((a) => a.action === 'move')[0].fids, [1001, 1002]);
 ok('没有建组动作（复用已有）', !actions.some((a) => a.action === 'create'));
 
 const plan3 = buildWritePlan([mk('新分类', 2)], []);

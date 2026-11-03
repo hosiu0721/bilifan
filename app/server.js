@@ -429,7 +429,11 @@ const routes = {
     const groups = await ch.call('groups');
     const built = buildResults({});
     const plan = buildWritePlan(built.groups, groups);
-    return { groups, plan, maxGroups: MAX_GROUPS };
+    // 特别关注和普通分组可以并存，会被一起写回，这里如实告诉用户有多少
+    const specialSet = new Set(store.listUps().filter((u) => u.special).map((u) => u.mid));
+    const hit = new Set();
+    for (const row of plan.rows) for (const mid of row.fids ?? []) if (specialSet.has(mid)) hit.add(mid);
+    return { groups, plan, maxGroups: MAX_GROUPS, specialCount: hit.size };
   },
 
   'POST /api/writeback/apply': async ({ rows }) => {

@@ -73,11 +73,13 @@ export function finalize(rows, existing = []) {
  * 拆执行步骤：先建组拿 tagid，再分批移动
  * @returns {Array<{action:'create'|'move', category:string, tagid?:number, fids?:Array, batch?:number}>}
  */
-export function buildActions(plan, ups, resolveTagid) {
+export function buildActions(plan, ups, resolveTagid, { excludeSpecial = false } = {}) {
   const actions = [];
-  const special = new Set(
-    (ups ?? []).filter((u) => u.special || u.origTag === -10).map((u) => u.mid)
-  );
+  // 特别关注和普通分组在 B 站是两回事，可以并存 —— 默认一起写回。
+  // 传 excludeSpecial: true 才会剔除（留给"只想动普通分组"的场景）。
+  const special = excludeSpecial
+    ? new Set((ups ?? []).filter((u) => u.special || u.origTag === -10).map((u) => u.mid))
+    : new Set();
 
   for (const row of plan.rows) {
     if (row.skip) continue;

@@ -820,8 +820,9 @@ async function openWriteback() {
   $('#drawerBody').innerHTML = '<p class="muted">正在读取现有分组…</p>';
   $('#drawerFoot').innerHTML = '';
   try {
-    const { groups, plan, maxGroups } = await api('/api/writeback/plan', {});
+    const { groups, plan, maxGroups, specialCount } = await api('/api/writeback/plan', {});
     state.writePlan = plan;
+    state.specialInPlan = specialCount || 0;
     renderDrawer(groups, plan, maxGroups);
   } catch (e) {
     $('#drawerBody').innerHTML = `<div class="notice danger">读取分组失败：${esc(e.message)}</div>`;
@@ -856,7 +857,7 @@ function renderDrawer(existing, plan, maxGroups) {
     ${plan.invalidNames.length ? `<div class="notice danger">组名超长：${plan.invalidNames.map(esc).join('、')}</div>` : ''}
     <div class="plan-line">现有 <b>${existing.length}</b> 个分组：${existing.map((g) => esc(g.name)).join('、') || '仅默认'}</div>
     <div class="plan-line">本次新建 <b>${plan.willCreate.length}</b> 个 → 完成后共 <b>${plan.afterCount}</b> 个</div>
-    <div class="plan-line">本次移动 <b>${plan.moveCount}</b> 个 UP</div>
+    <div class="plan-line">本次移动 <b>${plan.moveCount}</b> 个 UP${state.specialInPlan ? "(含 " + state.specialInPlan + " 个特别关注，会一并写回)" : ""}</div>
     <div class="divider"></div>
     ${rows}
     <label class="check" style="margin-top:14px">

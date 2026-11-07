@@ -166,17 +166,25 @@ export function createUpFetcher(api, { budgetMs = DEFAULT_BUDGET, now = () => Da
     /* ---------------- 3. 分区（可选） ---------------- */
     if (withTname && !outOfTime(2000)) {
       let stopTname = false;
+      let tnameFail = 0;
+      let tnameCode = 0;
       await Promise.all(
         videos.map(async (v) => {
           if (stopTname || outOfTime(1500)) return;
           try {
             const info = await api.limiter.run(() => withTimeout(api.videoView(v.bvid), TAG_TIMEOUT));
-            v.tname = info.tname || v.tname;
-          } catch {
+            if (info.tname) v.tname = info.tname;
+          } catch (e) {
+            // 以前这里是裸 catch，分区全空也查不出原因（实测 13250 个视频全空）
+            tnameFail += 1;
+            tnameCode = tnameCode || e.code || -1;
             if (videos.length > 2) stopTname = true;
           }
         })
       );
+      if (tnameFail) {
+        errors.push({ code: tnameCode, message: `分区补齐失败 ${tnameFail}/${videos.length} 个（错误码 ${tnameCode}）` });
+      }
     }
 
     if (outOfTime(0)) note('已达本次时间预算，提前返回已取到的数据');
@@ -272,6 +280,8 @@ export function createUpFetcher(api, { budgetMs = DEFAULT_BUDGET, now = () => Da
     if (plan.needTname && !outOfTime(2000)) {
       const targets = videos.filter((v) => !v.tname).slice(0, 10);
       let stop = false;
+      let tnameFail = 0;
+      let tnameCode = 0;
       await Promise.all(
         targets.map(async (v) => {
           if (stop || outOfTime(1500)) return;
@@ -281,11 +291,16 @@ export function createUpFetcher(api, { budgetMs = DEFAULT_BUDGET, now = () => Da
               v.tname = info.tname;
               filled.tname += 1;
             }
-          } catch {
+          } catch (e) {
+            tnameFail += 1;
+            tnameCode = tnameCode || e.code || -1;
             if (targets.length > 2) stop = true;
           }
         })
       );
+      if (tnameFail) {
+        errors.push({ code: tnameCode, message: `补分区失败 ${tnameFail}/${targets.length} 个（错误码 ${tnameCode}）` });
+      }
     }
 
     return { mid: up.mid, videos, errors, filled, fans: api.fans?.get(String(up.mid)) ?? up.fans ?? null, elapsed: now() - startedAt };

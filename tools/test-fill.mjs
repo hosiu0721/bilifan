@@ -191,5 +191,42 @@ function listApi({ count, list = [], throws } = {}) {
   ok('count 缺失也不当作 0', !!err);
 }
 
+/* ================= 分区补齐的可观测性 ================= */
+
+{
+  // 以前分区失败是裸 catch，13250 个视频全空也查不出原因
+  const api = {
+    limiter: { run: (fn) => fn() },
+    async spaceVideosInfo() {
+      return { list: [{ bvid: 'BV1', title: 't', play: 1, created: 1790000000, pic: '', tname: '' }], count: 1 };
+    },
+    async videoTags() { return ['游戏']; },
+    async videoView() {
+      throw Object.assign(new Error('风控拦截'), { code: -412 });
+    },
+    fans: new Map(),
+  };
+  const r = await createUpFetcher(api)(600, { mode: 'standard', tagLimit: 0, withTname: true });
+  ok('分区失败不再静默', r.errors.some((e) => /分区补齐失败|补分区失败/.test(e.message)));
+  eq('记录下错误码', r.errors.find((e) => /分区补齐失败|补分区失败/.test(e.message))?.code, -412);
+  eq('分区仍然是空（没拿到就别说拿到了）', r.videos[0].tname, '');
+}
+
+{
+  // 拿到分区时要写进视频
+  const api = {
+    limiter: { run: (fn) => fn() },
+    async spaceVideosInfo() {
+      return { list: [{ bvid: 'BV2', title: 't', play: 1, created: 1790000000, pic: '', tname: '' }], count: 1 };
+    },
+    async videoTags() { return ['游戏']; },
+    async videoView() { return { tname: '单机游戏', view: 100 }; },
+    fans: new Map(),
+  };
+  const r = await createUpFetcher(api)(601, { mode: 'standard', tagLimit: 0, withTname: true });
+  eq('分区写入视频', r.videos[0].tname, '单机游戏');
+  ok('成功时不留错误', !r.errors.some((e) => /分区补齐失败|补分区失败/.test(e.message)));
+}
+
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 if (fail) process.exit(1);

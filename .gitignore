@@ -21,6 +21,9 @@ data/
 .chk*.mjs
 .t.mjs
 
+# 文档生成流水线的中间产物（md / html / 状态文件），只交付 docs/ 里的成品
+output/
+
 # 打包压缩包
 *.zip
 

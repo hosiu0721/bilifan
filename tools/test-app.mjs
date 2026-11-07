@@ -156,6 +156,64 @@ function makeCtl() {
   eq('再跑没有待抓', (await crawler.run({})).total, 0);
 }
 
+// 抓取对象：只抓指定范围，且分类计数正确
+{
+  const file = tmp();
+  const store = new Store(file);
+  store.syncFollowings([1, 2, 3].map((m) => mkUp(m, `UP${m}`)));
+  // 2 号标记成失败过，3 号先塞满数据让它达标
+  store.failUp(2, '投稿列表为空', -996);
+  store.saveUpVideos(3, {
+    videos: [{ bvid: 'BV3', title: 't', play: 1, tags: ['x'], tname: '动画' }],
+    mode: 'full',
+    tagLimit: 5,
+  });
+
+  const ctl = makeCtl();
+  const calls = [];
+  const crawler = mkCrawler({
+    store,
+    sleep: ctl.sleep,
+    now: ctl.now,
+    fetchUp: async (mid) => {
+      calls.push(mid);
+      return { videos: [{ bvid: 'BV' + mid, title: 't', play: 1, tags: ['x'], tname: '动画' }], errors: [] };
+    },
+  });
+
+  const st = await crawler.run({ concurrency: 1, scope: 'new' });
+  eq('只抓指定范围：没抓过的那 1 个', calls, [1]);
+  eq('newOnes 计数', st.newOnes, 1);
+  eq('没去碰失败的', st.retried, 0);
+  eq('总数只含范围内的', st.total, 1);
+  eq('2 号仍然是失败状态', store.getUp(2).status, 'fail');
+}
+
+{
+  // 选「只重试失败的」时，失败的那个要被重抓并计数
+  const file = tmp();
+  const store = new Store(file);
+  store.syncFollowings([1, 2].map((m) => mkUp(m, `UP${m}`)));
+  store.failUp(2, '接口返回空', -996);
+
+  const ctl = makeCtl();
+  const calls = [];
+  const crawler = mkCrawler({
+    store,
+    sleep: ctl.sleep,
+    now: ctl.now,
+    fetchUp: async (mid) => {
+      calls.push(mid);
+      return { videos: [{ bvid: 'BV' + mid, tags: ['x'], tname: '动画' }], errors: [] };
+    },
+  });
+
+  const st = await crawler.run({ concurrency: 1, scope: 'retry' });
+  eq('只重试失败的', calls, [2]);
+  eq('retried 计数', st.retried, 1);
+  eq('新 UP 没被动', st.newOnes, 0);
+}
+
 // 请求间隔：并发只决定同时跑几个，间隔才决定请求密度（风控看的是后者）
 {
   const file = tmp();

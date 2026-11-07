@@ -241,13 +241,13 @@ const routes = {
     return { count: r.list.length, pages: r.pages, cached: !!r.cached, stats: store.stats() };
   },
 
-  'POST /api/crawl/start': async ({ limit = 0, ttlHours = 0, mode = 'standard', concurrency = 2, withTname = false, withInfo = false, recentN = 5, hotN = 5, tagLimit, gapMs } = {}) => {
+  'POST /api/crawl/start': async ({ limit = 0, ttlHours = 0, mode = 'standard', concurrency = 2, withTname = false, withInfo = false, recentN = 5, hotN = 5, tagLimit, gapMs, scope = 'auto' } = {}) => {
     if (crawler.state.running) throw new Error('已有抓取任务在跑');
     await ensureChannel();
     // 关注列表为空时先同步，否则没有可抓的对象
     if (!store.listUps().length) await syncFollowings({ force: false, ttlHours });
     crawler
-      .run({ maxUps: limit, ttlHours, mode, concurrency, withTname, withInfo, recentN, hotN, tagLimit, gapMs })
+      .run({ maxUps: limit, ttlHours, mode, concurrency, withTname, withInfo, recentN, hotN, tagLimit, gapMs, scope })
       .catch((e) => log('抓取异常', e.message));
     return { crawl: crawler.snapshot() };
   },
@@ -361,10 +361,15 @@ const routes = {
     };
   },
 
-  'POST /api/crawl/plan': async ({ ttlHours = 0, mode = 'standard', withTname = false, withInfo = false, recentN = 5, hotN = 5, tagLimit, limit = 0 } = {}) => {
+  'POST /api/crawl/plan': async ({ ttlHours = 0, mode = 'standard', withTname = false, withInfo = false, recentN = 5, hotN = 5, tagLimit, limit = 0, scope = 'auto' } = {}) => {
     const target = normalizeTarget({ mode, recentN, hotN, withTname, withInfo, tagLimit });
-    const plan = planAll(store.listUps(), target, { ttlHours, limit });
-    return { target, stats: plan.stats, sample: plan.items.slice(0, 5).map((i) => ({ uname: i.up.uname, action: i.plan.action, reason: i.plan.reason })) };
+    const plan = planAll(store.listUps(), target, { ttlHours, limit, scope });
+    return {
+      target,
+      scope,
+      stats: plan.stats,
+      sample: plan.items.slice(0, 5).map((i) => ({ uname: i.up.uname, action: i.plan.action, reason: i.plan.reason })),
+    };
   },
 
   'POST /api/crawl/stop': async () => ({ crawl: crawler.stop() }),

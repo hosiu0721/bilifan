@@ -47,7 +47,14 @@ export function planWork(up, target, { ttlHours = 0, now = Date.now() } = {}) {
     if (up?.emptyKind === 'no-upload' && ttlHours >= 0) {
       return { action: 'skip', reason: 'no-upload', needTags: 0, needTname: false, needList: false, needInfo: false, needFans: false, needPubdate: false };
     }
-    return { action: 'full', reason: up?.status === 'fail' ? 'retry-failed' : 'no-data', needTags: 0, needTname: false, needList: false };
+    // 三种「没数据」分开，用户选抓取范围时要能只挑其中一种：
+    //   retry-failed 上次请求就失败了
+    //   empty        抓过，但没拿到任何视频（接口返空）
+    //   new          从来没抓过
+    if (up?.status === 'fail') {
+      return { action: 'full', reason: 'retry-failed', needTags: 0, needTname: false, needList: false };
+    }
+    return { action: 'full', reason: up?.fetchedAt ? 'empty' : 'new', needTags: 0, needTname: false, needList: false };
   }
 
   // ttlHours < 0：用户明确要求"每次都重抓"
@@ -89,13 +96,56 @@ export function planWork(up, target, { ttlHours = 0, now = Date.now() } = {}) {
 }
 
 /**
+ * 抓取范围：决定这一轮只抓哪一类
+ *
+ * 之所以做成显式选择，是因为「点开始抓取」时用户看不出这轮到底是新抓、补抓还是重抓 ——
+ * 而这三件事的代价差得很远（新抓几十秒、补抓几分钟、全量重抓几小时）。
+ */
+export const SCOPES = {
+  auto: '自动（该抓的都抓）',
+  new: '只抓从未抓过的',
+  retry: '只重试上次失败的',
+  fill: '只补缺失的标签/分区',
+  all: '全部重新抓（忽略已有数据）',
+};
+
+/**
+ * 某个计划项是否属于所选范围
+ *
+ * 判据一律用 plan.reason，不要自己再算一遍：
+ * 失败过的 UP 的 fetchedAt 也是 0（从没成功过），光看时间分不出「没抓过」和「抓了但失败」。
+ */
+export function matchScope(up, plan, scope = 'auto') {
+  if (scope === 'new') return plan.reason === 'new';
+  if (scope === 'retry') return plan.reason === 'retry-failed' || plan.reason === 'empty';
+  if (scope === 'fill') return plan.action === 'fill';
+  return true; // auto / all 都不过滤（all 靠 ttlHours=-1 让每条都变成 full）
+}
+
+/**
  * 批量生成计划
+ * @param {object[]} ups
+ * @param {object} target normalizeTarget() 的结果
+ * @param {object} [opts] { ttlHours, limit, now, mids, scope }
  * @returns {{items: Array, stats: object}}
  */
-export function planAll(ups, target, { ttlHours = 0, limit = 0, now = Date.now(), mids = null } = {}) {
+export function planAll(ups, target, { ttlHours = 0, limit = 0, now = Date.now(), mids = null, scope = 'auto' } = {}) {
   const only = mids ? new Set(mids.map(Number)) : null;
   const items = [];
-  const stats = { full: 0, fill: 0, skip: 0, needTags: 0, needTname: 0, needList: 0 };
+  const stats = {
+    full: 0,
+    fill: 0,
+    skip: 0,
+    needTags: 0,
+    needTname: 0,
+    needList: 0,
+    // 按「对用户意味着什么」分类，进度和日志都用这组数字
+    newCount: 0,
+    retryCount: 0,
+    refetchCount: 0,
+    fillCount: 0,
+    skippedByScope: 0,
+  };
   let considered = 0;
 
   for (const up of ups) {
@@ -108,6 +158,17 @@ export function planAll(ups, target, { ttlHours = 0, limit = 0, now = Date.now()
       stats.skip += 1;
       continue;
     }
+    // 范围过滤：不符合的按「本轮不抓」处理，不算 skip（skip 的含义是已达标）
+    if (!matchScope(up, p, scope)) {
+      stats.skippedByScope += 1;
+      continue;
+    }
+
+    if (p.reason === 'new') stats.newCount += 1;
+    else if (p.reason === 'retry-failed' || p.reason === 'empty') stats.retryCount += 1;
+    else if (p.action === 'fill') stats.fillCount += 1;
+    else stats.refetchCount += 1;
+
     items.push({ up, plan: p });
     stats[p.action] += 1;
     if (p.needTags) stats.needTags += 1;
@@ -126,21 +187,34 @@ export function planAll(ups, target, { ttlHours = 0, limit = 0, now = Date.now()
 
   return {
     items: capped,
+    scope,
     stats: {
       ...stats,
       total: considered,
       planned: capped.length,
       // 给 UI 一句人话
-      summary: describe({ full: stats.full, fill: stats.fill, skip: stats.skip, planned: capped.length }),
+      summary: describe(stats, capped.length, scope),
     },
   };
 }
 
-function describe({ full, fill, skip, planned }) {
-  if (!planned) return skip ? `全部 ${skip} 个都已是目标强度，无需抓取` : '没有可抓的 UP';
+function describe(stats, planned, scope) {
+  const { newCount, retryCount, refetchCount, fillCount, skip, skippedByScope } = stats;
+  if (!planned) {
+    if (scope !== 'auto') {
+      return skip || skippedByScope ? `所选范围内没有要抓的 UP（${SCOPES[scope] ?? scope}）` : '没有可抓的 UP';
+    }
+    return skip ? `全部 ${skip} 个都已是目标强度，无需抓取` : '没有可抓的 UP';
+  }
+  // 「全部重抓」时不分新/重试，一律是重抓 —— 用户选的就是"整个重来一遍"
+  if (scope === 'all') {
+    return `全部重抓 ${planned} 个${skip ? `，另有 ${skip} 个已达标` : ''}`;
+  }
   const parts = [];
-  if (full) parts.push(`全抓 ${full} 个`);
-  if (fill) parts.push(`补抓 ${fill} 个`);
+  if (newCount) parts.push(`新抓 ${newCount} 个`);
+  if (retryCount) parts.push(`重试 ${retryCount} 个`);
+  if (refetchCount) parts.push(`重抓 ${refetchCount} 个`);
+  if (fillCount) parts.push(`补抓 ${fillCount} 个`);
   const tail = skip ? `，跳过 ${skip} 个已达标` : '';
   return parts.join(' · ') + tail;
 }

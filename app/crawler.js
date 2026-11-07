@@ -46,6 +46,9 @@ export function createCrawler({
     liteMode: false,
     concurrency: 2,
     filled: 0, // 补抓完成的个数
+    newOnes: 0, // 从没抓过的
+    retried: 0, // 重试上次失败的
+    refetched: 0, // 主动重抓（强制/过期）
     addedTags: 0,
     plan: null, // 本次计划摘要
   };
@@ -78,12 +81,12 @@ export function createCrawler({
    * @param {'lite'|'standard'|'full'} [opts.mode] 抓取强度
    * @param {number[]} [opts.mids] 只抓这些 mid（可选）
    */
-  async function run({ concurrency = 2, maxUps = 0, ttlHours = 0, mode = 'standard', withTname = false, withInfo = false, tagLimit, recentN = 5, hotN = 5, mids = null, gapMs = 0 } = {}) {
+  async function run({ concurrency = 2, maxUps = 0, ttlHours = 0, mode = 'standard', withTname = false, withInfo = false, tagLimit, recentN = 5, hotN = 5, mids = null, gapMs = 0, scope = 'auto' } = {}) {
     if (state.running) return snapshot();
 
     // 计划由纯函数算：有数据的只补缺口，没数据的才全抓
     const target = normalizeTarget({ mode, recentN, hotN, withTname, withInfo, tagLimit });
-    const planned = planAll(store.listUps(), target, { ttlHours, limit: maxUps, mids });
+    const planned = planAll(store.listUps(), target, { ttlHours, limit: maxUps, mids, scope });
     const pending = planned.items;
     list = pending;
     cursor = 0;
@@ -104,6 +107,9 @@ export function createCrawler({
       liteMode: false,
       concurrency: Math.max(1, Math.min(4, concurrency)),
       filled: 0,
+      newOnes: 0,
+      retried: 0,
+      refetched: 0,
       addedTags: 0,
       plan: planned.stats,
     });
@@ -169,6 +175,9 @@ export function createCrawler({
               withTname: target.withTname,
             });
             state.ok += 1;
+            if (item.plan.reason === 'new') state.newOnes += 1;
+            else if (item.plan.reason === 'retry-failed' || item.plan.reason === 'empty') state.retried += 1;
+            else state.refetched += 1;
             consecutiveFail = 0;
           }
         } catch (e) {

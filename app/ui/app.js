@@ -203,7 +203,9 @@ function renderCrawl(crawl) {
     $('#progressText').textContent = `已中断 ${crawl.done}/${crawl.total}`;
   }
   $('#statRow').innerHTML = [
-    `<span class="stat ok">全抓<b>${crawl.ok}</b></span>`,
+    crawl.newOnes ? `<span class="stat ok">新抓<b>${crawl.newOnes}</b></span>` : '',
+    crawl.retried ? `<span class="stat ok">重试<b>${crawl.retried}</b></span>` : '',
+    crawl.refetched ? `<span class="stat ok">重抓<b>${crawl.refetched}</b></span>` : '',
     `<span class="stat ok">补抓<b>${crawl.filled ?? 0}</b></span>`,
     `<span class="stat ${crawl.fail ? 'err' : ''}">失败<b>${crawl.fail}</b></span>`,
     `<span class="stat">剩余<b>${crawl.remaining}</b></span>`,
@@ -234,8 +236,9 @@ function stopPolling() {
 async function startCrawl() {
   const limit = Math.max(0, Number($('#limitUps').value) || 0);
   const mode = $('#fetchMode').value;
-  // ttl：0 = 永久保存；>0 = 超过 N 小时视为过期；-1 = 每次全部重抓
-  const ttlHours = Number($('#cacheTtl').value);
+  const scope = $('#crawlScope').value;
+  // 数据保留只管「多久算过期」；强制重抓由「抓取对象 → 全部重新抓」控制
+  const ttlHours = scope === 'all' ? -1 : Number($('#cacheTtl').value);
   const withTname = $('#withTname').checked;
   const recentN = Math.max(1, Number($('#recentN').value) || 5);
   const hotN = Math.max(1, Number($('#hotN').value) || 5);
@@ -244,7 +247,7 @@ async function startCrawl() {
   const concurrency = speed === 'safe' ? 1 : speed === 'fast' ? 3 : 2;
   const gapMs = speed === 'safe' ? 1200 : speed === 'fast' ? 0 : 300;
   const withInfo = $('#withInfo').checked;
-  const common = { mode, ttlHours, withTname, withInfo, recentN, hotN, gapMs };
+  const common = { mode, ttlHours, withTname, withInfo, recentN, hotN, gapMs, scope };
 
   $('#btnFetch').disabled = true;
   try {
@@ -258,6 +261,7 @@ async function startCrawl() {
     }
     log(`本轮计划：${st.summary}`, 'ok');
     if (st.needTags) log(`其中 ${st.needTags} 个 UP 只是补标签（不重抓视频）`, 'dim');
+    if (st.skippedByScope) log(`另有 ${st.skippedByScope} 个不在所选范围内，本轮不动`, 'dim');
 
     const r = await api('/api/crawl/start', { ...common, limit, concurrency });
     renderCrawl(r.crawl);

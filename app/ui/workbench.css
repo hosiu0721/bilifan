@@ -439,3 +439,6 @@ button.pill.err { background: #fdecec; color: var(--danger); }
 .err-text { color: var(--danger); }
 .badge.ok { background: #e8f7ee; color: #18794e; }
 .badge.err { background: #fdecec; color: #b42318; }
+
+/* 抓取对象：占满整行，选项文字较长 */
+.field-wide { grid-column: 1 / -1; }

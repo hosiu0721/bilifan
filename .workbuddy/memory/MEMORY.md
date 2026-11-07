@@ -218,3 +218,25 @@ count 会变成 0 → 上层判定「确认无投稿」→ **从此永久不再�
    safe=1200 / normal=300 / fast=0，每个 UP 处理完 sleep。
 
 `sleep` 在 crawler 里是注入依赖，测试可以直接验证调用次数（不真等待）。
+
+## 抓取对象（scope）— 2026-11-07
+
+用户反馈「点开始抓取后看不出是新抓、补抓还是重抓」。加了显式选择：
+
+| scope | 判据（一律用 plan.reason，别自己算） |
+|---|---|
+| auto | 不过滤 |
+| new | reason === 'new' |
+| retry | reason === 'retry-failed' 或 'empty' |
+| fill | action === 'fill' |
+| all | 不过滤 + ttlHours=-1（让每条都 full） |
+
+`planWork` 的 `no-data` 拆成三个：`new`（!fetchedAt）/ `empty`（抓过但没内容）/ `retry-failed`。
+
+**坑**：`failUp()` 不写 `fetchedAt`，所以失败过的 UP 的 fetchedAt 也是 0。
+`matchScope` 一开始用 `!up.fetchedAt` 判断「没抓过」，结果失败的也被算进去 ——
+必须用 plan.reason，它是唯一可靠的判据。
+
+UI：`#crawlScope` 下拉（`.field-wide` 占满整行）；「数据保留」里的 -1 选项
+（每次都全部重抓）已删掉，避免两个入口做同一件事。
+进度条 state 新增 `newOnes / retried / refetched` 三个计数。

@@ -35,8 +35,18 @@
   <section class="panel is-active" id="panel-1">
     <div class="grid-2">
       <div class="card">
-        <div class="card-head"><h2>抓取范围</h2><span class="muted" id="reqEstimate"></span></div>
+        <div class="card-head"><h2>抓取对象与内容</h2><span class="muted" id="reqEstimate"></span></div>
         <div class="field-grid">
+          <label class="field field-wide">
+            <span>抓取对象</span>
+            <select id="crawlScope">
+              <option value="auto" selected>自动（该抓的都抓）</option>
+              <option value="new">只抓从未抓过的</option>
+              <option value="retry">只重试上次失败的</option>
+              <option value="fill">只补缺失的标签 / 分区</option>
+              <option value="all">全部重新抓（忽略已有数据）</option>
+            </select>
+          </label>
           <label class="field">
             <span>最近视频数</span>
             <input type="number" id="recentN" value="5" min="1" max="20">
@@ -60,7 +70,6 @@
               <option value="24">24 小时后视为过期</option>
               <option value="6">6 小时后视为过期</option>
               <option value="1">1 小时后视为过期</option>
-              <option value="-1">每次都全部重抓</option>
             </select>
           </label>
           <label class="field">

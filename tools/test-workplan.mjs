@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../app/store.js';
 import { createCrawler } from '../app/crawler.js';
-import { planWork, planAll, normalizeTarget, MODE_RANK } from '../src/workplan.js';
+import { planWork, planAll, normalizeTarget, MODE_RANK, SCOPES, matchScope } from '../src/workplan.js';
 
 let pass = 0;
 let fail = 0;
@@ -33,7 +33,7 @@ eq('期望视频数 = 最近 + 热门', normalizeTarget({ recentN: 3, hotN: 4 })
 {
   const p = planWork(up({ videos: [] }), normalizeTarget({ mode: 'full' }));
   eq('没数据 → 全抓', p.action, 'full');
-  eq('原因标记', p.reason, 'no-data');
+  eq('抓过但没内容 → empty', p.reason, 'empty');
 }
 
 {
@@ -119,6 +119,71 @@ eq('期望视频数 = 最近 + 热门', normalizeTarget({ recentN: 3, hotN: 4 })
   eq('两项都齐了 → 跳过', planWork(u, normalizeTarget({ mode: 'full', withInfo: true })).action, 'skip');
 }
 
+/* ================= 抓取对象（范围） ================= */
+
+{
+  // 三种「没数据」必须能分开，否则用户没法只抓其中一类
+  eq('从没抓过 → new', planWork(up({ videos: [], fetchedAt: 0 }), normalizeTarget({ mode: 'full' })).reason, 'new');
+  eq('抓过但没内容 → empty', planWork(up({ videos: [], fetchedAt: 1 }), normalizeTarget({ mode: 'full' })).reason, 'empty');
+  eq('失败过 → retry-failed', planWork(up({ videos: [], status: 'fail', fetchedAt: 1 }), normalizeTarget({ mode: 'full' })).reason, 'retry-failed');
+  eq('接口返空标记也会重试', planWork(up({ videos: [], emptyKind: 'blocked', status: 'fail' }), normalizeTarget({ mode: 'full' })).reason, 'retry-failed');
+}
+
+{
+  // 造一批混合数据：2 个全新、1 个失败、1 个有数据缺标签、1 个已达标
+  const fresh1 = up({ mid: 11, videos: [], fetchedAt: 0 });
+  const fresh2 = up({ mid: 12, videos: [], fetchedAt: 0 });
+  const failed = up({ mid: 13, videos: [], status: 'fail', fetchedAt: 2 });
+  const partial = up({ mid: 14, videos: [V('a', ['x']), V('b')], fetchedMode: 'lite' });
+  const done = up({ mid: 15, videos: [V('a', ['x']), V('b', ['y'])], fetchedMode: 'full', fans: 1, videos2: 1 });
+  const all = [fresh1, fresh2, failed, partial, done];
+  const target = normalizeTarget({ mode: 'standard' });
+
+  const auto = planAll(all, target, { scope: 'auto' });
+  eq('自动：全都算进来', auto.stats.newCount, 2);
+  eq('自动：失败算重试', auto.stats.retryCount, 1);
+  eq('自动：缺标签算补抓', auto.stats.fillCount, 1);
+
+  const onlyNew = planAll(all, target, { scope: 'new' });
+  eq('只抓从未抓过的：只剩 2 个', onlyNew.items.map((i) => i.up.mid), [11, 12]);
+  eq('跳过的记在 skippedByScope', onlyNew.stats.skippedByScope >= 1, true);
+
+  const onlyRetry = planAll(all, target, { scope: 'retry' });
+  eq('只重试失败的：只剩 1 个', onlyRetry.items.map((i) => i.up.mid), [13]);
+
+  const onlyFill = planAll(all, target, { scope: 'fill' });
+  eq('只补缺口：只剩 1 个', onlyFill.items.map((i) => i.up.mid), [14]);
+  eq("补抓项的 action 是 fill", onlyFill.items[0].plan.action, 'fill');
+
+  const summary = auto.stats.summary;
+  ok('摘要写明新抓数量', /新抓 2 个/.test(summary));
+  ok('摘要写明重试数量', /重试 1 个/.test(summary));
+  ok('摘要写明补抓数量', /补抓 1 个/.test(summary));
+}
+
+{
+  // scope=all 靠 ttlHours=-1 让每条都变 full
+  const u = up({ mid: 21, videos: [V('a', ['x'])], fetchedMode: 'full' });
+  const forced = planAll([u], normalizeTarget({ mode: 'full' }), { scope: 'all', ttlHours: -1 });
+  eq('全部重抓：已达标也要抓', forced.items.length, 1);
+  eq('原因标记为 forced', forced.items[0].plan.reason, 'forced');
+  eq('算进 refetchCount', forced.stats.refetchCount, 1);
+}
+
+{
+  // 范围内没有东西时要给人话，而不是空白
+  const u = up({ mid: 31, videos: [V('a', ['x']), V('b', ['y'])], fetchedMode: 'full', fans: 1 });
+  const r = planAll([u], normalizeTarget({ mode: 'standard' }), { scope: 'new' });
+  eq('没东西可抓', r.stats.planned, 0);
+  ok('摘要说明是所选范围内的原因', /所选范围/.test(r.stats.summary));
+}
+
+{
+  // 范围映射表要能全部取到，UI 靠它渲染
+  eq('范围选项齐全', Object.keys(SCOPES), ['auto', 'new', 'retry', 'fill', 'all']);
+  ok('matchScope 对 auto 恒真', matchScope({}, { action: 'fill', reason: 'tags+1' }, 'auto'));
+}
+
 /* ================= 时间策略 ================= */
 
 {
@@ -133,10 +198,10 @@ eq('期望视频数 = 最近 + 热门', normalizeTarget({ recentN: 3, hotN: 4 })
 
 {
   const ups = [
-    up({ mid: 1, videos: [] }),
+    up({ mid: 1, videos: [], fetchedAt: 0 }),
     up({ mid: 2, fetchedMode: 'lite', videos: [V('a', ['x'])] }),
     up({ mid: 3, fetchedMode: 'full', videos: Array.from({ length: 10 }, (_, i) => V('c' + i, ['t'])) }),
-    up({ mid: 4, special: true, videos: [] }),
+    up({ mid: 4, special: true, videos: [], fetchedAt: 0 }),
   ];
   const r = planAll(ups, normalizeTarget({ mode: 'full' }));
   eq('全抓 2 个（含特别关注）', r.stats.full, 2);
@@ -144,7 +209,7 @@ eq('期望视频数 = 最近 + 热门', normalizeTarget({ recentN: 3, hotN: 4 })
   eq('跳过 1 个', r.stats.skip, 1);
   eq('特别关注也进入计划', r.stats.total, 4);
   ok('全抓排在补抓前面', r.items[0].plan.action === 'full');
-  ok('摘要能给人看', /全抓 2 个/.test(r.stats.summary));
+  ok('摘要能给人看', /新抓 2 个/.test(r.stats.summary));
   // 特别关注只是不写回，不等于不抓 —— 之前搞混过，导致这些 UP 永远没数据
   ok('特别关注的动作是 full', r.items.find((i) => i.up.mid === 4)?.plan.action === 'full');
   ok('特别关注不会被跳过', r.items.some((i) => i.up.special));

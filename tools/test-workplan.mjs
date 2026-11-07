@@ -79,6 +79,21 @@ eq('期望视频数 = 最近 + 热门', normalizeTarget({ recentN: 3, hotN: 4 })
   eq('动作是补抓', p.action, 'fill');
 }
 
+/* ================= 确认无投稿的不再重抓 ================= */
+
+{
+  const u = up({ emptyKind: 'no-upload', videos: [], fetchedAt: Date.now() });
+  eq('确认无投稿 → 跳过', planWork(u, normalizeTarget({ mode: 'full' })).action, 'skip');
+  eq('原因标记', planWork(u, normalizeTarget({ mode: 'full' })).reason, 'no-upload');
+  eq('强制重抓（-1）时仍要抓', planWork(u, normalizeTarget({ mode: 'full' }), { ttlHours: -1 }).action, 'full');
+}
+
+{
+  // 接口返空的不算 no-upload，要继续重试
+  const u = up({ emptyKind: 'blocked', status: 'fail', videos: [], fetchedAt: Date.now() });
+  eq('接口返空 → 仍然要抓', planWork(u, normalizeTarget({ mode: 'full' })).action, 'full');
+}
+
 /* ================= 粉丝数与发布时间 ================= */
 
 {

@@ -43,6 +43,10 @@ export function planWork(up, target, { ttlHours = 0, now = Date.now() } = {}) {
   const videos = Array.isArray(up?.videos) ? up.videos : [];
 
   if (!videos.length) {
+    // 已经确认过「这个号没有投稿」的，不再抓（除非用户强制重抓）
+    if (up?.emptyKind === 'no-upload' && ttlHours >= 0) {
+      return { action: 'skip', reason: 'no-upload', needTags: 0, needTname: false, needList: false, needInfo: false, needFans: false, needPubdate: false };
+    }
     return { action: 'full', reason: up?.status === 'fail' ? 'retry-failed' : 'no-data', needTags: 0, needTname: false, needList: false };
   }
 

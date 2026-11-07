@@ -649,7 +649,7 @@ async function loadData(page) {
 
 function renderDataList(r) {
   const c = r.counts;
-  $('#dataStat').textContent = `共 ${c.all} 个 · 有视频 ${c.withVideos} · 无视频 ${c.noVideos} · 失败 ${c.failed} · 未抓 ${c.missing} · 特别关注 ${c.special}`;
+  $('#dataStat').textContent = `共 ${c.all} 个 · 有视频 ${c.withVideos} · 确认无投稿 ${c.noUpload ?? 0} · 接口返空 ${c.blocked ?? 0} · 失败 ${c.failed} · 未抓 ${c.missing} · 特别关注 ${c.special}`;
   $('#dataCount').textContent = `${r.total} 个匹配`;
 
   if (!r.items.length) {
@@ -663,12 +663,15 @@ function renderDataList(r) {
 }
 
 function dataRow(u) {
+  // 无视频有三种情况，必须让用户一眼分清
   const badge = u.videoCount
     ? '<span class="badge ok">正常</span>'
+    : u.emptyKind === 'no-upload'
+    ? '<span class="badge">确认无投稿</span>'
     : u.status === 'fail'
-    ? '<span class="badge err">抓取失败</span>'
+    ? '<span class="badge err">接口返空' + (u.errorCode ? '（' + u.errorCode + '）' : '') + ' · 可重试</span>'
     : u.fetchedAt
-    ? '<span class="badge warn">无投稿</span>'
+    ? '<span class="badge warn">无视频</span>'
     : '<span class="badge">未抓取</span>';
 
   const sub = [

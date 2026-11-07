@@ -202,7 +202,7 @@ export class Store {
     return Object.values(this.data.ups).filter((u) => includeRemoved || !u.removed);
   }
 
-  saveUpVideos(mid, { videos, errors = [], tagFail = 0, tagsSkipped = false, mode, tagLimit, withTname, fans }) {
+  saveUpVideos(mid, { videos, errors = [], tagFail = 0, tagsSkipped = false, mode, tagLimit, withTname, fans, emptyKind }) {
     const up = this.data.ups[mid];
     if (!up) return this;
     up.videos = videos;
@@ -216,6 +216,8 @@ export class Store {
     up.tagsSkipped = tagsSkipped;
     up.fetchedAt = Date.now();
     up.status = videos.length ? 'ok' : 'empty';
+    // no-upload = 确认没有投稿（总投稿数为 0），以后不再重抓
+    up.emptyKind = videos.length ? null : (emptyKind ?? null);
     delete up.error;
     return this.touch();
   }
@@ -227,6 +229,8 @@ export class Store {
     up.error = message;
     up.errorCode = code;
     up.failedAt = Date.now();
+    // -996 表示接口返回空内容（可重试），和「账号真的没投稿」不是一回事
+    if (code === -996) up.emptyKind = 'blocked';
     return this.touch();
   }
 
@@ -237,6 +241,7 @@ export class Store {
     const now = Date.now();
     const ttlMs = ttlHours * 3600e3;
     let list = this.listUps().filter((u) => {
+      if (u.emptyKind === 'no-upload' && ttlHours >= 0) return false; // 确认没投稿，别再来回抓
       const hasVideos = Array.isArray(u.videos) && u.videos.length > 0;
       const fresh = ttlHours > 0 ? u.fetchedAt && now - u.fetchedAt < ttlMs : !!u.fetchedAt;
       if (hasVideos && fresh) return false;
@@ -326,6 +331,8 @@ export class Store {
       pending: ups.filter((u) => !u.fetchedAt).length,
       // 抓过但确实没有投稿（空号/注销/纯动态 UP）
       noVideos: ups.filter((u) => u.fetchedAt && !u.videos?.length).length,
+      noUpload: ups.filter((u) => u.emptyKind === 'no-upload').length,
+      blocked: ups.filter((u) => u.emptyKind === 'blocked').length,
       videos,
       special: ups.filter((u) => u.special).length,
       assignments: Object.keys(this.data.assignments).length,

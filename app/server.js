@@ -263,6 +263,8 @@ const routes = {
       failed: all.filter((u) => u.status === 'fail').length,
       missing: all.filter((u) => !u.fetchedAt).length,
       special: all.filter((u) => u.special).length,
+      noUpload: all.filter((u) => u.emptyKind === 'no-upload').length,
+      blocked: all.filter((u) => u.emptyKind === 'blocked').length,
     };
 
     let ups = all;
@@ -271,6 +273,8 @@ const routes = {
     else if (filter === 'failed') ups = all.filter((u) => u.status === 'fail');
     else if (filter === 'missing') ups = all.filter((u) => !u.fetchedAt);
     else if (filter === 'special') ups = all.filter((u) => u.special);
+    else if (filter === 'noUpload') ups = all.filter((u) => u.emptyKind === 'no-upload');
+    else if (filter === 'blocked') ups = all.filter((u) => u.emptyKind === 'blocked');
 
     const kw = String(q || '').trim().toLowerCase();
     if (kw) {
@@ -293,6 +297,8 @@ const routes = {
       fetchedAt: u.fetchedAt || 0,
       latestAt: (u.videos ?? []).reduce((m, v) => Math.max(m, Number(v.pubdate) || 0), 0),
       status: u.status || '',
+      emptyKind: u.emptyKind ?? null,
+      errorCode: u.errorCode ?? null,
       fans: u.fans ?? null,
       origTag: u.origTag || 0,
       special: !!u.special,
@@ -313,6 +319,8 @@ const routes = {
       face: up.face,
       fans: up.fans ?? null,
       status: up.status || '',
+      emptyKind: up.emptyKind ?? null,
+      errorCode: up.errorCode ?? null,
       fetchedAt: up.fetchedAt || 0,
       fetchedMode: up.fetchedMode || '',
       error: up.error || '',

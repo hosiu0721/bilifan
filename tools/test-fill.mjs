@@ -107,5 +107,63 @@ const TARGET = { mode: 'full', recentN: 5, hotN: 5, wantVideos: 10, tagLimit: 10
   eq('粉丝数保持', r.fans, 10);
 }
 
+/* ================= 区分「真没投稿」和「接口返空」 ================= */
+
+function listApi({ count, list = [], throws } = {}) {
+  const calls = [];
+  return {
+    calls,
+    limiter: { run: (fn) => fn() },
+    async spaceVideosInfo(mid, order) {
+      calls.push(order);
+      if (throws) throw Object.assign(new Error(throws.message), { code: throws.code });
+      return { list, count };
+    },
+    async spaceVideos() {
+      return list;
+    },
+    async videoTags() {
+      return ['游戏'];
+    },
+    async videoView() {
+      return { tname: '' };
+    },
+    async relationStat() {
+      return { fans: 1 };
+    },
+  };
+}
+
+{
+  // 总投稿数为 0：这个号确实没有视频
+  const api = listApi({ count: 0, list: [] });
+  const r = await createUpFetcher(api)(555, { mode: 'standard' });
+  eq('无投稿时视频为空', r.videos, []);
+  eq('标记为 no-upload', r.emptyKind, 'no-upload');
+  ok('不抛错（不该算失败）', true);
+}
+
+{
+  // 总数大于 0 但没返回内容：接口问题，必须抛可重试错误
+  const api = listApi({ count: 12, list: [] });
+  let err = null;
+  try {
+    await createUpFetcher(api)(556, { mode: 'standard' });
+  } catch (e) {
+    err = e;
+  }
+  ok('接口返空时抛错', !!err);
+  eq('错误码是 -996', err?.code, -996);
+  ok('错误信息说明是总数大于 0', /总数大于 0/.test(err?.message ?? ''));
+}
+
+{
+  // 正常有内容：不该带 emptyKind
+  const api = listApi({ count: 3, list: [{ bvid: 'BV1', title: 't', play: 10, created: 1790000000, tname: '', pic: '' }] });
+  const r = await createUpFetcher(api)(557, { mode: 'standard', tagLimit: 0 });
+  ok('有视频时正常返回', r.videos.length > 0);
+  ok('没有 emptyKind', !r.emptyKind);
+}
+
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 if (fail) process.exit(1);

@@ -51,11 +51,17 @@ export function createUpFetcher(api, { budgetMs = DEFAULT_BUDGET, now = () => Da
 
     /* ---------------- 1. 投稿列表 ---------------- */
     let okPulls = 0;
+    let totalCount = 0; // 接口报的总投稿数，用来区分「真没投稿」和「返空」
 
     const pull = async (order, ps) => {
       if (!ps || outOfTime(2500)) return null;
       try {
-        const list = await withTimeout(api.limiter.run(() => api.spaceVideos(mid, order, { ps })), PULL_TIMEOUT);
+        const info = await withTimeout(
+          api.limiter.run(() => api.spaceVideosInfo(mid, order, { ps })),
+          PULL_TIMEOUT
+        );
+        const list = info.list ?? [];
+        if (Number(info.count) > totalCount) totalCount = Number(info.count);
         okPulls += 1;
         for (const v of list) {
           const prev = byBvid.get(v.bvid);
@@ -69,15 +75,26 @@ export function createUpFetcher(api, { budgetMs = DEFAULT_BUDGET, now = () => Da
       }
     };
 
+    /**
+     * 列表为空时有两种情况，必须分开：
+     *   总投稿数 0  → 这个号确实没有视频，正常结束，别当失败
+     *   总投稿数 >0 但没返回内容 → 接口风控/登录态问题，抛可重试错误
+     */
+    const emptyResult = () => {
+      if (okPulls > 0 && totalCount === 0) {
+        return { mid, videos: [], errors: [], emptyKind: 'no-upload', elapsed: now() - startedAt };
+      }
+      const first = errors[0];
+      throw Object.assign(
+        new Error(first ? `投稿列表获取失败：${first.message}` : '投稿列表为空（总数大于 0 但没返回内容）'),
+        { code: first?.code ?? -996 }
+      );
+    };
+
     if (mode === 'lite') {
       // 省流：只调一次，热门在最近 30 个里按播放量选
       const list = await pull('pubdate', Math.max(30, recentN + hotN));
-      if (!list?.length) {
-        const first = errors[0];
-        throw Object.assign(new Error(first ? `投稿列表获取失败：${first.message}` : '投稿列表为空'), {
-          code: first?.code ?? -996,
-        });
-      }
+      if (!list?.length) return emptyResult();
       const keep = new Map();
       for (const v of list.slice(0, recentN)) keep.set(v.bvid, { ...v, source: 'recent' });
       for (const v of [...list].sort((a, b) => b.play - a.play).slice(0, hotN)) {
@@ -90,12 +107,9 @@ export function createUpFetcher(api, { budgetMs = DEFAULT_BUDGET, now = () => Da
     } else {
       await pull('pubdate', recentN);
       await pull('click', hotN);
-      if (okPulls === 0) {
-        const first = errors[0];
-        throw Object.assign(new Error(first ? `投稿列表获取失败：${first.message}` : '投稿列表为空'), {
-          code: first?.code ?? -996,
-        });
-      }
+      // 用「有没有收到视频」判断，而不是「有没有成功的请求」：
+      // 接口可能成功返回一个空列表，那种情况同样要区分是不是真没投稿
+      if (byBvid.size === 0) return emptyResult();
     }
 
     /* ---------------- 2. 视频标签 ---------------- */

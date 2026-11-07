@@ -175,3 +175,21 @@ node tools/test-api.mjs && node tools/test-classify.mjs && node tools/test-plan.
 - 桌面版路由从抛错改为返回 `ok:false`，UI 侧处理两种结果
 
 测试：`tools/test-writeback-flow.mjs` 34 项（用假 api 覆盖重试/中断/批量拆分/风控码）。
+
+## 抓取质量分类（P2，2026-11-07）
+
+三种「没有视频」必须分开，判据是 `arc/search` 响应里的 **`page.count`**：
+
+| 状态 | 判据 | 是否重试 |
+|---|---|---|
+| no-upload | count === 0 | 否（除非 ttlHours < 0 强制） |
+| blocked | count > 0 但 vlist 空 | 是 |
+| fail | 请求报错 | 是 |
+
+**改了哪些**：`spaceVideosInfo()` 保留 count；fetch-up 用 `emptyResult()` 分流；
+store 记 `emptyKind` 且 `pendingUps` 跳过 no-upload；workplan 同步 skip；
+crawler 的 -996 不计入连续失败（否则几个空号连着就把整批停下）。
+
+**踩到的坑**：原来判空用 `okPulls === 0`，但接口成功返回空列表时 okPulls 是 1，
+条件不成立 → 直接落进「正常返回空结果」分支，既不报错也不标记。
+这就是那 62 条 status=empty 的来源。改用 `byBvid.size === 0` 才对。

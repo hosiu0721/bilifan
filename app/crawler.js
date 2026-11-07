@@ -178,7 +178,10 @@ export function createCrawler({
           store.failUp(up.mid, e.message, e.code);
           log(`× ${up.uname}：${e.message}${e.code ? `（${e.code}）` : ''}`);
 
-          if (e.code === -412) {
+          if (e.code === -996) {
+            // 单个 UP 的接口返空，是它自己的问题，不该让整批停下来
+            consecutiveFail = 0;
+          } else if (e.code === -412) {
             consecutiveFail = 0; // IP 级风控不算代码失败
             state.coolingUntil = now() + cooldownMs;
             state.phase = 'cooling';

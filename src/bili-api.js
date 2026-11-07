@@ -339,7 +339,18 @@ export class BiliApi {
     return { mid, fans: Number.isFinite(fans) ? fans : null };
   }
 
-  async spaceVideos(mid, order = 'pubdate', { ps = 5, pn = 1 } = {}) {
+  async spaceVideos(mid, order = 'pubdate', opts = {}) {
+    const { list } = await this.spaceVideosInfo(mid, order, opts);
+    return list;
+  }
+
+  /**
+   * 投稿列表 + 总投稿数
+   * count 是区分「真没投稿」和「接口返空」的唯一依据：
+   *   count === 0 → 这个号确实没有视频
+   *   count > 0 但 vlist 空 → 接口因为风控/登录态返回了空，可重试
+   */
+  async spaceVideosInfo(mid, order = 'pubdate', { ps = 5, pn = 1 } = {}) {
     const data = await this.get(
       '/x/space/wbi/arc/search',
       { mid, pn, ps, order, ...ARC_EXTRA },
@@ -349,7 +360,8 @@ export class BiliApi {
     // B 站 arc/search 返回的发布时间字段是 created（不是 pubdate），取错会全是 0
     const fans = Number(data?.card?.fans);
     if (Number.isFinite(fans) && fans >= 0) this.fans.set(String(mid), fans);
-    return vlist.map((v) => ({
+    const count = Number(data?.page?.count ?? data?.list?.page?.count ?? 0) || 0;
+    const list = vlist.map((v) => ({
       bvid: v.bvid,
       aid: v.aid,
       title: v.title,
@@ -359,6 +371,7 @@ export class BiliApi {
       tname: v.tname || '',
       source: order === 'click' ? 'hot' : 'recent',
     }));
+    return { list, count };
   }
 
   /** 视频真实标签（无需登录，风控较松） */

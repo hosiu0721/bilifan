@@ -53,6 +53,14 @@ const mkCrawler = (opts) =>
   eq('抓过但没投稿不算待抓', s.stats().pending, 1); // 只剩特别关注那个没抓
   eq('抓过但没投稿单独计数', s.stats().noVideos, 1);
 
+  // 确认没投稿（总数为 0）的，以后不再重抓；接口返空的要继续抓
+  s.saveUpVideos(101, { videos: [], emptyKind: 'no-upload' });
+  ok('确认无投稿的不进待抓', !s.pendingUps().some((u) => u.mid === 101));
+  eq('统计单列 noUpload', s.stats().noUpload, 1);
+  s.failUp(101, '投稿列表为空', -996);
+  ok('标记为 blocked', s.getUp(101).emptyKind === 'blocked');
+  ok('但仍在待抓队列（可重试）', s.pendingUps().some((u) => u.mid === 101));
+
   s.failUp(101, '请求超时', -992);
   // 用「在不在队列里」判断，别用总数（队列里还有别的 UP）
   ok('失败后仍在待抓队列（要重试）', s.pendingUps().some((u) => u.mid === 101));

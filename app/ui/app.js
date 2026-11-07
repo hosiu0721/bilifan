@@ -631,6 +631,52 @@ function renderPager(pages, total) {
 
 /* ============================ 数据检查 ============================ */
 
+/**
+ * 批量重抓当前筛选出来的 UP。
+ * 用途：那批「确认无投稿」是旧判定逻辑留下的，可能混着接口退化导致的误判，
+ * 逐个点太麻烦，这里串行跑一遍，让每一条重新判定。
+ */
+async function refetchAllEmpty() {
+  const btn = $('#btnDataRefetchAll');
+  const filter = state.dataFilter;
+  const q = $('#dataSearch').value.trim();
+
+  // 先把命中的 mid 全取出来（接口分页，逐页收集）
+  const mids = [];
+  for (let p = 1; p <= 20; p++) {
+    const r = await api('/api/data/list', { filter, q, page: p, pageSize: 200 });
+    mids.push(...r.items.map((u) => u.mid));
+    if (p >= r.pages) break;
+  }
+  if (!mids.length) return toast('没有需要重抓的 UP', 'err');
+
+  btn.disabled = true;
+  $('#btnDataRefresh').disabled = true;
+  let saved = 0;
+  let stillEmpty = 0;
+  let failed = 0;
+  try {
+    for (let i = 0; i < mids.length; i++) {
+      btn.textContent = `重抓中 ${i + 1}/${mids.length}`;
+      try {
+        const r = await api('/api/data/refetch', { mid: mids[i] });
+        if (r.videoCount) saved += 1;
+        else if (r.emptyKind === 'no-upload') stillEmpty += 1;
+        else failed += 1;
+      } catch {
+        failed += 1;
+      }
+    }
+    log(`批量重抓完成：救回 ${saved} 个 · 确认无投稿 ${stillEmpty} 个 · 仍失败 ${failed} 个`, saved ? 'ok' : 'dim');
+    toast(`重抓完成：救回 ${saved} 个`);
+  } finally {
+    btn.disabled = false;
+    $('#btnDataRefresh').disabled = false;
+    btn.textContent = '批量重新抓取';
+    await loadData(1);
+  }
+}
+
 async function loadData(page) {
   try {
     const r = await api('/api/data/list', {
@@ -651,6 +697,13 @@ function renderDataList(r) {
   const c = r.counts;
   $('#dataStat').textContent = `共 ${c.all} 个 · 有视频 ${c.withVideos} · 确认无投稿 ${c.noUpload ?? 0} · 接口返空 ${c.blocked ?? 0} · 失败 ${c.failed} · 未抓 ${c.missing} · 特别关注 ${c.special}`;
   $('#dataCount').textContent = `${r.total} 个匹配`;
+  // 只有这两种筛选才需要「批量重抓」——它们的判定可能过时
+  const btnAll = $('#btnDataRefetchAll');
+  if (btnAll) {
+    const show = (state.dataFilter === 'blocked' || state.dataFilter === 'noUpload') && r.total > 0;
+    btnAll.hidden = !show;
+    btnAll.textContent = show ? `批量重新抓取（${r.total} 个）` : '批量重新抓取';
+  }
 
   if (!r.items.length) {
     $('#dataList').innerHTML = '<div class="empty">没有匹配的 UP</div>';
@@ -1089,6 +1142,16 @@ function bindEvents() {
   $('#btnToClassify').addEventListener('click', () => goStep(3));
   $('#btnBackToCrawl').addEventListener('click', () => goStep(1));
   $('#btnDataRefresh').addEventListener('click', () => loadData(1));
+
+  $('#btnDataRefetchAll').addEventListener('click', () => {
+    if (state.dataFilter === 'noUpload') {
+      const m = $('#btnDataRefetchAll').textContent.match(/\d+/);
+      const n = Number(m ? m[0] : 0);
+      const mins = Math.max(1, Math.ceil((n * 1.5) / 60));
+      if (!confirm(`将重新抓取 ${n} 个「确认无投稿」的 UP，用于核实判定是否准确。\n大约需要 ${mins} 分钟，期间不要关闭程序。继续？`)) return;
+    }
+    refetchAllEmpty();
+  });
   $('#dataFilter').addEventListener('change', (e) => {
     state.dataFilter = e.target.value;
     loadData(1);

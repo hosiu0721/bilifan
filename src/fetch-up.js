@@ -51,7 +51,7 @@ export function createUpFetcher(api, { budgetMs = DEFAULT_BUDGET, now = () => Da
 
     /* ---------------- 1. 投稿列表 ---------------- */
     let okPulls = 0;
-    let totalCount = 0; // 接口报的总投稿数，用来区分「真没投稿」和「返空」
+    let totalCount = null; // 接口报的总投稿数；null = 接口没给（未知，不能当成 0）
 
     const pull = async (order, ps) => {
       if (!ps || outOfTime(2500)) return null;
@@ -61,7 +61,7 @@ export function createUpFetcher(api, { budgetMs = DEFAULT_BUDGET, now = () => Da
           PULL_TIMEOUT
         );
         const list = info.list ?? [];
-        if (Number(info.count) > totalCount) totalCount = Number(info.count);
+        if (info.count != null && Number(info.count) > (totalCount ?? -1)) totalCount = Number(info.count);
         okPulls += 1;
         for (const v of list) {
           const prev = byBvid.get(v.bvid);
@@ -81,14 +81,19 @@ export function createUpFetcher(api, { budgetMs = DEFAULT_BUDGET, now = () => Da
      *   总投稿数 >0 但没返回内容 → 接口风控/登录态问题，抛可重试错误
      */
     const emptyResult = () => {
+      // 只有「接口明确说总数是 0」才算真没投稿。
+      // totalCount === null 表示接口没返回这个字段，属于未知，宁可重试也不能误判。
       if (okPulls > 0 && totalCount === 0) {
         return { mid, videos: [], errors: [], emptyKind: 'no-upload', elapsed: now() - startedAt };
       }
       const first = errors[0];
-      throw Object.assign(
-        new Error(first ? `投稿列表获取失败：${first.message}` : '投稿列表为空（总数大于 0 但没返回内容）'),
-        { code: first?.code ?? -996 }
-      );
+      const why =
+        totalCount == null
+          ? '接口未返回投稿总数，无法确认是否真的没有投稿'
+          : `总数 ${totalCount} 但没返回内容`;
+      throw Object.assign(new Error(first ? `投稿列表获取失败：${first.message}` : `投稿列表为空（${why}）`), {
+        code: first?.code ?? -996,
+      });
     };
 
     if (mode === 'lite') {

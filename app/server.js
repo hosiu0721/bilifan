@@ -352,7 +352,13 @@ const routes = {
     store.saveUpVideos(id, { ...r, mode: target.mode, tagLimit: target.tagLimit, withTname: target.withTname });
     store.flush();
     log(`单个重抓 ${id}：${r.videos?.length ?? 0} 个视频（${Date.now() - started}ms）`);
-    return { mid: id, videoCount: r.videos?.length ?? 0, errors: r.errors ?? [], elapsed: Date.now() - started };
+    return {
+      mid: id,
+      videoCount: r.videos?.length ?? 0,
+      emptyKind: r.emptyKind ?? null,
+      errors: r.errors ?? [],
+      elapsed: Date.now() - started,
+    };
   },
 
   'POST /api/crawl/plan': async ({ ttlHours = 0, mode = 'standard', withTname = false, withInfo = false, recentN = 5, hotN = 5, tagLimit, limit = 0 } = {}) => {

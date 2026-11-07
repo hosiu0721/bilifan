@@ -193,3 +193,15 @@ crawler 的 -996 不计入连续失败（否则几个空号连着就把整批停
 **踩到的坑**：原来判空用 `okPulls === 0`，但接口成功返回空列表时 okPulls 是 1，
 条件不成立 → 直接落进「正常返回空结果」分支，既不报错也不标记。
 这就是那 62 条 status=empty 的来源。改用 `byBvid.size === 0` 才对。
+
+## count 缺失 ≠ count 为 0（2026-11-07 补修）
+
+`spaceVideosInfo` 里原本 `data?.page?.count ?? 0`，响应结构退化（`{code:0, data:{}}`）时
+count 会变成 0 → 上层判定「确认无投稿」→ **从此永久不再抓取**，是不可逆的数据丢失。
+
+现在：`count = 数字 ? Number : null`；fetch-up 只有 `totalCount === 0`（明确）才判 no-upload，
+`null` 一律抛 -996 走可重试。测试锁死（count=null / count=undefined 都不能当 0）。
+
+存量影响：用户那 51 个「确认无投稿」是旧逻辑判的，可能混着误判。
+数据检查页加了「批量重新抓取（N 个）」按钮（只在 blocked/noUpload 筛选时出现），
+串行重抓让每条重新判定，不需要逐行点。

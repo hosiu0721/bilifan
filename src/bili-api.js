@@ -360,7 +360,10 @@ export class BiliApi {
     // B 站 arc/search 返回的发布时间字段是 created（不是 pubdate），取错会全是 0
     const fans = Number(data?.card?.fans);
     if (Number.isFinite(fans) && fans >= 0) this.fans.set(String(mid), fans);
-    const count = Number(data?.page?.count ?? data?.list?.page?.count ?? 0) || 0;
+    // 注意：不能用 ?? 0 兜底。响应结构退化时（如 {code:0, data:{}}）page 不存在，
+    // 兜成 0 会被上层当成「这个号确实没投稿」，从此不再重抓 —— 那是不可逆的数据丢失。
+    const rawCount = data?.page?.count ?? data?.list?.page?.count;
+    const count = Number.isFinite(Number(rawCount)) && rawCount !== null ? Number(rawCount) : null;
     const list = vlist.map((v) => ({
       bvid: v.bvid,
       aid: v.aid,

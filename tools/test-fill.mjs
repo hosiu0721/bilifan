@@ -154,7 +154,7 @@ function listApi({ count, list = [], throws } = {}) {
   }
   ok('接口返空时抛错', !!err);
   eq('错误码是 -996', err?.code, -996);
-  ok('错误信息说明是总数大于 0', /总数大于 0/.test(err?.message ?? ''));
+  ok('错误信息带上实际总数', /总数 12/.test(err?.message ?? ''));
 }
 
 {
@@ -163,6 +163,32 @@ function listApi({ count, list = [], throws } = {}) {
   const r = await createUpFetcher(api)(557, { mode: 'standard', tagLimit: 0 });
   ok('有视频时正常返回', r.videos.length > 0);
   ok('没有 emptyKind', !r.emptyKind);
+}
+
+{
+  // count 未知（接口没返回 page.count）：绝不能当成「真没投稿」
+  const api = listApi({ count: null, list: [] });
+  let err = null;
+  try {
+    await createUpFetcher(api)(558, { mode: 'standard' });
+  } catch (e) {
+    err = e;
+  }
+  ok('count 未知时抛错（不静默判定无投稿）', !!err);
+  eq('错误码是 -996（可重试）', err?.code, -996);
+  ok('错误信息说明是总数未知', /未返回投稿总数/.test(err?.message ?? ''));
+}
+
+{
+  // count 明确为 0 才算，和 undefined 区分开
+  const api = listApi({ count: undefined, list: [] });
+  let err = null;
+  try {
+    await createUpFetcher(api)(559, { mode: 'standard' });
+  } catch (e) {
+    err = e;
+  }
+  ok('count 缺失也不当作 0', !!err);
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

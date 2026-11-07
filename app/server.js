@@ -449,7 +449,8 @@ const routes = {
   },
 
   'POST /api/candidates/apply': async ({ groups = [], splits = [], merges = [], keepBase = true }) => {
-    // keepBase: 以现有分类为底，候选只补关键词 —— 避免分类数超过 B 站的 10 个分组上限
+    // keepBase: 以现有分类为底，候选只补关键词 —— 少动用户的分类结构，
+    // 也就少触发"分组数量到顶"的风险（这个上限不是固定值，见 src/plan.js）
     const base = keepBase ? store.getCategories() : [];
     const cats = categoriesFromSelection({ groups, splits, merges, base });
     store.setCategories(cats);
@@ -493,7 +494,9 @@ const routes = {
     const ch = await getChannel();
     const groups = await ch.call('groups');
     const plan = finalize(rows, groups);
-    if (plan.overLimit) throw new Error(`分组数会超过 ${MAX_GROUPS} 个`);
+    // 分组数上限不再预检拦截：B站并没有公开固定数字（资料里有 10/15/16），
+    // 拿它当门槛会把本来能建的分组误判成"会失败"。真超了 tag/create 会报错，
+    // runWriteback 会中断并保留撤销记录。
     if (plan.invalidNames.length) throw new Error(`组名超长：${plan.invalidNames.join('、')}`);
 
     // 执行流程在 src/writeback-flow.js，与插件版共用

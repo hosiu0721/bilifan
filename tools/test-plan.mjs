@@ -22,17 +22,22 @@ eq('未分类默认不写回', plan.rows[3].skip, true);
 eq('需新建 1 个分组', plan.willCreate, ['科技数码']);
 eq('写回后分组总数 3', plan.afterCount, 3);
 eq('移动人数不含未分类', plan.moveCount, 11);
-ok('未超上限', !plan.overLimit);
+ok('未超软提示线', !plan.overSoftLimit);
 ok('允许执行', plan.canRun);
 
-// ---------- 分组数量上限：已有 2 个，最多再建 8 个 ----------
-const many = Array.from({ length: 7 }, (_, i) => mk(`分类${i}`, 2));
-const manyPlan = buildWritePlan([...many, mk('又一个', 1)], existing);
-eq('已有 2 + 新建 8 = 10', manyPlan.afterCount, 10);
-ok('刚好 10 个允许执行', manyPlan.canRun);
-const overPlan = buildWritePlan([...many, mk('又一个', 1), mk('再来一个', 1)], existing);
-eq('超出为 11', overPlan.afterCount, 11);
-ok('超上限被拦截', overPlan.overLimit && !overPlan.canRun);
+// ---------- 分组数量：只是软提示线，绝不能拦住执行 ----------
+// B站从没公开固定上限，公开资料里 10 / 15 / 16 都出现过，所以拿常量当判据是错的。
+// 这里锁死新语义：超过软线只出提示，canRun 仍为 true，由 tag/create 接口自己拒绝。
+const fit = Array.from({ length: MAX_GROUPS - existing.length }, (_, i) => mk(`分类${i}`, 2));
+const fitPlan = buildWritePlan(fit, existing);
+eq('刚好到软提示线', fitPlan.afterCount, MAX_GROUPS);
+ok('刚好到线不提示', !fitPlan.overSoftLimit);
+ok('刚好到线可执行', fitPlan.canRun);
+
+const overPlan = buildWritePlan([...fit, mk('多出来的一个', 1)], existing);
+eq('超过软线一位', overPlan.afterCount, MAX_GROUPS + 1);
+ok('超过软线会提示', overPlan.overSoftLimit);
+ok('超过软线仍然可执行（不再硬拦）', overPlan.canRun);
 
 // ---------- 组名超长 ----------
 const longName = '这是一个明显超过十六个字限制的分类名称';

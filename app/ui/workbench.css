@@ -335,6 +335,9 @@ input[type="range"] { width: 130px; accent-color: var(--pink); }
 }
 .notice b { color: #6d4f14; }
 .notice.danger { background: #fdf0f0; color: #9b2c2f; border-color: #f5c9cb; }
+/* 可执行但有风险（如分组数超过经验值）：比 danger 轻，比普通 notice 重 */
+.notice.warn { background: #fdf6e3; color: #8a5a00; border-color: #efd9a8; }
+.notice.warn b { color: #6b4400; }
 .plan-line { font-size: 13px; color: var(--ink-2); margin: 4px 0; }
 .plan-line b { color: var(--ink); }
 

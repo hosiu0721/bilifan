@@ -22,7 +22,9 @@ const fmtDate = (ts) => {
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const MAX_GROUPS = 10;
+// 必须与 src/plan.js 的 MAX_GROUPS 保持一致：那是「大概率建不出来」的软提示线，
+// 不是硬上限。B站没公开固定数字（资料里 10/15/16 都有），真超了接口会拒绝。
+const MAX_GROUPS = 16;
 const MAX_NAME_LEN = 16;
 
 const state = {
@@ -343,10 +345,10 @@ function renderCategoryPreview() {
     })
     .join('');
   const over = cats.length > MAX_GROUPS;
-  // 不是「只能挑前 10 个」—— 是写回直接不能执行，别让用户以为还能勉强跑
+  // 措辞要留余地：这是个经验值，不是 B 站公布的数字，不能说成"写回会失败"
   $('#catSummary').textContent = over
-    ? `共 ${cats.length} 个分类 · 超过 B 站上限 ${MAX_GROUPS} 个，写回会失败`
-    : `共 ${cats.length} 个分类 / 上限 ${MAX_GROUPS} 个`;
+    ? `共 ${cats.length} 个分类 · 超过经验值 ${MAX_GROUPS} 个，建组可能被 B 站拒绝`
+    : `共 ${cats.length} 个分类`;
   $('#catSummary').classList.toggle('warn', over);
 }
 
@@ -356,8 +358,8 @@ async function doExtract() {
   try {
     const r = await api('/api/candidates', { minUpCoverage: minUp });
     state.candidates = r.candidates;
-    // 不自动选中：选中 = 要新建分类，而 B 站只有 10 个分组名额。
-    // 想快速生成可以点「选前 8 个」，但默认要把选择权留给用户。
+    // 不自动选中：选中 = 要新建分类，而 B 站的分组名额有限（数字不固定）。
+    // 想快速生成可以点「选前几个」，但默认要把选择权留给用户。
     state.selectedGroups = new Set();
     state.selectedSplits = new Set();
     renderCandChips();
@@ -397,7 +399,7 @@ function renderCandChips() {
           : '';
 
       // 已经被合并的候选：显示去向，可作为合并目标被取消
-      // 「归到已有分类」只加关键词，不新建分类 —— B 站只有 10 个分组名额
+      // 「归到已有分类」只加关键词，不新建分类 —— B 站分组名额有限（数字不固定）
       const baseNames = (state.categories ?? []).map((c) => c.name).filter((n) => n && n !== c.tag);
       const mergeSel = mergedTo
         ? `<span class="merged-to">已归入「${esc(mergedTo)}」<button class="linkbtn" data-unmerge="${esc(
@@ -976,7 +978,8 @@ async function openWriteback() {
 }
 
 function renderDrawer(existing, plan, maxGroups) {
-  const blocked = plan.overLimit || plan.invalidNames.length > 0;
+  // 只拦"没东西可做"和"组名非法"。分组数量上限不拦 —— 那是经验值，交给接口判定
+  const blocked = plan.invalidNames.length > 0 || !plan.canRun;
   const rows = plan.rows
     .map(
       (p, i) => `<div class="map-row">
@@ -996,10 +999,10 @@ function renderDrawer(existing, plan, maxGroups) {
     <div class="notice">
       <b>写回会真的修改你 B 站的关注分组。</b><br>
       · 一个 UP 只能属于一个分组，写入即「移动」，会覆盖原分组<br>
-      · B站硬限制：最多 ${maxGroups} 个分组、组名 ≤ ${MAX_NAME_LEN} 字<br>
+      · 组名 ≤ ${MAX_NAME_LEN} 字；分组数量有上限但数字随账号变化（经验值 ${maxGroups} 个，超了建组会被拒）<br>
       · 每批 10 个、间隔 1.5s；特别关注（-10）自动跳过
     </div>
-    ${plan.overLimit ? `<div class="notice danger">分组数会变成 <b>${plan.afterCount}</b> 个，超过上限 ${maxGroups}</div>` : ''}
+    ${plan.overSoftLimit ? `<div class="notice warn">分组数会变成 <b>${plan.afterCount}</b> 个，超过经验值 ${maxGroups} 个 —— 仍可执行，但新建分组可能被 B 站拒绝。真被拒会在建组处中断，已完成的可以撤销。</div>` : ''}
     ${plan.invalidNames.length ? `<div class="notice danger">组名超长：${plan.invalidNames.map(esc).join('、')}</div>` : ''}
     <div class="plan-line">现有 <b>${existing.length}</b> 个分组：${existing.map((g) => esc(g.name)).join('、') || '仅默认'}</div>
     <div class="plan-line">本次新建 <b>${plan.willCreate.length}</b> 个 → 完成后共 <b>${plan.afterCount}</b> 个</div>

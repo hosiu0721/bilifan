@@ -87,7 +87,12 @@ ok('addEventListener 目标都存在', notInHtml.length === 0, `缺失：${notIn
 ok('用户数据统一转义（存在 esc 函数）', /const esc = /.test(wb) && wb.split('esc(').length > 20);
 ok('写回前有二次确认复选框', /wbConfirm/.test(wb));
 ok('写回按批次限速', /BATCH_SIZE/.test(wb) && /BATCH_DELAY/.test(wb));
-ok('分组上限已做校验', /MAX_GROUPS/.test(wb));
+// 分组数量上限没有权威常量（公开资料 10/15/16 都有），早先写死 10 当硬门槛，
+// 结果把本来能建的分组判成"会失败"。这里锁住新语义，防止以后又被塞回 canRun。
+const planSrc = read('src/plan.js');
+const canRunLine = (planSrc.match(/canRun:[^\n]*/) ?? [''])[0];
+ok('分组上限不参与 canRun 判定', !!canRunLine && !/MAX_GROUPS/.test(canRunLine));
+ok('分组上限降级为软提示', /overSoftLimit:/.test(planSrc));
 ok('CSRF 缺失会拦截', /csrf/.test(read('src/bili-api.js')));
 ok('未登录会拦截', /isLogin/.test(read('src/bili-api.js')));
 ok('无硬编码密钥', !/SESSDATA\s*=\s*['"][A-Za-z0-9%]/.test(wb + read('src/helper.js')));

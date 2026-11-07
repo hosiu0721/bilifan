@@ -3,8 +3,20 @@
  * 这是唯一会改动用户账号的路径，逻辑必须独立且可验证。
  */
 
-export const MAX_GROUPS = 10;   // B站关注分组上限（不含默认分组）
-export const MAX_NAME_LEN = 16; // 分组名长度上限
+/**
+ * B站关注分组的数量上限 —— 没有可靠常量，别再用它做硬拦截。
+ *
+ * 公开资料给过 10 / 15 / 16 三种值，且会随账号与版本变化，官方从未承诺固定值。
+ * 早先这里写死 10 并当成硬门槛（超过就不让写回），等于拿一个不确定的假设
+ * 阻止用户完成正常操作 —— 明明还能建的分组被判成"会失败"。
+ *
+ * 现在的分工：
+ *   - 本常量只作「可能超限」的软提示线，UI 出黄字，不参与 canRun
+ *   - 真正的判据交给 x/relation/tag/create：真超了它会报错，
+ *     写回当场中断、已完成部分保留并可撤销
+ */
+export const MAX_GROUPS = 16;   // 软提示线，不是硬限制
+export const MAX_NAME_LEN = 16; // 分组名长度上限（这条各来源一致，接口按字符数校验）
 export const BATCH_SIZE = 10;   // 每批人数（接口上限 20，留余量）
 
 export const UNCLASSIFIED = new Set(['未分类', '未抓到视频']);
@@ -62,10 +74,15 @@ export function finalize(rows, existing = []) {
     rows,
     willCreate,
     afterCount,
-    overLimit: afterCount > MAX_GROUPS,
+    // 软提示：超了只是"大概率建不出来"，不再据此拦执行。
+    // 老代码里的 overLimit 是硬拦截语义，已废弃 —— 用 overSoftLimit 区分开，
+    // 免得以后有人看到 overLimit 以为它是判据。
+    overSoftLimit: afterCount > MAX_GROUPS,
     invalidNames: rows.filter((r) => r.invalid).map((r) => r.category),
     moveCount: active.reduce((n, r) => n + r.count, 0),
-    canRun: active.length > 0 && afterCount <= MAX_GROUPS && !rows.some((r) => r.invalid),
+    // 能否执行只看：有没有要做的行、组名是否合法。
+    // 分组数上限不在这里判 —— 它是个不确定的常量，交给接口自己拒绝。
+    canRun: active.length > 0 && !rows.some((r) => r.invalid),
   };
 }
 

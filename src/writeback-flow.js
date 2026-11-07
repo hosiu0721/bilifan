@@ -83,6 +83,9 @@ export async function runWriteback(rows, deps) {
   const groups = [];
   let moved = 0;
   let completedRows = 0;
+  // 中断时用来判断卡在哪一步：建组被拒 ≠ 移人失败，提示语完全不同
+  let stage = null;
+  let currentRow = null;
 
   const say = (msg, level = 'ok') => {
     lines.push(msg);
@@ -91,9 +94,11 @@ export async function runWriteback(rows, deps) {
 
   try {
     for (const row of active) {
+      currentRow = row;
       let tagid = row.target === 'new' ? null : Number(row.target);
 
       if (row.target === 'new') {
+        stage = 'create';
         const created = await attempt(() => createGroup(row.category), {
           retry,
           retryDelayMs,
@@ -106,6 +111,7 @@ export async function runWriteback(rows, deps) {
         await sleep(createDelayMs);
       }
 
+      stage = 'move';
       const batches = chunkFn(row.fids ?? []);
       for (let i = 0; i < batches.length; i++) {
         const batch = batches[i];
@@ -134,8 +140,15 @@ export async function runWriteback(rows, deps) {
     return { ok: true, moved, undo, lines, groups, completedRows, totalRows: active.length };
   } catch (e) {
     // 中断：已完成的部分保留（B 站那边已经改了），并把进度说清楚
-    const error = { message: e?.message ?? String(e), code: e?.code };
+    const error = { message: e?.message ?? String(e), code: e?.code, stage };
     say(`× 中断：${error.message}${error.code ? `（${error.code}）` : ''}`, 'err');
+    if (stage === 'create') {
+      // 这里是最容易误判的地方：B站分组上限不是一个固定数字（公开资料有 10/15/16
+      // 三种说法，还会随账号变化），所以不猜具体值，只说事实和出路。
+      say(`· 新建分组「${currentRow?.category ?? '?'}」被 B 站拒绝。`, 'info');
+      say('· 如果你的分组数确实已经到顶，把部分分类改成「→ 已有分组」或「不写回」再试。', 'info');
+      say('· 已经建好的分组、已经移动的 UP 都还在，可在结果里撤销。', 'info');
+    }
     say(`· 已完成 ${completedRows}/${active.length} 个分类，已移动 ${moved} 个 UP`, 'info');
     if (error.code === -352 || error.code === -412) {
       say('· 疑似触发风控，建议等几分钟再试，并降低操作速度', 'info');

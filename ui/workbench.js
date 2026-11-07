@@ -625,11 +625,12 @@ function renderGroupHint() {
   }
   const left = MAX_GROUPS - n;
   if (left <= 0) {
+    // 别把经验值说成硬上限：B站没公布固定数字，真到顶了接口会自己拒绝
     el.className = 'hint warn';
-    el.textContent = `你已有 ${n} 个关注分组，达到 B站上限 ${MAX_GROUPS} 个，无法再新建。分类名要么映射到已有分组，要么只能导出报告。`;
+    el.textContent = `你已有 ${n} 个关注分组，超过经验值 ${MAX_GROUPS} 个。仍可尝试新建，但 B 站可能会拒绝——被拒时写回会中断，已完成部分可撤销。`;
   } else {
     el.className = 'hint';
-    el.textContent = `B站现有 ${n} 个关注分组，还能新建 ${left} 个。`;
+    el.textContent = `B站现有 ${n} 个关注分组，估计还能新建 ${left} 个（经验值，非官方数字）。`;
   }
 }
 
@@ -1021,7 +1022,7 @@ function renderCategoryPreview() {
       return `<span class="cat-mini ${tooLong ? 'invalid' : ''}">${esc(c.name)}<i>${c.keywords.length} 词${tooLong ? ' · 名称超长' : ''}</i></span>`;
     })
     .join('');
-  const warn = cats.length > MAX_GROUPS ? ` · 超过 ${MAX_GROUPS} 个，写回时只能挑前 ${MAX_GROUPS} 个` : '';
+  const warn = cats.length > MAX_GROUPS ? ` · 超过经验值 ${MAX_GROUPS} 个，建组可能被 B 站拒绝` : '';
 
   // 分类名互相包含时，同一条标签只会归属更具体的那个，提前说清楚避免困惑
   const overlaps = new Set();
@@ -1311,7 +1312,7 @@ async function openWriteback() {
   try {
     state.biliGroups = await bg('groups');
   } catch (e) {
-    $('#drawerBody').innerHTML = `<div class="notice danger">读取分组失败：${esc(e.message)}<br>写回前必须先读到现有分组，否则无法判断是否超过 B 站的 ${MAX_GROUPS} 个上限。</div>`;
+    $('#drawerBody').innerHTML = `<div class="notice danger">读取分组失败：${esc(e.message)}<br>写回前必须先读到现有分组，否则不知道哪些分类能复用、哪些要新建。</div>`;
     return;
   }
   writePlan = buildWritePlan(currentGroups(), state.biliGroups);
@@ -1322,7 +1323,8 @@ function renderDrawer() {
   const existing = state.biliGroups;
   const plan = finalize(writePlan.rows, existing);
   writePlan = plan;
-  const blocked = plan.overLimit || plan.invalidNames.length > 0;
+  // 只拦"没东西可做"和"组名非法"。分组数量上限不拦 —— 那是经验值，交给接口判定
+  const blocked = plan.invalidNames.length > 0 || !plan.canRun;
 
   const rows = plan.rows
     .map(
@@ -1347,11 +1349,11 @@ function renderDrawer() {
     <div class="notice">
       <b>写回会真的修改你 B 站的关注分组。</b><br>
       · 一个 UP 只能属于一个分组，写入即「移动」，会覆盖它原来的分组<br>
-      · B站硬限制：最多 ${MAX_GROUPS} 个分组、组名 ≤ ${MAX_NAME_LEN} 字<br>
+      · 组名 ≤ ${MAX_NAME_LEN} 字；分组数量有上限但数字随账号变化（经验值 ${MAX_GROUPS} 个，超了建组会被拒）<br>
       · 每批 ${BATCH_SIZE} 个、间隔 ${BATCH_DELAY / 1000}s，中断后可点「撤销」回滚<br>
-      · 特别关注（-10）的 UP 自动跳过
+      · 特别关注（-10）的 UP 会一起写回，和普通分组并存
     </div>
-    ${plan.overLimit ? `<div class="notice danger">分组数会变成 <b>${plan.afterCount}</b> 个，超过上限 ${MAX_GROUPS}。请把一些分类改成「→ 已有分组」或「不写回」。</div>` : ''}
+    ${plan.overSoftLimit ? `<div class="notice warn">分组数会变成 <b>${plan.afterCount}</b> 个，超过经验值 ${MAX_GROUPS} 个 —— 仍可执行，但新建分组可能被 B 站拒绝。真被拒会在建组处中断，已完成的可以撤销。</div>` : ''}
     ${plan.invalidNames.length ? `<div class="notice danger">这些分类名超过 ${MAX_NAME_LEN} 字，无法建组：${plan.invalidNames.map(esc).join('、')}</div>` : ''}
     <div class="plan-line">现有分组 <b>${existing.length}</b> 个：${existing.map((g) => esc(g.name)).join('、') || '仅默认分组'}</div>
     <div class="plan-line">本次新建 <b>${plan.willCreate.length}</b> 个 → 完成后共 <b>${plan.afterCount}</b> 个分组</div>

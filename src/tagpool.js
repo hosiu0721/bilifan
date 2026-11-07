@@ -129,8 +129,8 @@ export function extractCandidates(ups, opts = {}) {
  * @param {Array<{from:string,to:string}>} sel.merges 把 from 归到 to；to 可以是候选，也可以是已有分类
  * @param {Array<{name:string,keywords:string[]}>} sel.base 现有分类，作为底稿保留
  *
- * 为什么要 base：B 站只允许 10 个分组，把候选都变成新分类会直接超限。
- * 传了 base 之后，候选可以只作为「关键词」补充到已有分类里，分类数不变。
+ * 为什么要 base：B 站分组名额有限且没有固定数字（见 plan.js 的 MAX_GROUPS 注释），
+ * 把候选都变成新分类容易撞线。传了 base 之后，候选可以只作为「关键词」补充到已有分类里，分类数不变。
  */
 export function categoriesFromSelection({ groups = [], splits = [], merges = [], base = [] } = {}) {
   const out = [];

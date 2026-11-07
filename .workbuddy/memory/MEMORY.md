@@ -142,7 +142,7 @@ node tools/test-api.mjs && node tools/test-classify.mjs && node tools/test-plan.
 
 ## 数据格式版本
 
-`db.json` 有 `schemaVersion`（当前 **3**）。改结构必须 +1 并在 `app/store.js` 的 `MIGRATIONS` 补一条。
+`db.json` 有 `schemaVersion`（当前 **4**）。改结构必须 +1 并在 `app/store.js` 的 `MIGRATIONS` 补一条。
 
 **坑**：`load()` 里 `{...EMPTY(), ...parsed}` 会用 EMPTY 的默认值填掉 `schemaVersion`，
 所以版本号必须从 `parsed` 读，不能用 `this.data.schemaVersion`。
@@ -152,8 +152,8 @@ node tools/test-api.mjs && node tools/test-classify.mjs && node tools/test-plan.
 记 `migrateError`、下次启动重试（迁移动过写文件，所以幂等），并且迁移前先备份原始文件到
 `db.json.pre-v3.bak`。
 
-版本号两条线独立：桌面版 `app/package.json`（0.5.0，决定 releases 目录名）、
-插件版 `manifest.json`（1.5.2，只能增不能减）。
+版本号两条线独立：桌面版 `app/package.json`（0.5.1，决定 releases 目录名）、
+插件版 `manifest.json`（1.5.3，只能增不能减）。
 
 ## 视频外置（P0，2026-11-08 完成）
 
@@ -161,8 +161,8 @@ node tools/test-api.mjs && node tools/test-classify.mjs && node tools/test-plan.
 
 | 指标 | 之前 | 之后 |
 |---|---|---|
-| 主库 | 5.18 MB | 1.19 MB（与视频数无关） |
-| 单次写盘 | ~20ms | 3.2ms（1500 UP / 13500 视频） |
+| 主库 | 5.18 MB | 0.83 MB（与视频数无关） |
+| 单次写盘 | ~20ms | 3.1ms（1500 UP）/ 6.2ms（真实 1522 UP） |
 | 迁移 | — | 13250 个视频零丢失，约 2 秒 |
 
 **主库字段**：`videoCount` / `taggedCount` / `missingTname` / `hasPubdate` / `latestAt`。
@@ -180,8 +180,10 @@ node tools/test-api.mjs && node tools/test-classify.mjs && node tools/test-plan.
 **分片丢失的降级**：`getVideos()` 读不到但 `videoCount > 0` 时，就地清零 + 标 `videosMissing`
 + `status='fail'`，用户会看到它重新变成待抓。不这样做的话上层会拿到空数组还以为数据完好。
 
-**遗留**：主库里 `followings.list`（374KB）和 `ups` 重复存了 uname/face/sign，占 31%。
-去掉能让写盘再快一截，但要改导出包里 `followings` 的语义，没做。
+**遗留**：无。v4 已把 `followings.list`（与 ups 重复的 uname/face/sign）和 v1 遗留的
+`version` 字段一起删掉，主库降到 0.83MB、写盘 6.2ms。导出时 `followingsForExport()`
+从 ups 重建 list，`bilifan/1` 对外格式不变。**注意主库已经没有 followings.list，
+任何地方要"关注列表"必须走这个函数，别再读 `data.followings.list`。**
 
 ## 写回抽离（grill 决策，2026-11-07）
 

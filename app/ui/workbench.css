@@ -445,3 +445,10 @@ button.pill.err { background: #fdecec; color: var(--danger); }
 
 /* 分类数超过 B 站分组上限时的提示 */
 #catSummary.warn { color: var(--danger); font-weight: 600; }
+
+/*
+ * [hidden] 属性必须真的隐藏。
+ * 浏览器默认的 [hidden]{display:none} 是最低优先级，会被 .inline-row{display:flex}
+ * 这类规则覆盖 —— 属性设了却依然可见（清理提示条就踩过这个坑）。
+ */
+[hidden] { display: none !important; }

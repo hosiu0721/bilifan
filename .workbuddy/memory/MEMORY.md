@@ -322,3 +322,20 @@ UI 在分类标准下方自动检查并显示「有 N 条归属指向已删除�
 **验证坑**：用 Playwright 点「清理」按钮时，若页面还在跑首次分类（GET /api/results 4.5 秒），
 点击会被吞掉（事件触发、请求发出、但 await 不返回）。
 必须等 `.up-card` 渲染出来再点，否则会误判成功能失效。
+
+## [hidden] 属性会被 CSS 的 display 覆盖（2026-11-07 真坑）
+
+用户报「清理之后提示还显示」。数据层是干净的（assignments 里 B站官方 已归零），
+但提示条一直在。
+
+**根因**：`#pruneBar` 有 `class="inline-row wrap"`，而 `.inline-row { display: flex }`。
+浏览器默认的 `[hidden] { display: none }` 是最低优先级，被 flex 覆盖 ——
+`bar.hidden = true` 属性设对了，元素照样可见。
+
+**修复**：CSS 加 `[hidden] { display: none !important; }`。
+影响面：`#pruneBar`、`#btnDataRefetchAll`（批量重抓按钮此前也是一直可见的）、`#toast`。
+
+**测试方法的教训**：
+之前断言写的是 `bar.hidden === true`，属性确实变了 → 测试全绿，
+但用户看到的却是可见。**测 UI 的显示/隐藏必须看 `getComputedStyle(el).display`
+或 `offsetParent`，不能看 `hidden` 属性**。这条以后写 UI 测试要默认遵守。

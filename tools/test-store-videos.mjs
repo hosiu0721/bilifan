@@ -220,5 +220,61 @@ const mkVideo = (i, extra = {}) => ({
   eq('no-upload 跳过', planWork({ videoCount: 0, emptyKind: 'no-upload' }, target).reason, 'no-upload');
 }
 
+/* ---------------- v3 → v4：清掉两处冗余 ---------------- */
+{
+  const d = dir();
+  const file = join(d, 'db.json');
+  // 造一个 v3 文件：followings 带 list、还有 v1 时代遗留的 version 字段
+  const v3 = {
+    schemaVersion: 3,
+    version: 1,
+    account: null,
+    followings: {
+      total: 2,
+      pages: 1,
+      ts: 123,
+      list: [
+        { mid: 1, uname: 'A', face: 'f1', sign: 's1', tag: [11] },
+        { mid: 2, uname: 'B', face: 'f2', sign: 's2', tag: [] },
+      ],
+    },
+    ups: {
+      1: { mid: 1, uname: 'A', face: 'f1', sign: 's1', origTag: 11, videoCount: 2, taggedCount: 2 },
+      2: { mid: 2, uname: 'B', face: 'f2', sign: 's2', origTag: 0, videoCount: 0 },
+    },
+    categories: [],
+    assignments: {},
+    writebackLog: [],
+  };
+  writeFileSync(file, JSON.stringify(v3));
+
+  const s = new Store(file);
+  ok('v3 迁移被触发', s.migrated);
+  eq('版本升到当前', s.data.schemaVersion, SCHEMA_VERSION);
+  ok('followings.list 已剔除', !Array.isArray(s.getFollowings()?.list));
+  eq('摘要字段保留', [s.getFollowings().total, s.getFollowings().ts], [2, 123]);
+  ok('遗留 version 字段已删', !('version' in s.data));
+  ok('主库文件里 followings 不含 list', !('list' in JSON.parse(readFileSync(file, 'utf8')).followings));
+
+  // 对外格式不变：导出时从 ups 重建 list
+  const ex = s.followingsForExport();
+  eq('导出 list 长度等于 UP 数', ex.list.length, 2);
+  eq('元素字段与原来一致', Object.keys(ex.list[0]).sort(), ['face', 'mid', 'mtime', 'sign', 'tag', 'uname']);
+  eq('tag 从 origTag 还原', ex.list.find((u) => u.mid === 1).tag, [11]);
+  eq('无分组时为 null', ex.list.find((u) => u.mid === 2).tag, null);
+  eq('导出 total 仍是原值', ex.total, 2);
+}
+
+/* ---------------- setFollowings 只落摘要 ---------------- */
+{
+  const d = dir();
+  const s = new Store(join(d, 'db.json'));
+  s.setFollowings({ list: [{ mid: 1 }, { mid: 2 }, { mid: 3 }], total: 3, pages: 1, ts: 999 });
+  ok('传入的 list 不会被持久化', !Array.isArray(s.getFollowings().list));
+  eq('没有 total 时从 list 推导', s.getFollowings().total, 3);
+  eq('统计里的关注数用 total', s.stats().followingsCount, 3);
+  eq('没有 followings 时导出返回 null', new Store(join(dir(), 'db.json')).followingsForExport(), null);
+}
+
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 if (fail) process.exit(1);

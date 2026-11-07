@@ -538,7 +538,8 @@ const routes = {
   'POST /api/export': async () =>
     buildBundle({
       account: store.data.account,
-      followings: store.data.followings,
+      // 主库不存 followings.list（与 ups 重复），导出时按需从 ups 重建，对外格式不变
+      followings: store.followingsForExport(),
       // 对外格式（bilifan/1）要求带完整 videos，所以这里必须加载 —— 迁移前后导出的包要一样
       ups: store.listUpsWithVideos(),
       categories: store.data.categories,

@@ -4,6 +4,7 @@ import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, existsSync } from 
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SCHEMA_VERSION } from '../app/store.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = 0; // 让系统分配，避免端口被占/被环境拒绝
@@ -142,10 +143,13 @@ try {
 
     // 预置数据是 v1 格式（带 videos），服务启动时应迁到 v3
     const mainDb = JSON.parse(readFileSync(join(dataDir, 'db.json'), 'utf8'));
-    eq('启动时已迁移到 v3', mainDb.schemaVersion, 3);
+    eq('启动时已迁移到当前版本', mainDb.schemaVersion, SCHEMA_VERSION);
     ok('主库不再有 videos 字段', !JSON.stringify(mainDb.ups).includes('"videos":'));
     ok('视频分片已生成', existsSync(join(dataDir, 'videos', '101.json')));
-    ok('迁移前留了备份', existsSync(join(dataDir, 'db.json.pre-v3.bak')));
+    ok('迁移前留了备份', existsSync(join(dataDir, `db.json.pre-v${SCHEMA_VERSION}.bak`)));
+    // v4 顺手清掉的冗余：followings.list 与 v1 时代的 version
+    ok('主库不再存 followings.list', !Array.isArray(mainDb.followings?.list));
+    ok('遗留 version 字段已清掉', !('version' in mainDb));
   }
 
   /* ---------------- 导出 / 导入 ---------------- */

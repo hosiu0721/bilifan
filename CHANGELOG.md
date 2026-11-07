@@ -5,6 +5,26 @@
 - **桌面版** `app/package.json` → 决定 `releases/` 目录名
 - **插件版** `manifest.json` → 影响扩展商店的升级判断，只能增不能减
 
+## 桌面版 0.5.1 / 插件版 1.5.3 — 2026-11-08
+
+### 变更（schemaVersion 3 → 4，清理冗余）
+
+P0 之后主库还有两处白占空间的东西：
+
+1. `followings.list`（374 KB）—— 和 `ups` 重复存了同一批 uname/face/sign/ts
+2. `version: 1` —— v1 时代的遗留字段，迁移时被 `{...EMPTY(), ...parsed}` 带了进来
+
+- 主库 **1.19 MB → 0.83 MB（-31%）**，整盘写盘 **10.2ms → 6.2ms**
+- `setFollowings()` 只落 `{total, pages, ts}`；`applyMerge()` 同样只留摘要
+- 新增 `store.followingsForExport()`：导出时从 `ups` 重建 list，
+  **`bilifan/1` 对外格式一个字没变**（元素仍是 mid/uname/face/sign/mtime/tag）
+- `summarizeBundle()` 的 followings 计数改用 `total` —— 主库没有 list 了，
+  再按 `list.length` 算会显示 0
+- 迁移到 v4 时自动删掉 list 和 version，原始文件备份到 `db.json.pre-v4.bak`
+
+真实数据验证：1522 UP / 13250 视频 / 9 分类 / 1093 归属全部保留，
+导出重建的 list 仍是 1522 条、字段齐全。
+
 ## 桌面版 0.5.0 / 插件版 1.5.2 — 2026-11-08
 
 ### 变更（P0 视频外置，schemaVersion 2 → 3）

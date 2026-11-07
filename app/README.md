@@ -349,7 +349,7 @@ B 站的风控是按 IP + 账号的，代码层面只能**降低请求密度**�
 
 ```
 %APPDATA%\BiliFollowing\data\
-├── db.json              主库：账号、关注列表、分类、归属、每个 UP 的视频摘要（约 1.2MB）
+├── db.json              主库：账号、关注摘要、分类、归属、每个 UP 的视频摘要（约 0.8MB）
 └── videos\
     └── <mid>.json       视频本体，一个 UP 一个文件
 ```
@@ -359,9 +359,10 @@ B 站的风控是按 IP + 账号的，代码层面只能**降低请求密度**�
 ```jsonc
 // db.json
 {
-  "schemaVersion": 3,
+  "schemaVersion": 4,
   "account":     { "mid": 123, "uname": "..." },
-  "followings":  { "list": [...], "total": 1522, "ts": 1761500000000 },
+  // 只存摘要：list 里的 uname/face/sign 在下面的 ups 里已经有一份
+  "followings":  { "total": 1522, "pages": 31, "ts": 1761500000000 },
   "ups": {
     "450921003": {
       "mid": 450921003, "uname": "...", "origTag": 0, "special": false,
@@ -378,13 +379,16 @@ B 站的风控是按 IP + 账号的，代码层面只能**降低请求密度**�
 ```
 
 **为什么视频要拆出去**：13k 个视频塞在一个 JSON 里时，主库 5.2MB，每次保存都要整体
-序列化一遍。拆开后主库只随 UP 数增长，与视频数量无关（实测 5.18MB → 1.19MB，
+序列化一遍。拆开后主库只随 UP 数增长，与视频数量无关（实测 5.18MB → 0.83MB，
 单次写盘 20ms → 3ms）。单个分片损坏也只丢一个 UP，不会整库炸掉。
+
+**followings.list 也不再存**：它和 `ups` 重复记录了同一批 uname/face/sign，白占 374KB。
+导出时会从 `ups` 重建 list，`bilifan/1` 的对外格式一个字都没变。
 
 **备份要拷整个 `data/` 目录**，只拷 `db.json` 会丢全部视频。
 
-- 老版本（v2，视频还在 `db.json` 里）第一次启动会自动迁移，原始文件留在
-  `db.json.pre-v3.bak`。
+- 老版本（v2 视频在 `db.json` 里 / v3 还带 followings.list）第一次启动会自动迁移，
+  原始文件留在 `db.json.pre-v4.bak`。
 - **迁移后不要再用旧版本的 exe**：旧版读不到 `videos` 字段，会把所有 UP 当成「没抓到视频」。
 - 分片文件被删/损坏时，该 UP 会被标记为「视频分片丢失」并降级成待重抓，不会静默变成 0 个视频。
 

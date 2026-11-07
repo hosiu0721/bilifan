@@ -9,7 +9,7 @@
  * {
  *   schemaVersion: 3,
  *   account: { mid, uname, face, ts },
- *   followings: { list: [...], total, pages, ts },
+ *   followings: { total, pages, ts },   ← 不存 list：uname/face/sign 在 ups 里已有一份
  *   ups: { "<mid>": {
  *     mid, uname, face, origTag, special, fetchedAt, status, error,
  *     videoCount, taggedCount, missingTname, hasPubdate, latestAt   ← 视频摘要，不是视频本体
@@ -31,7 +31,7 @@ import { dirname, join } from 'node:path';
  * 数据格式版本。每次改动 db.json 的结构就 +1，并在 MIGRATIONS 里补一条。
  * 为什么要有：外置视频、多分类这些改动都改过结构，没有版本号就只能靠"看字段猜"。
  */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 const hasTags = (v) => Array.isArray(v?.tags) && v.tags.length > 0;
 
@@ -87,6 +87,21 @@ const MIGRATIONS = [
       if (videos.length) store.writeVideos(up.mid, videos);
       Object.assign(up, summarizeVideos(videos));
       delete up.videos;
+      changed = true;
+    }
+    return changed;
+  },
+  // v3 → v4：删两处纯冗余 —— followings.list（与 ups 重复存 uname/face/sign）
+  // 和 v1 时代遗留的 version 字段
+  (data) => {
+    let changed = false;
+    if ('version' in data) {
+      delete data.version;
+      changed = true;
+    }
+    if (data.followings && Array.isArray(data.followings.list)) {
+      const { list, ...rest } = data.followings;
+      data.followings = rest;
       changed = true;
     }
     return changed;
@@ -301,13 +316,48 @@ export class Store {
     return this.data.account;
   }
 
+  /**
+   * 记录关注列表的同步结果。
+   *
+   * 只存摘要，不存 list —— list 里的 uname/face/sign 在 ups 里已经有一份，
+   * 重复存要白占 374KB（主库的 31%），每次写盘都要多序列化一遍。
+   * 对外要 list 的地方（导出包）用 followingsForExport() 按需重建。
+   */
   setFollowings(rec) {
-    this.data.followings = { ...rec, ts: rec.ts ?? Date.now() };
+    const { list, ...rest } = rec ?? {};
+    this.data.followings = {
+      ...rest,
+      total: rest.total ?? (Array.isArray(list) ? list.length : 0),
+      ts: rest.ts ?? Date.now(),
+    };
     return this.touch();
   }
 
   getFollowings() {
     return this.data.followings;
+  }
+
+  /**
+   * 导出用的 followings：从 ups 重建 list，保证 `bilifan/1` 的对外格式不变。
+   * mtime 没存（合并逻辑只用 ts 和 list 长度），返回 0 而不是编一个假时间。
+   */
+  followingsForExport() {
+    const f = this.data.followings;
+    if (!f) return null;
+    const list = this.listUps().map((u) => ({
+      mid: Number(u.mid),
+      uname: u.uname ?? '',
+      face: u.face ?? '',
+      sign: u.sign ?? '',
+      mtime: 0,
+      tag: u.origTag ? [u.origTag] : null,
+    }));
+    return {
+      total: f.total ?? list.length,
+      pages: f.pages ?? 1,
+      ts: f.ts ?? 0,
+      list,
+    };
   }
 
   /** 用关注列表同步 ups 索引（新增补齐、取关的标 removed 而不是直接删） */
@@ -465,7 +515,15 @@ export class Store {
       }
       this.data.ups = meta;
     }
-    if (followings) this.data.followings = followings;
+    if (followings) {
+      // 导入包里的 followings 带 list，主库只留摘要（和 setFollowings 一个口径）
+      const { list, ...rest } = followings;
+      this.data.followings = {
+        ...rest,
+        total: rest.total ?? (Array.isArray(list) ? list.length : 0),
+        ts: rest.ts ?? 0,
+      };
+    }
     if (Array.isArray(categories) && categories.length) this.data.categories = categories;
     if (assignments && Object.keys(assignments).length) this.data.assignments = assignments;
     this.touch();
@@ -504,7 +562,8 @@ export class Store {
       assignments: Object.keys(this.data.assignments).length,
       account: this.data.account,
       followingsAt: this.data.followings?.ts ?? 0,
-      followingsCount: this.data.followings?.list?.length ?? 0,
+      // list 已经不再持久化，没有 total 时退回 ups 数量
+      followingsCount: this.data.followings?.total ?? ups.length,
     };
   }
 }

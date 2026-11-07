@@ -175,7 +175,8 @@ export function summarizeBundle(bundle = {}) {
     videos,
     categories: Array.isArray(bundle.categories) ? bundle.categories.length : 0,
     assignments: Object.keys(bundle.assignments ?? {}).length,
-    followings: bundle.followings?.list?.length ?? 0,
+    // total 才是权威数字：主库已不持久化 list，只有导出过的包才带 list
+    followings: bundle.followings?.total ?? bundle.followings?.list?.length ?? 0,
     exportedAt: bundle.exportedAt ?? '',
     source: bundle.source ?? 'unknown',
   };

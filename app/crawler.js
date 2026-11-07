@@ -78,7 +78,7 @@ export function createCrawler({
    * @param {'lite'|'standard'|'full'} [opts.mode] 抓取强度
    * @param {number[]} [opts.mids] 只抓这些 mid（可选）
    */
-  async function run({ concurrency = 2, maxUps = 0, ttlHours = 0, mode = 'standard', withTname = false, withInfo = false, tagLimit, recentN = 5, hotN = 5, mids = null } = {}) {
+  async function run({ concurrency = 2, maxUps = 0, ttlHours = 0, mode = 'standard', withTname = false, withInfo = false, tagLimit, recentN = 5, hotN = 5, mids = null, gapMs = 0 } = {}) {
     if (state.running) return snapshot();
 
     // 计划由纯函数算：有数据的只补缺口，没数据的才全抓
@@ -199,6 +199,8 @@ export function createCrawler({
           }
         }
         state.done += 1;
+        // gapMs 是真正的降频：并发只决定同时在跑几个，间隔才决定请求密度
+        if (gapMs > 0 && !stopFlag) await sleep(gapMs);
       }
     };
 

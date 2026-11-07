@@ -156,6 +156,47 @@ function makeCtl() {
   eq('再跑没有待抓', (await crawler.run({})).total, 0);
 }
 
+// 请求间隔：并发只决定同时跑几个，间隔才决定请求密度（风控看的是后者）
+{
+  const file = tmp();
+  const store = new Store(file);
+  store.syncFollowings([1, 2, 3, 4].map((m) => mkUp(m, `UP${m}`)));
+  const ctl = makeCtl();
+  const gaps = [];
+  const crawler = mkCrawler({
+    store,
+    now: ctl.now,
+    sleep: (ms) => {
+      gaps.push(ms);
+      return ctl.sleep(ms);
+    },
+    fetchUp: async (mid) => ({ videos: [{ bvid: 'BV' + mid, tags: ['x'], tname: '动画' }], errors: [] }),
+  });
+  const st = await crawler.run({ concurrency: 1, gapMs: 400 });
+  eq('全部完成', st.phase, 'done');
+  eq('每个 UP 之后都留了间隔', gaps.filter((ms) => ms === 400).length, 4);
+}
+
+{
+  // 不传 gapMs 时不该有额外等待（默认行为不变）
+  const file = tmp();
+  const store = new Store(file);
+  store.syncFollowings([1, 2].map((m) => mkUp(m, `UP${m}`)));
+  const ctl = makeCtl();
+  const gaps = [];
+  const crawler = mkCrawler({
+    store,
+    now: ctl.now,
+    sleep: (ms) => {
+      gaps.push(ms);
+      return ctl.sleep(ms);
+    },
+    fetchUp: async (mid) => ({ videos: [{ bvid: 'BV' + mid, tags: ['x'], tname: '动画' }], errors: [] }),
+  });
+  await crawler.run({ concurrency: 2 });
+  eq('没传 gapMs 就不等待', gaps.length, 0);
+}
+
 // 单个失败不影响其他
 {
   const file = tmp();

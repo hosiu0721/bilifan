@@ -239,9 +239,12 @@ async function startCrawl() {
   const withTname = $('#withTname').checked;
   const recentN = Math.max(1, Number($('#recentN').value) || 5);
   const hotN = Math.max(1, Number($('#hotN').value) || 5);
-  const concurrency = $('#speed').value === 'safe' ? 1 : $('#speed').value === 'fast' ? 3 : 2;
+  // 并发决定同时跑几个，间隔决定请求密度 —— 风控看的是后者
+  const speed = $('#speed').value;
+  const concurrency = speed === 'safe' ? 1 : speed === 'fast' ? 3 : 2;
+  const gapMs = speed === 'safe' ? 1200 : speed === 'fast' ? 0 : 300;
   const withInfo = $('#withInfo').checked;
-  const common = { mode, ttlHours, withTname, withInfo, recentN, hotN };
+  const common = { mode, ttlHours, withTname, withInfo, recentN, hotN, gapMs };
 
   $('#btnFetch').disabled = true;
   try {
@@ -635,6 +638,8 @@ function renderPager(pages, total) {
  * 批量重抓当前筛选出来的 UP。
  * 用途：那批「确认无投稿」是旧判定逻辑留下的，可能混着接口退化导致的误判，
  * 逐个点太麻烦，这里串行跑一遍，让每一条重新判定。
+ *
+ * 风控保护（和 crawler 一致）：每个之间留间隔，连续失败就停，不硬着头皮发。
  */
 async function refetchAllEmpty() {
   const btn = $('#btnDataRefetchAll');
@@ -655,6 +660,9 @@ async function refetchAllEmpty() {
   let saved = 0;
   let stillEmpty = 0;
   let failed = 0;
+  let streak = 0;
+  let halted = '';
+
   try {
     for (let i = 0; i < mids.length; i++) {
       btn.textContent = `重抓中 ${i + 1}/${mids.length}`;
@@ -663,12 +671,29 @@ async function refetchAllEmpty() {
         if (r.videoCount) saved += 1;
         else if (r.emptyKind === 'no-upload') stillEmpty += 1;
         else failed += 1;
-      } catch {
+        streak = 0;
+      } catch (e) {
         failed += 1;
+        streak += 1;
+        const code = e?.code;
+        // 风控：立刻停，继续发只会让冷却更久
+        if (code === -412 || code === -799 || code === -352) {
+          halted = `触发风控（${code}），已停止。建议等 30 分钟以上再试。`;
+          break;
+        }
+        if (streak >= 3) {
+          halted = '连续 3 个失败，已停止（可能是风控或网络问题）。';
+          break;
+        }
       }
+      // 每个之间留间隔，别把 51 个一口气发完
+      await new Promise((r) => setTimeout(r, 800));
     }
-    log(`批量重抓完成：救回 ${saved} 个 · 确认无投稿 ${stillEmpty} 个 · 仍失败 ${failed} 个`, saved ? 'ok' : 'dim');
-    toast(`重抓完成：救回 ${saved} 个`);
+
+    const summary = `批量重抓：救回 ${saved} 个 · 确认无投稿 ${stillEmpty} 个 · 失败 ${failed} 个`;
+    log(halted ? `${summary}。${halted}` : summary, halted ? 'err' : saved ? 'ok' : 'dim');
+    if (halted) toast(halted, 'err');
+    else toast(`重抓完成：救回 ${saved} 个`);
   } finally {
     btn.disabled = false;
     $('#btnDataRefresh').disabled = false;

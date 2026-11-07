@@ -48,9 +48,9 @@
           <label class="field">
             <span>请求速度</span>
             <select id="speed">
-              <option value="safe">保守（最稳）</option>
-              <option value="normal" selected>标准</option>
-              <option value="fast">激进（快，易被限流）</option>
+              <option value="safe">保守（每个间隔 1.2s，风控后用这个）</option>
+              <option value="normal" selected>标准（每个间隔 0.3s）</option>
+              <option value="fast">激进（无间隔，易触发风控）</option>
             </select>
           </label>
           <label class="field">

@@ -2,33 +2,68 @@
  * store.js — 本地数据仓储
  *
  * 为什么不用 SQLite：Node 22 的 node:sqlite 还是实验特性，better-sqlite3 要本地编译。
- * 1500 个 UP 的完整数据约 6~8MB，单文件 JSON + 原子写足够，且零依赖、好备份。
+ * 单文件 JSON + 原子写足够，且零依赖、好备份。
  * 对外只暴露方法，将来换 SQLite 只改这个文件。
  *
- * 数据形状：
+ * 数据形状（schemaVersion 3 起，视频外置）：
  * {
- *   version: 1,
+ *   schemaVersion: 3,
  *   account: { mid, uname, face, ts },
  *   followings: { list: [...], total, pages, ts },
- *   ups: { "<mid>": { mid, uname, face, origTag, special, videos, fetchedAt, status, error } },
+ *   ups: { "<mid>": {
+ *     mid, uname, face, origTag, special, fetchedAt, status, error,
+ *     videoCount, taggedCount, missingTname, hasPubdate, latestAt   ← 视频摘要，不是视频本体
+ *   } },
  *   categories: [{ name, keywords }],
- *   assignments: { "<mid>": "分类名" },   // 手动纠偏，独立持久化
+ *   assignments: { "<mid>": ["分类名"] },
  *   writebackLog: [...]
  * }
+ *   视频本体：videos/<mid>.json，一个 UP 一个文件
+ *
+ * 为什么要外置：主库原来把 13k 个视频塞在一个 JSON 里，每次 touch 都要整体序列化 5.4MB。
+ * 外置后主库只随 UP 数增长，写盘与视频数无关；单个分片损坏也只丢一个 UP，不会全崩。
  */
 
-import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync, copyFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 /**
  * 数据格式版本。每次改动 db.json 的结构就 +1，并在 MIGRATIONS 里补一条。
  * 为什么要有：外置视频、多分类这些改动都改过结构，没有版本号就只能靠"看字段猜"。
  */
-const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
+
+const hasTags = (v) => Array.isArray(v?.tags) && v.tags.length > 0;
+
+/**
+ * 视频摘要 —— 主库只存这几个派生值，不存视频本体。
+ *
+ * 关键：这些字段必须在 store 内部算，不能由调用方传。
+ * 上层需要"有没有视频/有没有标签/缺不缺 tname"时一律读摘要，
+ * 否则就得为了一个布尔值把 13k 个视频读进内存。
+ */
+export function summarizeVideos(videos) {
+  const list = Array.isArray(videos) ? videos : [];
+  let taggedCount = 0;
+  let missingTname = false;
+  let hasPubdate = false;
+  let latestAt = 0;
+  for (const v of list) {
+    if (hasTags(v)) taggedCount += 1;
+    if (!v?.tname) missingTname = true;
+    const ts = Number(v?.pubdate) || 0;
+    if (ts) {
+      hasPubdate = true;
+      if (ts > latestAt) latestAt = ts;
+    }
+  }
+  return { videoCount: list.length, taggedCount, missingTname, hasPubdate, latestAt };
+}
 
 /**
  * 迁移链：从旧版本逐级升到当前版本。
  * 每条只处理 version → version+1，返回是否改过数据。
+ * 第二个参数是 store 实例，迁移需要写文件时用（v2 → v3 要把视频拆出主库）。
  */
 const MIGRATIONS = [
   // v1 → v2：assignments 从 string 升级成 string[]（多分类）
@@ -39,6 +74,20 @@ const MIGRATIONS = [
         data.assignments[mid] = v ? [v] : [];
         changed = true;
       }
+    }
+    return changed;
+  },
+  // v2 → v3：videos 从主库拆到 videos/<mid>.json，主库只留摘要
+  (data, store) => {
+    let changed = false;
+    for (const up of Object.values(data.ups ?? {})) {
+      if (!Array.isArray(up.videos) && up.videoCount != null) continue; // 已经是新格式
+      const videos = Array.isArray(up.videos) ? up.videos : [];
+      // 先落分片再改内存：写失败时 throw，整条迁移回滚，不会出现"主库说有、磁盘没有"
+      if (videos.length) store.writeVideos(up.mid, videos);
+      Object.assign(up, summarizeVideos(videos));
+      delete up.videos;
+      changed = true;
     }
     return changed;
   },
@@ -62,11 +111,17 @@ export class Store {
    */
   constructor(file, { saveDelay = 800 } = {}) {
     this.file = file;
+    /** 视频分片目录：与主库同级，便于整体复制备份 */
+    this.videosDir = join(dirname(file), 'videos');
     this.saveDelay = saveDelay;
     this.data = EMPTY();
     this._timer = null;
     this._dirty = false;
     this._ver = 0; // 数据版本：任何写入都 +1，用于让分类缓存失效
+    /** mid → 视频数组（已加载的缓存）。13k 视频约 5MB，比每次读盘划算 */
+    this._videos = new Map();
+    /** 待写分片的 mid；flush 时统一落盘 */
+    this._dirtyVideos = new Set();
     this.load();
     // 迁移过的数据要马上落盘，否则每次启动都要重迁一遍
     if (this.migrated) {
@@ -77,6 +132,59 @@ export class Store {
       }
     }
   }
+
+  /* ---------------- 视频分片 ---------------- */
+
+  videoFile(mid) {
+    return join(this.videosDir, `${Number(mid)}.json`);
+  }
+
+  /** 同步写单个分片（原子写）。迁移和 flush 都走这里 */
+  writeVideos(mid, videos) {
+    mkdirSync(this.videosDir, { recursive: true });
+    const target = this.videoFile(mid);
+    const tmp = `${target}.tmp`;
+    writeFileSync(tmp, JSON.stringify(Array.isArray(videos) ? videos : []), 'utf8');
+    renameSync(tmp, target);
+  }
+
+  /**
+   * 取某个 UP 的视频（懒加载 + 缓存）。
+   * 分片丢了但主库说有视频时，就地降级成"待重抓"，绝不让上层拿到空数组还以为数据完好。
+   */
+  getVideos(mid) {
+    const id = Number(mid);
+    const cached = this._videos.get(id);
+    if (cached) return cached;
+
+    let list = [];
+    try {
+      const f = this.videoFile(id);
+      if (existsSync(f)) {
+        const parsed = JSON.parse(readFileSync(f, 'utf8'));
+        if (Array.isArray(parsed)) list = parsed;
+      }
+    } catch (e) {
+      console.warn(`[store] 读取 ${id} 的视频分片失败：${e.message}`);
+    }
+
+    const up = this.data.ups[id];
+    if (!list.length && up && up.videoCount > 0) {
+      console.warn(`[store] ${id} 的视频分片缺失（元数据记 ${up.videoCount} 个），已标记为待重抓`);
+      Object.assign(up, summarizeVideos([]), { videosMissing: true, status: 'fail' });
+      up.error = '视频分片丢失，需要重抓';
+      this.touch();
+    }
+    this._videos.set(id, list);
+    return list;
+  }
+
+  /** 需要视频本体的场景（分类、候选提取、导出）用这个，保证每条都带 videos */
+  listUpsWithVideos(opts) {
+    return this.listUps(opts).map((u) => ({ ...u, videos: this.getVideos(u.mid) }));
+  }
+
+  /* ---------------- 读写 ---------------- */
 
   load() {
     try {
@@ -91,18 +199,39 @@ export class Store {
       // 注意：必须从"原始文件"里取版本号 —— this.data 已经被 EMPTY() 的默认值填成当前版本了。
       const from = Number(parsed.schemaVersion ?? parsed.version) || 1;
       if (from < SCHEMA_VERSION) {
+        // 迁移会删字段（v2→v3 要把 videos 搬出去），失败就不可逆，先留一份原件。
+        // 固定文件名覆盖写，避免反复失败时堆一堆备份。
+        const preBak = `${this.file}.pre-v${SCHEMA_VERSION}.bak`;
+        try {
+          copyFileSync(this.file, preBak);
+        } catch (e) {
+          console.warn(`[store] 迁移前备份失败（继续迁移）：${e.message}`);
+        }
+
+        let ok = true;
         for (let v = from; v < SCHEMA_VERSION; v++) {
           const fn = MIGRATIONS[v - 1];
           if (!fn) continue;
           try {
-            if (fn(this.data)) this.migrated = true;
+            fn(this.data, this);
           } catch (e) {
-            console.warn(`[store] 迁移 v${v} → v${v + 1} 失败：${e.message}`);
+            // 链式迁移，前一步没成功不能往后走。
+            // 这里不能 throw 到外层 —— 外层会把 db.json 当"损坏"改名重开，1522 个 UP 就全没了。
+            ok = false;
+            this.migrateError = `数据迁移 v${v} → v${v + 1} 失败：${e.message}`;
+            console.error(`[store] ${this.migrateError}`);
+            break;
           }
         }
-        this.data.schemaVersion = SCHEMA_VERSION;
-        this.migrated = true;
-        console.log(`[store] 数据已从 v${from} 迁移到 v${SCHEMA_VERSION}`);
+
+        if (ok) {
+          this.data.schemaVersion = SCHEMA_VERSION;
+          this.migrated = true;
+          console.log(`[store] 数据已从 v${from} 迁移到 v${SCHEMA_VERSION}（原始文件备份在 ${preBak}）`);
+        } else {
+          // 保持旧版本号，下次启动重试。迁移本身是幂等的（已拆出去的会被跳过），不会重复搬。
+          this.data.schemaVersion = from;
+        }
       }
     } catch (e) {
       // 文件损坏不能让程序起不来：备份后重开
@@ -123,6 +252,19 @@ export class Store {
       this._timer = null;
     }
     this._dirty = false;
+
+    // 先写视频分片，再写主库。
+    // 顺序反了会出「主库记着 5 个视频、分片没落盘」的不一致，那种情况会丢数据；
+    // 反过来最坏是分片比主库新，下次 flush 或重抓都会修正。
+    for (const mid of [...this._dirtyVideos]) {
+      try {
+        this.writeVideos(mid, this._videos.get(mid) ?? []);
+        this._dirtyVideos.delete(mid);
+      } catch (e) {
+        console.error(`[store] 写 ${mid} 的视频分片失败`, e);
+      }
+    }
+
     mkdirSync(dirname(this.file), { recursive: true });
     const tmp = `${this.file}.tmp`;
     writeFileSync(tmp, JSON.stringify(this.data), 'utf8');
@@ -176,7 +318,7 @@ export class Store {
       const prev = this.data.ups[u.mid];
       const origTag = Array.isArray(u.tag) ? Number(u.tag[0]) : Number(u.tag) || 0;
       this.data.ups[u.mid] = {
-        ...(prev ?? { videos: [], fetchedAt: 0, status: 'pending' }),
+        ...(prev ?? { ...summarizeVideos([]), fetchedAt: 0, status: 'pending' }),
         mid: u.mid,
         uname: u.uname,
         face: u.face,
@@ -205,7 +347,13 @@ export class Store {
   saveUpVideos(mid, { videos, errors = [], tagFail = 0, tagsSkipped = false, mode, tagLimit, withTname, fans, emptyKind }) {
     const up = this.data.ups[mid];
     if (!up) return this;
-    up.videos = videos;
+    const list = Array.isArray(videos) ? videos : [];
+    // 视频本体进分片目录，主库只留摘要（videoCount / taggedCount / …）
+    this._videos.set(Number(mid), list);
+    this._dirtyVideos.add(Number(mid));
+    Object.assign(up, summarizeVideos(list));
+    delete up.videos; // 老数据迁移后可能还挂着，顺手清掉
+    delete up.videosMissing;
     // 记录本次用的强度：下次换高强度时据此判断能不能只补缺口
     if (mode) up.fetchedMode = mode;
     if (tagLimit != null) up.fetchedTagLimit = Number(tagLimit) || 0;
@@ -215,9 +363,9 @@ export class Store {
     up.tagFail = tagFail;
     up.tagsSkipped = tagsSkipped;
     up.fetchedAt = Date.now();
-    up.status = videos.length ? 'ok' : 'empty';
+    up.status = list.length ? 'ok' : 'empty';
     // no-upload = 确认没有投稿（总投稿数为 0），以后不再重抓
-    up.emptyKind = videos.length ? null : (emptyKind ?? null);
+    up.emptyKind = list.length ? null : (emptyKind ?? null);
     delete up.error;
     return this.touch();
   }
@@ -242,9 +390,10 @@ export class Store {
     const ttlMs = ttlHours * 3600e3;
     let list = this.listUps().filter((u) => {
       if (u.emptyKind === 'no-upload' && ttlHours >= 0) return false; // 确认没投稿，别再来回抓
-      const hasVideos = Array.isArray(u.videos) && u.videos.length > 0;
+      // 优先用摘要；老格式（迁移失败时）退回读 videos 长度，别因此把所有 UP 都判成"没视频"
+      const vc = u.videoCount ?? (Array.isArray(u.videos) ? u.videos.length : 0);
       const fresh = ttlHours > 0 ? u.fetchedAt && now - u.fetchedAt < ttlMs : !!u.fetchedAt;
-      if (hasVideos && fresh) return false;
+      if (vc > 0 && fresh) return false;
       if (u.status === 'fail' && !retryFailed && !fresh) return false;
       return true;
     });
@@ -299,9 +448,23 @@ export class Store {
     return this.touch();
   }
 
-  /** 导入数据包后整体替换（merge 结果已经是完整快照） */
+  /** 导入数据包后整体替换（merge 结果已经是完整快照，ups 里仍带 videos） */
   applyMerge({ ups, followings, categories, assignments }) {
-    if (ups) this.data.ups = ups;
+    if (ups) {
+      // 整体替换：缓存和待写集都要清空，否则会残留旧 UP 的视频
+      this._videos.clear();
+      this._dirtyVideos.clear();
+      const meta = {};
+      for (const [mid, u] of Object.entries(ups)) {
+        const { videos, ...rest } = u ?? {};
+        const list = Array.isArray(videos) ? videos : [];
+        const id = Number(mid);
+        this._videos.set(id, list);
+        this._dirtyVideos.add(id);
+        meta[mid] = { ...rest, ...summarizeVideos(list), videosMissing: false };
+      }
+      this.data.ups = meta;
+    }
     if (followings) this.data.followings = followings;
     if (Array.isArray(categories) && categories.length) this.data.categories = categories;
     if (assignments && Object.keys(assignments).length) this.data.assignments = assignments;
@@ -319,9 +482,11 @@ export class Store {
 
   stats() {
     const ups = this.listUps();
-    const withVideos = ups.filter((u) => u.videos?.length).length;
+    // 一律读摘要，绝不为了计数去读 13k 个视频
+    const count = (u) => u.videoCount ?? (Array.isArray(u.videos) ? u.videos.length : 0);
+    const withVideos = ups.filter((u) => count(u) > 0).length;
     const failed = ups.filter((u) => u.status === 'fail').length;
-    const videos = ups.reduce((n, u) => n + (u.videos?.length ?? 0), 0);
+    const videos = ups.reduce((n, u) => n + count(u), 0);
     return {
       ups: ups.length,
       withVideos,
@@ -330,9 +495,10 @@ export class Store {
       // 待抓 = 从没抓过（特别关注按设计不参与，不算）
       pending: ups.filter((u) => !u.fetchedAt).length,
       // 抓过但确实没有投稿（空号/注销/纯动态 UP）
-      noVideos: ups.filter((u) => u.fetchedAt && !u.videos?.length).length,
+      noVideos: ups.filter((u) => u.fetchedAt && !count(u)).length,
       noUpload: ups.filter((u) => u.emptyKind === 'no-upload').length,
       blocked: ups.filter((u) => u.emptyKind === 'blocked').length,
+      videosMissing: ups.filter((u) => u.videosMissing).length,
       videos,
       special: ups.filter((u) => u.special).length,
       assignments: Object.keys(this.data.assignments).length,

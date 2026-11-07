@@ -33,16 +33,45 @@ export function normalizeTarget({ mode = 'standard', recentN = 5, hotN = 5, with
 const hasTags = (v) => Array.isArray(v?.tags) && v.tags.length > 0;
 
 /**
+ * 取 UP 的视频摘要。
+ *
+ * 视频本体自 schemaVersion 3 起外置到 videos/<mid>.json，主库只存这五个派生值。
+ * 抓取计划只需要"有没有视频 / 有几个带标签 / 缺不缺 tname / 有没有时间"，
+ * 为一个布尔值去读 13k 个视频是浪费，所以优先用摘要。
+ *
+ * 兼容：老数据（迁移失败时仍带 videos）和测试里手写的 { videos: [...] } 走现场统计。
+ */
+export function videoStatsOf(up) {
+  if (Number.isFinite(up?.videoCount)) {
+    return {
+      count: up.videoCount,
+      tagged: up.taggedCount ?? 0,
+      missingTname: !!up.missingTname,
+      hasPubdate: !!up.hasPubdate,
+      latestAt: up.latestAt ?? 0,
+    };
+  }
+  const videos = Array.isArray(up?.videos) ? up.videos : [];
+  return {
+    count: videos.length,
+    tagged: videos.filter(hasTags).length,
+    missingTname: videos.some((v) => !v?.tname),
+    hasPubdate: videos.some((v) => v?.pubdate),
+    latestAt: videos.reduce((m, v) => Math.max(m, Number(v?.pubdate) || 0), 0),
+  };
+}
+
+/**
  * 单个 UP 该做什么
- * @param {object} up { videos, fetchedAt, fetchedMode, ... }
+ * @param {object} up { videoCount/taggedCount/… 或 videos, fetchedAt, fetchedMode, ... }
  * @param {object} target normalizeTarget() 的结果
  * @param {object} [opts] { ttlHours=0, now=Date.now() }  ttlHours=0 表示永久不因为"旧"而重抓
  * @returns {{action:'full'|'fill'|'skip', reason:string, needTags:number, needTname:boolean, needList:boolean}}
  */
 export function planWork(up, target, { ttlHours = 0, now = Date.now() } = {}) {
-  const videos = Array.isArray(up?.videos) ? up.videos : [];
+  const stats = videoStatsOf(up);
 
-  if (!videos.length) {
+  if (!stats.count) {
     // 已经确认过「这个号没有投稿」的，不再抓（除非用户强制重抓）
     if (up?.emptyKind === 'no-upload' && ttlHours >= 0) {
       return { action: 'skip', reason: 'no-upload', needTags: 0, needTname: false, needList: false, needInfo: false, needFans: false, needPubdate: false };
@@ -67,11 +96,11 @@ export function planWork(up, target, { ttlHours = 0, now = Date.now() } = {}) {
     return { action: 'full', reason: 'expired', needTags: 0, needTname: false, needList: false };
   }
 
-  const tagged = videos.filter(hasTags).length;
-  const untagged = videos.length - tagged;
+  const tagged = stats.tagged;
+  const untagged = stats.count - tagged;
   // 缺口不能超过"还没标签的视频数"，否则视频本来就少时会永远显示缺标签、无限补抓
   const needTags = Math.min(untagged, Math.max(0, target.tagLimit - tagged));
-  const needTname = target.withTname && videos.some((v) => !v.tname);
+  const needTname = target.withTname && stats.missingTname;
 
   // 低强度抓的「热门」来自最近 30 个，换到标准/完整时要重新取真正的历史热门
   const prevRank = MODE_RANK[up.fetchedMode ?? 'standard'] ?? 1;
@@ -80,7 +109,7 @@ export function planWork(up, target, { ttlHours = 0, now = Date.now() } = {}) {
   // 粉丝数、发布时间分开判断：已补过 pubdate 的 UP 不该再拉一次列表
   const needFans = target.withInfo && up.fans == null;
   // 排序只用最大值，只要有一个视频带时间就够了，不必为每个视频补
-  const needPubdate = target.withInfo && !videos.some((v) => v.pubdate);
+  const needPubdate = target.withInfo && !stats.hasPubdate;
   const needInfo = needFans || needPubdate;
 
   if (needTags > 0 || needTname || needList || needInfo) {

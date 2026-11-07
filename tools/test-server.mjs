@@ -1,6 +1,6 @@
 // 自测：本地服务（HTTP API + 静态资源），不需要浏览器通道
 import { spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -122,6 +122,31 @@ try {
   // keepBase: false —— 这个用例测的是「从零生成」，不是往现有分类里补词
   const applied = await post('/api/candidates/apply', { groups: ['游戏'], splits: [{ group: '游戏', sub: '原神' }], keepBase: false });
   eq('由候选生成分类', applied.data.categories.map((c) => c.name), ['游戏', '游戏-原神']);
+
+  /* ---------------- 数据检查（视频外置后必须还能看明细） ---------------- */
+  {
+    const list = await post('/api/data/list', {});
+    ok('数据列表成功', list.ok);
+    eq('列出全部 UP', list.data.total, 3);
+    eq('有视频的 3 个', list.data.counts.withVideos, 3);
+    const gameItem = list.data.items.find((u) => u.mid === 101);
+    // 列表是从摘要字段算出来的：这里读分片的话，1522 个 UP 会把全部分片加载一遍
+    eq('列表带视频数（读摘要）', gameItem.videoCount, 2);
+    ok('列表带 latestAt 字段', 'latestAt' in gameItem);
+    eq('没有分片丢失', list.data.counts.videosMissing, 0);
+
+    const detail = await post('/api/data/up', { mid: 101 });
+    ok('明细成功', detail.ok);
+    eq('明细带 2 个视频', detail.data.videos.length, 2);
+    eq('明细内容来自分片', detail.data.videos.map((v) => v.bvid), ['BV1', 'BV2']);
+
+    // 预置数据是 v1 格式（带 videos），服务启动时应迁到 v3
+    const mainDb = JSON.parse(readFileSync(join(dataDir, 'db.json'), 'utf8'));
+    eq('启动时已迁移到 v3', mainDb.schemaVersion, 3);
+    ok('主库不再有 videos 字段', !JSON.stringify(mainDb.ups).includes('"videos":'));
+    ok('视频分片已生成', existsSync(join(dataDir, 'videos', '101.json')));
+    ok('迁移前留了备份', existsSync(join(dataDir, 'db.json.pre-v3.bak')));
+  }
 
   /* ---------------- 导出 / 导入 ---------------- */
   {

@@ -39,7 +39,7 @@ git revert <commit>               # 撤销某次提交
 |---|---|---|
 | 适合 | 随手整理、不想装东西 | 长时间抓取、批量整理 |
 | 任务生命周期 | 依附标签页 | 独立进程 |
-| 数据 | 浏览器 IndexedDB | `%APPDATA%\BiliFollowing\data\db.json` |
+| 数据 | 浏览器 IndexedDB | `%APPDATA%\BiliFollowing\data\`（`db.json` + `videos\`） |
 
 **两条纪律**：
 

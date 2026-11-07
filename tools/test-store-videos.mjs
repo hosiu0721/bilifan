@@ -1,0 +1,224 @@
+// 自测：视频外置（schemaVersion 3）
+// 验收标准来自 docs/技术方案.md 的 P0 一节，这里逐条锁死。
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, statSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { Store, SCHEMA_VERSION, summarizeVideos } from '../app/store.js';
+import { planWork, normalizeTarget, videoStatsOf } from '../src/workplan.js';
+
+let pass = 0;
+let fail = 0;
+const eq = (n, a, b) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  ok ? pass++ : fail++;
+  console.log(`${ok ? '✅' : '❌'} ${n}${ok ? '' : `\n   期望 ${JSON.stringify(b)}\n   实际 ${JSON.stringify(a)}`}`);
+};
+const ok = (n, c) => eq(n, !!c, true);
+const dir = () => mkdtempSync(join(tmpdir(), 'bf-vid-'));
+const mkVideo = (i, extra = {}) => ({
+  bvid: `BV${1000 + i}`,
+  title: `视频标题 ${i} 这是用来撑体积的一段文字`,
+  play: 1000 + i,
+  pubdate: 1700000000 + i,
+  tname: '动画',
+  source: 'hot',
+  tags: [`标签${i}`, '共同标签'],
+  ...extra,
+});
+
+/* ---------------- 摘要计算 ---------------- */
+{
+  eq('空数组摘要', summarizeVideos([]), {
+    videoCount: 0, taggedCount: 0, missingTname: false, hasPubdate: false, latestAt: 0,
+  });
+  const s = summarizeVideos([
+    mkVideo(1),
+    mkVideo(2, { tname: '', tags: [] }),
+    mkVideo(3, { pubdate: 0 }),
+  ]);
+  eq('视频数', s.videoCount, 3);
+  eq('有标签的只有 2 个', s.taggedCount, 2);
+  ok('缺 tname 被记下', s.missingTname);
+  ok('有时间', s.hasPubdate);
+  eq('最新时间取最大值', s.latestAt, 1700000000 + 2);
+  eq('全缺 tname 时也标记', summarizeVideos([{ tags: [] }]).missingTname, true);
+  eq('非数组当空', summarizeVideos(null).videoCount, 0);
+}
+
+/* ---------------- 主库不再存视频 ---------------- */
+{
+  const d = dir();
+  const file = join(d, 'db.json');
+  const s = new Store(file);
+  s.syncFollowings([{ mid: 100, uname: 'A', face: '', sign: '', tag: [] }]);
+  s.saveUpVideos(100, { videos: [mkVideo(1), mkVideo(2)], mode: 'standard', tagLimit: 20 });
+  s.flush();
+
+  const raw = JSON.parse(readFileSync(file, 'utf8'));
+  ok('主库里没有 videos 字段', !('videos' in raw.ups['100']));
+  eq('主库记录视频数', raw.ups['100'].videoCount, 2);
+  eq('主库记录有标签数', raw.ups['100'].taggedCount, 2);
+  ok('分片文件已生成', existsSync(join(d, 'videos', '100.json')));
+  eq('分片内容完整', JSON.parse(readFileSync(join(d, 'videos', '100.json'), 'utf8')).length, 2);
+
+  // 重新打开：只靠主库 + 分片还原
+  const s2 = new Store(file);
+  eq('重载后 videoCount 还在', s2.getUp(100).videoCount, 2);
+  eq('按需读回视频', s2.getVideos(100).map((v) => v.bvid), ['BV1001', 'BV1002']);
+  eq('listUpsWithVideos 带内容', s2.listUpsWithVideos()[0].videos.length, 2);
+  ok('二次打开不触发迁移', !s2.migrated);
+}
+
+/* ---------------- 主库体积与视频数无关（P0 核心指标） ---------------- */
+{
+  const mk = (n) => {
+    const d = dir();
+    const file = join(d, 'db.json');
+    const s = new Store(file);
+    s.syncFollowings([{ mid: 1, uname: 'A', face: '', sign: '', tag: [] }]);
+    s.saveUpVideos(1, { videos: Array.from({ length: n }, (_, i) => mkVideo(i)) });
+    s.flush();
+    return statSync(file).size;
+  };
+  const small = mk(2);
+  const big = mk(500);
+  // 唯一会变的是 videoCount/taggedCount 这几个数字的位数，不该有量级差异
+  ok(`主库体积不随视频数增长（2 个 ${small}B vs 500 个 ${big}B）`, big - small < 200);
+
+  const d = dir();
+  const s = new Store(join(d, 'db.json'));
+  s.syncFollowings([{ mid: 1, uname: 'A', face: '', sign: '', tag: [] }]);
+  s.saveUpVideos(1, { videos: Array.from({ length: 500 }, (_, i) => mkVideo(i)) });
+  s.flush();
+  ok('视频本体确实落在分片里', statSync(join(d, 'videos', '1.json')).size > 10000);
+}
+
+/* ---------------- 单次写盘耗时 ---------------- */
+{
+  const d = dir();
+  const file = join(d, 'db.json');
+  const s = new Store(file);
+  const list = Array.from({ length: 1500 }, (_, i) => ({ mid: 1000 + i, uname: `UP${i}`, face: '', sign: '', tag: [] }));
+  s.syncFollowings(list);
+  // 每个 UP 塞 9 个视频，总量接近真实的 13k
+  for (const u of list) s.saveUpVideos(u.mid, { videos: Array.from({ length: 9 }, (_, i) => mkVideo(i)) });
+  s.flush();
+
+  const t0 = process.hrtime.bigint();
+  s.touch();
+  s.flush();
+  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+  console.log(`ℹ️  1500 UP / 13500 视频：主库单次完整写盘 ${ms.toFixed(1)}ms（分片未变，只写主库）`);
+  ok('主库写盘 < 50ms（视频数已不影响）', ms < 50);
+
+  // 改一个 UP 的视频：只多写一个分片
+  const t1 = process.hrtime.bigint();
+  s.saveUpVideos(list[0].mid, { videos: Array.from({ length: 3 }, (_, i) => mkVideo(i)) });
+  s.flush();
+  const ms2 = Number(process.hrtime.bigint() - t1) / 1e6;
+  console.log(`ℹ️  改 1 个 UP 的视频：${ms2.toFixed(1)}ms`);
+  ok('单个 UP 更新 < 50ms', ms2 < 50);
+}
+
+/* ---------------- v2 → v3 迁移 ---------------- */
+{
+  const d = dir();
+  const file = join(d, 'db.json');
+  // 造一个真实的 v2 文件：ups 里带 videos
+  const v2 = {
+    schemaVersion: 2,
+    account: { mid: 9, uname: '老账号', face: '', ts: 1 },
+    followings: null,
+    ups: {
+      200: { mid: 200, uname: 'A', face: '', origTag: 0, special: false, videos: [mkVideo(1), mkVideo(2)], fetchedAt: 111, status: 'ok' },
+      201: { mid: 201, uname: 'B', face: '', origTag: 0, special: false, videos: [], fetchedAt: 222, status: 'empty', emptyKind: 'no-upload' },
+    },
+    categories: [{ name: '游戏', keywords: ['游戏'] }],
+    assignments: { 200: ['游戏'] },
+    writebackLog: [],
+  };
+  writeFileSync(file, JSON.stringify(v2));
+
+  const s = new Store(file);
+  ok('迁移被触发', s.migrated);
+  eq('版本升到当前', s.data.schemaVersion, SCHEMA_VERSION);
+  eq('有视频的 UP 摘要正确', s.getUp(200).videoCount, 2);
+  eq('空 UP 摘要为 0', s.getUp(201).videoCount, 0);
+  ok('主库不再有 videos', !('videos' in s.getUp(200)));
+  ok('分片写出来了', existsSync(join(d, 'videos', '200.json')));
+  eq('分片内容没丢', s.getVideos(200).map((v) => v.bvid), ['BV1001', 'BV1002']);
+  eq('空 UP 不建空分片', existsSync(join(d, 'videos', '201.json')), false);
+  eq('分类保留', s.getCategories(), [{ name: '游戏', keywords: ['游戏'] }]);
+  eq('归属保留', s.getAssignments()[200], ['游戏']);
+  eq('抓取状态保留', s.getUp(201).emptyKind, 'no-upload');
+  ok('迁移前留了备份', existsSync(`${file}.pre-v${SCHEMA_VERSION}.bak`));
+
+  // 落盘后再开：不该重迁
+  const s2 = new Store(file);
+  ok('迁移结果已落盘，不重复迁移', !s2.migrated);
+  eq('二次打开视频还在', s2.getVideos(200).length, 2);
+}
+
+/* ---------------- 分片丢失的降级 ---------------- */
+{
+  const d = dir();
+  const file = join(d, 'db.json');
+  const s = new Store(file);
+  s.syncFollowings([{ mid: 300, uname: 'A', face: '', sign: '', tag: [] }]);
+  s.saveUpVideos(300, { videos: [mkVideo(1)], mode: 'standard' });
+  s.flush();
+
+  // 手动删掉分片，模拟磁盘损坏 / 拷贝漏文件
+  rmSync(join(d, 'videos', '300.json'));
+  const s2 = new Store(file);
+  const got = s2.getVideos(300);
+  eq('读到空数组而不是崩', got, []);
+  ok('标记为分片丢失', s2.getUp(300).videosMissing);
+  eq('降级成待重抓', s2.getUp(300).status, 'fail');
+  eq('摘要同步归零，避免上层以为还有数据', s2.getUp(300).videoCount, 0);
+  ok('统计里能看到', s2.stats().videosMissing >= 1);
+  // 降级后必须能被重新抓：planWork 认为它没视频
+  eq('会被重新抓取', planWork(s2.getUp(300), normalizeTarget({ mode: 'standard' })).action, 'full');
+}
+
+/* ---------------- 导入替换（applyMerge） ---------------- */
+{
+  const d = dir();
+  const s = new Store(join(d, 'db.json'));
+  s.syncFollowings([{ mid: 400, uname: '旧的', face: '', sign: '', tag: [] }]);
+  s.saveUpVideos(400, { videos: [mkVideo(1)] });
+  s.flush();
+
+  // 导入包仍是带 videos 的完整格式
+  const bundleUps = { 400: { mid: 400, uname: '新的', videos: [mkVideo(5), mkVideo(6), mkVideo(7)] } };
+  s.applyMerge({ ups: bundleUps });
+  eq('主库摘要按导入的算', s.getUp(400).videoCount, 3);
+  ok('主库不落 videos', !('videos' in s.getUp(400)));
+  eq('缓存换成了导入的内容', s.getVideos(400).map((v) => v.bvid), ['BV1005', 'BV1006', 'BV1007']);
+  eq('分片也写了', JSON.parse(readFileSync(join(d, 'videos', '400.json'), 'utf8')).length, 3);
+  eq('名字更新了', s.getUp(400).uname, '新的');
+}
+
+/* ---------------- 抓取计划读摘要，不读视频 ---------------- */
+{
+  const up = { mid: 1, videoCount: 5, taggedCount: 2, missingTname: true, hasPubdate: true, latestAt: 123, fetchedAt: Date.now() };
+  const st = videoStatsOf(up);
+  eq('摘要直读', st, { count: 5, tagged: 2, missingTname: true, hasPubdate: true, latestAt: 123 });
+
+  const target = normalizeTarget({ mode: 'standard', tagLimit: 20, withTname: true });
+  const p = planWork(up, target);
+  // 缺口取「未打标签的视频数」与「目标剩余额度」的较小值 —— 只有 3 个视频没标签，不可能补 18 个
+  eq('还缺 3 个标签（受未打标签视频数封顶）', p.needTags, 3);
+  ok('缺 tname 需要补', p.needTname);
+
+  // 没有摘要字段时退回读 videos（老数据 / 手写对象）
+  const legacy = { mid: 2, videos: [mkVideo(1), mkVideo(2, { tname: '' })], fetchedAt: Date.now(), fetchedMode: 'standard' };
+  eq('兼容老格式', videoStatsOf(legacy), { count: 2, tagged: 2, missingTname: true, hasPubdate: true, latestAt: 1700000002 });
+  eq('老格式也能出计划', planWork(legacy, target).action, 'fill');
+
+  // 视频为 0 且确认没投稿 → 跳过
+  eq('no-upload 跳过', planWork({ videoCount: 0, emptyKind: 'no-upload' }, target).reason, 'no-upload');
+}
+
+console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
+if (fail) process.exit(1);

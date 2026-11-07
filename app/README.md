@@ -347,29 +347,48 @@ B 站的风控是按 IP + 账号的，代码层面只能**降低请求密度**�
 
 ## 数据在哪
 
-桌面版：`%APPDATA%\BiliFollowing\data\db.json`
-开发模式：仓库根目录 `data/db.json`
+```
+%APPDATA%\BiliFollowing\data\
+├── db.json              主库：账号、关注列表、分类、归属、每个 UP 的视频摘要（约 1.2MB）
+└── videos\
+    └── <mid>.json       视频本体，一个 UP 一个文件
+```
+
+开发模式同理，在仓库根目录 `data/`。
 
 ```jsonc
+// db.json
 {
+  "schemaVersion": 3,
   "account":     { "mid": 123, "uname": "..." },
   "followings":  { "list": [...], "total": 1522, "ts": 1761500000000 },
   "ups": {
     "450921003": {
       "mid": 450921003, "uname": "...", "origTag": 0, "special": false,
-      "videos": [{ "bvid": "BV...", "title": "...", "play": 12345, "tags": ["原神"] }],
+      // 视频不在主库里，这里是摘要 —— 抓取计划、列表、统计全靠这几个字段，
+      // 不必为了一个数字去读 13k 个视频
+      "videoCount": 9, "taggedCount": 7, "missingTname": false,
+      "hasPubdate": true, "latestAt": 1761500000000,
       "fetchedAt": 1761500000000, "status": "ok"
     }
   },
   "categories":  [{ "name": "游戏", "keywords": ["游戏", "单机"] }],
-  "assignments": { "450921003": "游戏" }   // 手动纠偏，独立于算法结果
+  "assignments": { "450921003": ["游戏"] }   // 手动纠偏，独立于算法结果
 }
 ```
 
-**手动归属单独存一份**，重跑分类不会覆盖你改过的东西。
-备份只要拷 `db.json` 一个文件。
+**为什么视频要拆出去**：13k 个视频塞在一个 JSON 里时，主库 5.2MB，每次保存都要整体
+序列化一遍。拆开后主库只随 UP 数增长，与视频数量无关（实测 5.18MB → 1.19MB，
+单次写盘 20ms → 3ms）。单个分片损坏也只丢一个 UP，不会整库炸掉。
 
-登录态存在 Electron 的 `persist:bilifan` 分区里，不在这个目录 —— 删 `db.json` 不会掉登录。
+**备份要拷整个 `data/` 目录**，只拷 `db.json` 会丢全部视频。
+
+- 老版本（v2，视频还在 `db.json` 里）第一次启动会自动迁移，原始文件留在
+  `db.json.pre-v3.bak`。
+- **迁移后不要再用旧版本的 exe**：旧版读不到 `videos` 字段，会把所有 UP 当成「没抓到视频」。
+- 分片文件被删/损坏时，该 UP 会被标记为「视频分片丢失」并降级成待重抓，不会静默变成 0 个视频。
+
+登录态存在 Electron 的 `persist:bilifan` 分区里，不在这个目录 —— 删数据不会掉登录。
 
 ### 出问题看日志
 

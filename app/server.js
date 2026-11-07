@@ -129,13 +129,14 @@ async function syncFollowings({ force = false, ttlHours = 24 } = {}) {
 let classifyCache = { key: '', results: null };
 
 /** 只反映"会影响分类"的数据：UP 数、视频数、抓取时间。
- *  不能用 store.version —— 改一个手动归属也会让它变，等于缓存永远失效。 */
+ *  不能用 store.version —— 改一个手动归属也会让它变，等于缓存永远失效。
+ *  视频数读摘要字段：视频本体已外置，为算指纹去读 13k 个分片不值得。 */
 function dataFingerprint() {
   const ups = store.listUps();
   let videos = 0;
   let stamps = 0;
   for (const u of ups) {
-    videos += u.videos?.length ?? 0;
+    videos += u.videoCount ?? (Array.isArray(u.videos) ? u.videos.length : 0);
     stamps += u.fetchedAt || 0;
   }
   return `${ups.length}:${videos}:${stamps}`;
@@ -150,15 +151,16 @@ function buildResults({ categories, threshold = 0.3, multi = true, goneMode = 'g
     return applyAssignments(classifyCache.results, cats, { goneMode });
   }
 
-  const ups = store.listUps().map((u) => ({ ...u, videos: u.videos ?? [] }));
+  // 分类要看视频内容（标签/分区/标题），这是全流程唯一必须全量加载视频的地方
+  const ups = store.listUpsWithVideos();
   const results = classifyAll(ups, cats, { threshold, multi });
   const infoMap = new Map(
     ups.map((u) => [
       u.mid,
       {
-        videoCount: u.videos.length,
+        videoCount: u.videoCount ?? u.videos.length,
         fans: u.fans ?? null,
-        latestAt: u.videos.reduce((m, x) => Math.max(m, Number(x.pubdate) || 0), 0),
+        latestAt: u.latestAt ?? 0,
         gone: !u.uname || /注销/.test(u.uname),
       },
     ])
@@ -256,20 +258,23 @@ const routes = {
 
   'POST /api/data/list': async ({ filter = 'all', q = '', page = 1, pageSize = 50 } = {}) => {
     const all = store.listUps();
+    // 一律读摘要字段。改动这里之前先想清楚：读 videos 会把 1522 个分片全加载一遍
+    const vc = (u) => u.videoCount ?? (Array.isArray(u.videos) ? u.videos.length : 0);
     const counts = {
       all: all.length,
-      withVideos: all.filter((u) => u.videos?.length).length,
-      noVideos: all.filter((u) => u.fetchedAt && !u.videos?.length).length,
+      withVideos: all.filter((u) => vc(u) > 0).length,
+      noVideos: all.filter((u) => u.fetchedAt && !vc(u)).length,
       failed: all.filter((u) => u.status === 'fail').length,
       missing: all.filter((u) => !u.fetchedAt).length,
       special: all.filter((u) => u.special).length,
       noUpload: all.filter((u) => u.emptyKind === 'no-upload').length,
       blocked: all.filter((u) => u.emptyKind === 'blocked').length,
+      videosMissing: all.filter((u) => u.videosMissing).length,
     };
 
     let ups = all;
-    if (filter === 'withVideos') ups = all.filter((u) => u.videos?.length);
-    else if (filter === 'noVideos') ups = all.filter((u) => u.fetchedAt && !u.videos?.length);
+    if (filter === 'withVideos') ups = all.filter((u) => vc(u) > 0);
+    else if (filter === 'noVideos') ups = all.filter((u) => u.fetchedAt && !vc(u));
     else if (filter === 'failed') ups = all.filter((u) => u.status === 'fail');
     else if (filter === 'missing') ups = all.filter((u) => !u.fetchedAt);
     else if (filter === 'special') ups = all.filter((u) => u.special);
@@ -282,7 +287,7 @@ const routes = {
     }
 
     // 默认把没抓到视频的排前面，方便逐个补
-    const rank = (u) => (u.videos?.length ? 1 : 0);
+    const rank = (u) => (vc(u) ? 1 : 0);
     ups = [...ups].sort((a, b) => rank(a) - rank(b) || String(a.uname).localeCompare(String(b.uname), 'zh'));
 
     const size = Math.min(200, Math.max(10, Number(pageSize) || 50));
@@ -293,9 +298,9 @@ const routes = {
       mid: u.mid,
       uname: u.uname,
       face: u.face,
-      videoCount: u.videos?.length ?? 0,
+      videoCount: vc(u),
       fetchedAt: u.fetchedAt || 0,
-      latestAt: (u.videos ?? []).reduce((m, v) => Math.max(m, Number(v.pubdate) || 0), 0),
+      latestAt: u.latestAt ?? 0,
       status: u.status || '',
       emptyKind: u.emptyKind ?? null,
       errorCode: u.errorCode ?? null,
@@ -304,6 +309,7 @@ const routes = {
       special: !!u.special,
       fetchedMode: u.fetchedMode || '',
       error: u.error || '',
+      videosMissing: !!u.videosMissing,
     }));
 
     return { total: ups.length, page: p, pages, size, items, counts, filter };
@@ -324,7 +330,8 @@ const routes = {
       fetchedAt: up.fetchedAt || 0,
       fetchedMode: up.fetchedMode || '',
       error: up.error || '',
-      videos: (up.videos ?? []).map((v) => ({
+      videosMissing: !!up.videosMissing,
+      videos: store.getVideos(up.mid).map((v) => ({
         bvid: v.bvid,
         title: v.title,
         play: v.play || 0,
@@ -443,7 +450,8 @@ const routes = {
   },
 
   'POST /api/candidates': async ({ minUpCoverage = 2 } = {}) => {
-    const ups = store.listUps().filter((u) => u.videos?.length);
+    // 候选提取要看每个视频的 tag/tname，必须全量加载视频内容
+    const ups = store.listUpsWithVideos().filter((u) => u.videos.length);
     const r = extractCandidates(ups, { minUpCoverage, maxTags: 30 });
     return r;
   },
@@ -531,7 +539,8 @@ const routes = {
     buildBundle({
       account: store.data.account,
       followings: store.data.followings,
-      ups: store.listUps(),
+      // 对外格式（bilifan/1）要求带完整 videos，所以这里必须加载 —— 迁移前后导出的包要一样
+      ups: store.listUpsWithVideos(),
       categories: store.data.categories,
       assignments: store.data.assignments,
       source: 'app',

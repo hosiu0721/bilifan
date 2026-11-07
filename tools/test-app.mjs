@@ -2,7 +2,7 @@
 import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Store } from '../app/store.js';
+import { Store, SCHEMA_VERSION } from '../app/store.js';
 import { createCrawler } from '../app/crawler.js';
 import { planAll, normalizeTarget } from '../src/workplan.js';
 
@@ -152,7 +152,7 @@ function makeCtl() {
   eq('全部完成', st.phase, 'done');
   eq('成功数', st.ok, 3);
   eq('每个 UP 都抓了', calls.sort(), [1, 2, 3]);
-  eq('store 里都有视频', store.listUps().filter((u) => u.videos.length).length, 3);
+  eq('store 里都有视频', store.listUps().filter((u) => (u.videoCount ?? 0) > 0).length, 3);
   eq('再跑没有待抓', (await crawler.run({})).total, 0);
 }
 
@@ -344,7 +344,7 @@ function makeCtl() {
   const st = await crawler.run({ concurrency: 1 });
   eq('被停止', st.phase, 'stopped');
   ok('只做了一部分', st.done < 6);
-  const done = store.listUps().filter((u) => u.videos?.length).length;
+  const done = store.listUps().filter((u) => (u.videoCount ?? 0) > 0).length;
   eq('完成的已落库', done, st.done);
 
   // 续跑：只补剩下的
@@ -360,7 +360,7 @@ function makeCtl() {
   });
   const st2 = await crawler2.run({ concurrency: 1 });
   eq('续跑只抓剩下的', st2.total, 6 - done);
-  eq('续跑补完了', store.listUps().filter((u) => u.videos?.length).length, 6);
+  eq('续跑补完了', store.listUps().filter((u) => (u.videoCount ?? 0) > 0).length, 6);
   eq('续跑没有重复抓', second, st2.total);
 }
 
@@ -402,7 +402,7 @@ function makeCtl() {
   ok('迁移被触发', s2.migrated);
   eq('字符串归属转成数组', s2.getAssignments()[1], ['游戏']);
   eq('空归属被丢弃', s2.getAssignments()[2], undefined);
-  eq('迁移后版本号写回文件', JSON.parse(readFileSync(file, 'utf8')).schemaVersion, 2);
+  eq('迁移后版本号写回文件', JSON.parse(readFileSync(file, 'utf8')).schemaVersion, SCHEMA_VERSION);
 
   // 迁移结果要落盘，不能每次启动都重迁
   const s3 = new Store(file);
@@ -415,7 +415,7 @@ function makeCtl() {
   const file = tmp();
   const s4 = new Store(file);
   ok('新库不触发迁移', !s4.migrated);
-  eq('新库版本号正确', s4.data.schemaVersion, 2);
+  eq('新库版本号正确', s4.data.schemaVersion, SCHEMA_VERSION);
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

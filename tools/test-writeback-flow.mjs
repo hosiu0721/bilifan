@@ -1,0 +1,170 @@
+// 自测：写回执行流程（纯逻辑，注入假 api）
+//
+// 这段代码会改真实账号的分组，是项目里出错代价最高的部分。
+// 之前两端各写一份、行为还不一致，现在合并成一个模块，用假 api 覆盖失败路径。
+
+import { runWriteback, DEFAULTS } from '../src/writeback-flow.js';
+
+let pass = 0;
+let fail = 0;
+const eq = (n, a, b) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  ok ? pass++ : fail++;
+  console.log(`${ok ? '✅' : '❌'} ${n}${ok ? '' : `\n   期望 ${JSON.stringify(b)}\n   实际 ${JSON.stringify(a)}`}`);
+};
+const ok = (n, c) => eq(n, !!c, true);
+
+/** 造一个记录所有调用的假环境 */
+function harness({ failOnBatch = -1, failTimes = 1, failCreate = false } = {}) {
+  const calls = [];
+  const sleeps = [];
+  let created = 0;
+  // 按「批次身份」计失败次数：重试同一批不会重置计数
+  let batchNo = 0;
+  let curKey = null;
+  let curAttempt = 0;
+
+  return {
+    calls,
+    sleeps,
+    deps: {
+      createGroup: async (name) => {
+        calls.push(['create', name]);
+        if (failCreate) throw Object.assign(new Error('建组失败'), { code: -352 });
+        created += 1;
+        return { tagid: 900 + created };
+      },
+      setGroup: async (fids, tagid) => {
+        const key = tagid + ':' + fids.join(',');
+        if (key !== curKey) {
+          curKey = key;
+          curAttempt = 0;
+          batchNo += 1;
+        }
+        curAttempt += 1;
+        calls.push(['move', tagid, [...fids]]);
+        if (batchNo === failOnBatch && curAttempt <= failTimes) {
+          throw Object.assign(new Error('网络抖动'), { code: -1 });
+        }
+      },
+      getOrigTag: (mid) => 111,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+      onLog: () => {},
+    },
+  };
+}
+
+const ROW = (category, target, fids) => ({ category, target, fids });
+
+/* 1. 正常路径：一个已有分类 + 一个新分类 */
+{
+  const h = harness();
+  const r = await runWriteback([ROW('游戏', 111, [1, 2, 3]), ROW('音乐', 'new', [4, 5])], h.deps);
+
+  ok('返回成功', r.ok);
+  eq('移动总数', r.moved, 5);
+  eq('完成分类数', r.completedRows, 2);
+  eq('新建了一次分组', h.calls.filter((c) => c[0] === 'create').length, 1);
+  eq('建组名', h.calls.find((c) => c[0] === 'create')[1], '音乐');
+  eq('建组的 tagid 被用于移动', h.calls.filter((c) => c[0] === 'move').map((c) => c[1]), [111, 901]);
+  eq('undo 记录了每个 UP', r.undo.map((u) => u.fid), [1, 2, 3, 4, 5]);
+  eq('undo 用原分组', [...new Set(r.undo.map((u) => u.tagid))], [111]);
+  ok('撤销是倒序可回滚的（每条都带原 tagid）', r.undo.every((u) => typeof u.tagid === 'number'));
+}
+
+/* 2. 分批：超过 BATCH_SIZE(10) 要拆 */
+{
+  const h = harness();
+  const fids = Array.from({ length: 25 }, (_, i) => i + 1);
+  const r = await runWriteback([ROW('游戏', 111, fids)], h.deps);
+  const moves = h.calls.filter((c) => c[0] === 'move');
+  eq('25 个拆成 3 批', moves.length, 3);
+  eq('批次大小', moves.map((c) => c[2].length), [10, 10, 5]);
+  eq('总数不变', r.moved, 25);
+}
+
+/* 3. skip 的行不执行 */
+{
+  const h = harness();
+  const r = await runWriteback([{ category: '跳过', target: 111, fids: [1], skip: true }, ROW('游戏', 111, [2])], h.deps);
+  eq('只移动了没跳过的那行', r.moved, 1);
+  eq('总行数按未跳过算', r.totalRows, 1);
+  eq('没有为跳过行发请求', h.calls.filter((c) => c[0] === 'move')[0][2], [2]);
+}
+
+/* 4. 单批失败后重试一次成功 */
+{
+  const h = harness({ failOnBatch: 1, failTimes: 1 });
+  const r = await runWriteback([ROW('游戏', 111, [1, 2])], h.deps);
+  ok('重试后仍然成功', r.ok);
+  eq('实际调用了两次 setGroup', h.calls.filter((c) => c[0] === 'move').length, 2);
+  ok('日志里记了重试', r.lines.some((l) => l.includes('重试 1')));
+  eq('重试前有等待', h.sleeps.some((ms) => ms === DEFAULTS.retryDelayMs), true);
+}
+
+/* 5. 重试仍失败 → 中断并报进度 */
+{
+  const h = harness({ failOnBatch: 2, failTimes: 99 });
+  const r = await runWriteback([ROW('游戏', 111, [1, 2]), ROW('音乐', 222, [3, 4])], h.deps);
+  ok('返回失败', !r.ok);
+  eq('错误码透传', r.error.code, -1);
+  eq('已完成 1 个分类', r.completedRows, 1);
+  eq('总数 2', r.totalRows, 2);
+  eq('已移动的仍记录（可撤销）', r.undo.map((u) => u.fid), [1, 2]);
+  ok('日志说明进度', r.lines.some((l) => l.includes('已完成 1/2')));
+}
+
+/* 6. 建组失败 → 不进入移动 */
+{
+  const h = harness({ failCreate: true });
+  const r = await runWriteback([ROW('新组', 'new', [1, 2])], h.deps);
+  ok('返回失败', !r.ok);
+  eq('一次移动都没发', h.calls.filter((c) => c[0] === 'move').length, 0);
+  ok('建组也重试过', h.calls.filter((c) => c[0] === 'create').length === 2);
+}
+
+/* 7. 风控码给额外提示 */
+{
+  const h = harness({ failCreate: true });
+  const r = await runWriteback([ROW('新组', 'new', [1])], h.deps);
+  ok('风控码有专门提示', r.lines.some((l) => l.includes('风控')));
+}
+
+/* 8. 空输入与缺依赖 */
+{
+  let err = '';
+  try {
+    await runWriteback([], harness().deps);
+  } catch (e) {
+    err = e.message;
+  }
+  ok('空行报错', /没有可执行/.test(err));
+
+  err = '';
+  try {
+    await runWriteback([ROW('a', 111, [1])], { sleep: async () => {} });
+  } catch (e) {
+    err = e.message;
+  }
+  ok('缺依赖报错并指明是哪个', /缺少依赖：createGroup/.test(err));
+}
+
+/* 9. 节奏：建组后等待、批间等待、最后一批后不额外等 */
+{
+  const h = harness();
+  await runWriteback([ROW('新组', 'new', [1])], h.deps);
+  eq('建组后等一次', h.sleeps.filter((ms) => ms === DEFAULTS.createDelayMs).length, 1);
+  eq('只有一个批次时批间不多等', h.sleeps.filter((ms) => ms === DEFAULTS.delayMs).length, 1);
+}
+
+/* 10. 特别关注不特殊对待：fids 原样传递 */
+{
+  const h = harness();
+  await runWriteback([ROW('游戏', 111, [1, 2, 3])], h.deps);
+  eq('所有 fid 原样发出（含特别关注）', h.calls.find((c) => c[0] === 'move')[2], [1, 2, 3]);
+}
+
+console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
+if (fail) process.exit(1);

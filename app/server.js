@@ -25,6 +25,7 @@ const { parseCategories, classifyAll, groupResults } = await loadSrc('classify.j
 const { extractCandidates, categoriesFromSelection } = await loadSrc('tagpool.js');
 const { buildWritePlan, finalize, chunk, MAX_GROUPS } = await loadSrc('plan.js');
 const { planAll, normalizeTarget } = await loadSrc('workplan.js');
+const { runWriteback } = await loadSrc('writeback-flow.js');
 const { buildBundle, validateBundle, mergeBundle } = await loadSrc('portable.js');
 
 const PORT = Number(process.env.BF_PORT || 7799);
@@ -445,30 +446,31 @@ const routes = {
     if (plan.overLimit) throw new Error(`分组数会超过 ${MAX_GROUPS} 个`);
     if (plan.invalidNames.length) throw new Error(`组名超长：${plan.invalidNames.join('、')}`);
 
-    const logLines = [];
-    const undo = [];
-    for (const row of plan.rows) {
-      if (row.skip) continue;
-      let tagid = row.target === 'new' ? null : Number(row.target);
-      if (row.target === 'new') {
-        const created = await ch.call('createGroup', { name: row.category });
-        tagid = created.tagid;
-        logLines.push(`新建分组「${row.category}」(${tagid})`);
-        await new Promise((r) => setTimeout(r, 800));
-      }
-      for (const batch of chunk(row.fids)) {
-        await ch.call('setGroup', { fids: batch, tagid });
-        for (const fid of batch) {
-          const up = store.getUp(fid);
-          undo.push({ fid, tagid: up?.origTag ?? 0 });
-        }
-        logLines.push(`「${row.category}」+${batch.length}`);
-        await new Promise((r) => setTimeout(r, 1500));
-      }
-    }
-    store.data.writebackLog = undo.slice(-5000);
+    // 执行流程在 src/writeback-flow.js，与插件版共用
+    const result = await runWriteback(plan.rows, {
+      createGroup: async (name) => {
+        const created = await ch.call('createGroup', { name });
+        return { tagid: created.tagid };
+      },
+      setGroup: (fids, tagid) => ch.call('setGroup', { fids, tagid }),
+      getOrigTag: (mid) => store.getUp(mid)?.origTag ?? 0,
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+      onLog: (msg) => log(`[writeback] ${msg}`),
+    });
+
+    // 中断时也要落盘，否则「已完成的部分」无法撤销
+    store.data.writebackLog = result.undo.slice(-5000);
     store.touch().flush();
-    return { moved: undo.length, log: logLines, undoCount: undo.length };
+
+    return {
+      ok: result.ok,
+      moved: result.moved,
+      log: result.lines,
+      undoCount: result.undo.length,
+      completedRows: result.completedRows,
+      totalRows: result.totalRows,
+      error: result.error ?? null,
+    };
   },
 
   /** 导出：直接返回数据包对象，写文件与摘要由调用方决定 */

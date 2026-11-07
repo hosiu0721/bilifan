@@ -163,3 +163,15 @@ node tools/test-api.mjs && node tools/test-classify.mjs && node tools/test-plan.
 
 新增 `tools/test-ui.mjs`：Playwright + 本机 Edge，13 项断言（分类渲染/搜索/改分类持久化）。
 用 createRequire 从 `app/package.json` 解析 playwright-core，这样测试文件能留在 `tools/`。
+
+## 共享写回流程（2026-11-07 完成）
+
+`src/writeback-flow.js`：`runWriteback(rows, deps)`，注入 `{createGroup, setGroup, getOrigTag, sleep, onLog}`。
+两端只注入各自的传输层（桌面 IPC / 插件 chrome.runtime），流程只写一次。
+
+- 失败重试 1 次（建组和移动都重试），仍失败则中断并返回 `{ok:false, completedRows, totalRows, error}`
+- **顺带修了一个真 bug**：桌面版以前中断时 `writebackLog` 不落盘（赋值在 throw 之后），
+  已完成的批次无法撤销；现在无论成败都先落盘再返回
+- 桌面版路由从抛错改为返回 `ok:false`，UI 侧处理两种结果
+
+测试：`tools/test-writeback-flow.mjs` 34 项（用假 api 覆盖重试/中断/批量拆分/风控码）。

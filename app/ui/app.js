@@ -893,7 +893,12 @@ async function runWriteback() {
   try {
     wbLog('开始执行…');
     const r = await api('/api/writeback/apply', { rows: state.writePlan.rows });
-    for (const line of r.log) wbLog(`✓ ${line}`, 'ok');
+    for (const line of r.log ?? []) wbLog(line.startsWith('·') || line.startsWith('×') ? line : `✓ ${line}`, r.ok ? 'ok' : 'err');
+    if (!r.ok) {
+      wbLog(`· 已完成 ${r.completedRows}/${r.totalRows} 个分类，已移动 ${r.moved} 个（可撤销）`, 'err');
+      toast(r.error?.message ?? '写回中断', 'err');
+      return;
+    }
     wbLog(`全部完成，共移动 ${r.moved} 个 UP`, 'ok');
     toast(`写回完成：${r.moved} 个 UP`);
   } catch (e) {

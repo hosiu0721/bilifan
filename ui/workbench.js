@@ -6,6 +6,7 @@ import { parseCategories, classifyAll, groupResults, norm } from '../src/classif
 import { extractCandidates, categoriesFromSelection } from '../src/tagpool.js';
 import { PRESETS } from '../src/dict.js';
 import { buildWritePlan, finalize, chunk, MAX_GROUPS, MAX_NAME_LEN, BATCH_SIZE } from '../src/plan.js';
+import { runWriteback as runWritebackFlow } from '../src/writeback-flow.js';
 import { collectFollowings } from '../src/paginate.js';
 import { buildBundle, validateBundle, mergeBundle } from '../src/portable.js';
 
@@ -1418,46 +1419,34 @@ async function runWriteback() {
   $('#wbConfirm').disabled = true;
   $$('#drawerBody select').forEach((s) => (s.disabled = true));
 
-  const undo = [];
-  let moved = 0;
   let aborted = false;
-
   try {
-    for (const row of active) {
-      let tagid = row.target === 'new' ? null : Number(row.target);
-      if (row.target === 'new') {
-        tagid = await bg('createGroup', { name: row.category }).then((r) => r.tagid);
-        wbLog(`✓ 已新建分组「${row.category}」(${tagid})`, 'ok');
-        await sleep(800);
-      }
+    // 执行流程与桌面版共用（src/writeback-flow.js），这里只注入 chrome 侧的调用
+    const r = await runWritebackFlow(active, {
+      createGroup: (name) => bg('createGroup', { name }),
+      setGroup: (fids, tagid) => bg('setGroup', { fids, tagid }),
+      getOrigTag: (mid) => state.ups.find((u) => u.mid === mid)?.origTag ?? 0,
+      sleep,
+      onLog: (msg, level) => wbLog(level === 'err' ? msg : `✓ ${msg}`, level === 'err' ? 'err' : 'ok'),
+    });
 
-      // 特别关注也一起写回（和普通分组可以并存）
-      const targets = row.fids;
+    aborted = !r.ok;
+    state.lastWriteback = r.undo;
 
-      const batches = chunk(targets);
-      for (let i = 0; i < batches.length; i++) {
-        await bg('setGroup', { fids: batches[i], tagid });
-        for (const mid of batches[i]) {
-          const up = state.ups.find((u) => u.mid === mid);
-          undo.push({ fid: mid, tagid: up?.origTag ?? 0 });
-        }
-        moved += batches[i].length;
-        wbLog(`✓ 「${row.category}」第 ${i + 1}/${batches.length} 批 · 累计 ${moved} 个`, 'ok');
-        if (i < batches.length - 1) await sleep(BATCH_DELAY);
-      }
-      await sleep(BATCH_DELAY);
+    if (r.ok) {
+      wbLog(`全部完成，共移动 ${r.moved} 个 UP`, 'ok');
+      toast(`写回完成：${r.moved} 个 UP`);
+    } else {
+      wbLog(`· 已完成 ${r.completedRows}/${r.totalRows} 个分类，已移动 ${r.moved} 个`, 'err');
+      toast(r.error?.message ?? '写回中断', 'err');
     }
-    wbLog(`全部完成，共移动 ${moved} 个 UP`, 'ok');
-    toast(`写回完成：${moved} 个 UP`);
   } catch (e) {
     aborted = true;
-    wbLog(`× 中断：${e.message}${e.code ? `（${e.code}）` : ''}`, 'err');
+    wbLog(`× 中断：${e.message}`, 'err');
     toast(e.message, 'err');
-    if (e.code === -352 || e.code === -412) wbLog('· 疑似触发风控，建议等几分钟再试，并降低操作速度');
   } finally {
-    if (undo.length) {
-      state.lastWriteback = undo;
-      await chrome.storage.local.set({ bf_undo: undo, bf_undo_at: Date.now() });
+    if (state.lastWriteback?.length) {
+      await chrome.storage.local.set({ bf_undo: state.lastWriteback, bf_undo_at: Date.now() });
       if (aborted) wbLog('· 已完成的部分已记录，可点「撤销」回滚');
     }
     if (!aborted) {

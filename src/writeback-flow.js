@@ -1,0 +1,145 @@
+/**
+ * writeback-flow.js — 写回执行流程（纯逻辑，两端共用）
+ *
+ * 为什么单独抽出来：这段「建组 → 分批 → 延时 → 记日志」是唯一会改坏真实账号的代码，
+ * 之前桌面版和插件版各写一份，延时、批次、日志都悄悄分叉了。
+ *
+ * 本模块只依赖注入的 api，不碰 chrome.* / node:* / DOM，因此：
+ *   - 桌面版注入 IPC 调用
+ *   - 插件版注入 chrome.runtime 调用
+ *   - 测试注入假实现，可完整覆盖失败路径
+ */
+
+import { chunk } from './plan.js';
+
+/** 默认节奏：与历史行为保持一致，改这里两端同时生效 */
+export const DEFAULTS = {
+  delayMs: 1500, // 每批之间
+  createDelayMs: 800, // 建组之后
+  retry: 1, // 单次调用失败后的额外重试次数
+  retryDelayMs: 600,
+};
+
+/**
+ * 带重试的调用
+ * @param {Function} fn
+ * @param {{retry:number, retryDelayMs:number, sleep:Function, onRetry?:Function}} opts
+ */
+async function attempt(fn, { retry, retryDelayMs, sleep, onRetry }) {
+  let lastErr;
+  for (let i = 0; i <= retry; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      lastErr = e;
+      if (i < retry) {
+        onRetry?.(e, i + 1);
+        await sleep(retryDelayMs);
+      }
+    }
+  }
+  throw lastErr;
+}
+
+/**
+ * 执行写回
+ *
+ * @param {Array<{category:string, target:string|number, fids:number[], skip?:boolean}>} rows
+ * @param {object} deps
+ * @param {(name:string)=>Promise<{tagid:number}>} deps.createGroup
+ * @param {(fids:number[], tagid:number)=>Promise<void>} deps.setGroup
+ * @param {(mid:number)=>number} deps.getOrigTag  取该 UP 原来的分组，用于撤销
+ * @param {(ms:number)=>Promise<void>} deps.sleep
+ * @param {(msg:string, level?:'ok'|'err'|'info')=>void} [deps.onLog]
+ * @param {typeof chunk} [deps.chunkFn]
+ * @param {number} [deps.delayMs]
+ * @param {number} [deps.createDelayMs]
+ * @param {number} [deps.retry]
+ *
+ * @returns {Promise<{ok:boolean, moved:number, undo:Array<{fid:number,tagid:number}>, lines:string[], groups:Array, completedRows:number, totalRows:number, error?:{message:string,code?:number}}>}
+ */
+export async function runWriteback(rows, deps) {
+  const {
+    createGroup,
+    setGroup,
+    getOrigTag,
+    sleep,
+    onLog,
+    chunkFn = chunk,
+    delayMs = DEFAULTS.delayMs,
+    createDelayMs = DEFAULTS.createDelayMs,
+    retry = DEFAULTS.retry,
+    retryDelayMs = DEFAULTS.retryDelayMs,
+  } = deps ?? {};
+
+  if (!Array.isArray(rows) || !rows.length) throw new Error('没有可执行的写回行');
+  for (const fn of ['createGroup', 'setGroup', 'getOrigTag', 'sleep']) {
+    if (typeof deps?.[fn] !== 'function') throw new Error(`缺少依赖：${fn}`);
+  }
+
+  const active = rows.filter((r) => !r.skip);
+  const lines = [];
+  const undo = [];
+  const groups = [];
+  let moved = 0;
+  let completedRows = 0;
+
+  const say = (msg, level = 'ok') => {
+    lines.push(msg);
+    onLog?.(msg, level);
+  };
+
+  try {
+    for (const row of active) {
+      let tagid = row.target === 'new' ? null : Number(row.target);
+
+      if (row.target === 'new') {
+        const created = await attempt(() => createGroup(row.category), {
+          retry,
+          retryDelayMs,
+          sleep,
+          onRetry: (e, n) => say(`· 建组「${row.category}」失败，重试 ${n}（${e.message}）`, 'info'),
+        });
+        tagid = created?.tagid;
+        if (tagid == null) throw new Error(`新建分组「${row.category}」没有返回 tagid`);
+        say(`新建分组「${row.category}」(${tagid})`);
+        await sleep(createDelayMs);
+      }
+
+      const batches = chunkFn(row.fids ?? []);
+      for (let i = 0; i < batches.length; i++) {
+        const batch = batches[i];
+        await attempt(() => setGroup(batch, tagid), {
+          retry,
+          retryDelayMs,
+          sleep,
+          onRetry: (e, n) =>
+            say(`· 「${row.category}」第 ${i + 1} 批失败，重试 ${n}（${e.message}）`, 'info'),
+        });
+
+        for (const fid of batch) undo.push({ fid, tagid: getOrigTag(fid) ?? 0 });
+        moved += batch.length;
+        say(`「${row.category}」第 ${i + 1}/${batches.length} 批 · 累计 ${moved} 个`);
+
+        // 最后一批之后不再等，交给外层节奏
+        if (i < batches.length - 1) await sleep(delayMs);
+      }
+
+      groups.push({ category: row.category, tagid, count: (row.fids ?? []).length });
+      completedRows += 1;
+      if (batches.length) await sleep(delayMs);
+    }
+
+    say(`全部完成，共移动 ${moved} 个 UP`);
+    return { ok: true, moved, undo, lines, groups, completedRows, totalRows: active.length };
+  } catch (e) {
+    // 中断：已完成的部分保留（B 站那边已经改了），并把进度说清楚
+    const error = { message: e?.message ?? String(e), code: e?.code };
+    say(`× 中断：${error.message}${error.code ? `（${error.code}）` : ''}`, 'err');
+    say(`· 已完成 ${completedRows}/${active.length} 个分类，已移动 ${moved} 个 UP`, 'info');
+    if (error.code === -352 || error.code === -412) {
+      say('· 疑似触发风控，建议等几分钟再试，并降低操作速度', 'info');
+    }
+    return { ok: false, moved, undo, lines, groups, completedRows, totalRows: active.length, error };
+  }
+}

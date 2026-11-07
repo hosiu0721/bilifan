@@ -125,3 +125,26 @@ node tools/test-api.mjs && node tools/test-classify.mjs && node tools/test-plan.
 - 插件端曾用 `row.fids.filter(mid => !isSpecial(mid))` 跳过，已移除
 - 桌面端写回本来就没跳过（走 `chunk(row.fids)`，没经过 buildActions）
 - 写回预览会显示「含 N 个特别关注」
+
+## 技术方案（2026-11-07 确认，见 docs/技术方案.md）
+
+用户决策：**插件版保留并抽共享层**、自用约 2000 UP 但开源后规模未知、只要备份不要云同步。
+
+执行顺序：P3 版本号+迁移（已完成）→ P0 视频外置 → P1 抽共享 UI → P2 抓取质量分类。
+
+**明确不做**：换 React/Vue（只做模块拆分）、换 SQLite（Node22 实验性/需编译）、云同步。
+
+三个真实风险（按严重度）：
+1. 单文件全量重写，5.2MB，3000 UP 时约 11MB，抓取会变慢
+2. 两端 UI 各写一遍（1801 + 1335 行），已造成两次事故
+3. 抓取无法区分「接口空 -996」和「真没投稿」
+
+## 数据格式版本
+
+`db.json` 有 `schemaVersion`（当前 2）。改结构必须 +1 并在 `app/store.js` 的 `MIGRATIONS` 补一条。
+
+**坑**：`load()` 里 `{...EMPTY(), ...parsed}` 会用 EMPTY 的默认值填掉 `schemaVersion`，
+所以版本号必须从 `parsed` 读，不能用 `this.data.schemaVersion`。
+
+版本号两条线独立：桌面版 `app/package.json`（0.4.0，决定 releases 目录名）、
+插件版 `manifest.json`（1.5.0，只能增不能减）。

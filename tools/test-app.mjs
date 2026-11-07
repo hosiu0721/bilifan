@@ -282,5 +282,34 @@ function makeCtl() {
   eq('流程结束', st.phase, 'done');
 }
 
+/* ================= 数据格式迁移 ================= */
+
+{
+  const file = tmp();
+  // 模拟老版本文件：没有 schemaVersion，assignments 还是字符串
+  writeFileSync(
+    file,
+    JSON.stringify({ version: 1, account: null, ups: { 1: { mid: 1, uname: 'A', videos: [] } }, categories: [], assignments: { 1: '游戏', 2: '' } })
+  );
+  const s2 = new Store(file);
+  ok('迁移被触发', s2.migrated);
+  eq('字符串归属转成数组', s2.getAssignments()[1], ['游戏']);
+  eq('空归属被丢弃', s2.getAssignments()[2], undefined);
+  eq('迁移后版本号写回文件', JSON.parse(readFileSync(file, 'utf8')).schemaVersion, 2);
+
+  // 迁移结果要落盘，不能每次启动都重迁
+  const s3 = new Store(file);
+  ok('二次打开不再迁移', !s3.migrated);
+  eq('数据保持一致', s3.getAssignments()[1], ['游戏']);
+}
+
+{
+  // 全新文件直接就是当前版本
+  const file = tmp();
+  const s4 = new Store(file);
+  ok('新库不触发迁移', !s4.migrated);
+  eq('新库版本号正确', s4.data.schemaVersion, 2);
+}
+
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 if (fail) process.exit(1);

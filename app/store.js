@@ -20,8 +20,32 @@
 import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
+/**
+ * 数据格式版本。每次改动 db.json 的结构就 +1，并在 MIGRATIONS 里补一条。
+ * 为什么要有：外置视频、多分类这些改动都改过结构，没有版本号就只能靠"看字段猜"。
+ */
+const SCHEMA_VERSION = 2;
+
+/**
+ * 迁移链：从旧版本逐级升到当前版本。
+ * 每条只处理 version → version+1，返回是否改过数据。
+ */
+const MIGRATIONS = [
+  // v1 → v2：assignments 从 string 升级成 string[]（多分类）
+  (data) => {
+    let changed = false;
+    for (const [mid, v] of Object.entries(data.assignments ?? {})) {
+      if (typeof v === 'string') {
+        data.assignments[mid] = v ? [v] : [];
+        changed = true;
+      }
+    }
+    return changed;
+  },
+];
+
 const EMPTY = () => ({
-  version: 1,
+  schemaVersion: SCHEMA_VERSION,
   account: null,
   followings: null,
   ups: {},
@@ -44,6 +68,14 @@ export class Store {
     this._dirty = false;
     this._ver = 0; // 数据版本：任何写入都 +1，用于让分类缓存失效
     this.load();
+    // 迁移过的数据要马上落盘，否则每次启动都要重迁一遍
+    if (this.migrated) {
+      try {
+        this.flush();
+      } catch (e) {
+        console.error('[store] 迁移后写盘失败', e);
+      }
+    }
   }
 
   load() {
@@ -54,9 +86,23 @@ export class Store {
       this.data = { ...EMPTY(), ...parsed };
       if (!this.data.ups || typeof this.data.ups !== 'object') this.data.ups = {};
       if (!this.data.assignments || typeof this.data.assignments !== 'object') this.data.assignments = {};
-      // 兼容旧格式：字符串 → 数组（一个 UP 可以有多个分类）
-      for (const [mid, v] of Object.entries(this.data.assignments)) {
-        if (typeof v === 'string') this.data.assignments[mid] = v ? [v] : [];
+
+      // 逐级迁移到当前格式；老文件没有版本号按 v1 处理。
+      // 注意：必须从"原始文件"里取版本号 —— this.data 已经被 EMPTY() 的默认值填成当前版本了。
+      const from = Number(parsed.schemaVersion ?? parsed.version) || 1;
+      if (from < SCHEMA_VERSION) {
+        for (let v = from; v < SCHEMA_VERSION; v++) {
+          const fn = MIGRATIONS[v - 1];
+          if (!fn) continue;
+          try {
+            if (fn(this.data)) this.migrated = true;
+          } catch (e) {
+            console.warn(`[store] 迁移 v${v} → v${v + 1} 失败：${e.message}`);
+          }
+        }
+        this.data.schemaVersion = SCHEMA_VERSION;
+        this.migrated = true;
+        console.log(`[store] 数据已从 v${from} 迁移到 v${SCHEMA_VERSION}`);
       }
     } catch (e) {
       // 文件损坏不能让程序起不来：备份后重开

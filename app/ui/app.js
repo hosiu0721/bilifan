@@ -1453,6 +1453,33 @@ function bindEvents() {
     }
   });
 
+  // 重启：只有桌面版能做到。抓取中必须把后果说清楚，
+  // 否则用户会以为跟刷新页面一样，一点就丢半天进度。
+  $('#btnRestart').addEventListener('click', async () => {
+    const crawl = state.status?.crawl;
+    const running = !!crawl?.running;
+    const where = crawl?.current ? `（当前：${crawl.current}）` : '';
+    const msg = running
+      ? `正在抓取 ${crawl.done}/${crawl.total}${where}\n\n` +
+        '重启会中断这次抓取：\n' +
+        '· 已经抓完的 UP 都会保存，不会白抓\n' +
+        '· 正在抓的那一个会留到下次补抓\n' +
+        '· 重启后不会自动接着抓，要重新点「开始抓取」\n\n' +
+        '确定要重启吗？'
+      : '重启会关闭窗口并重新启动程序，大约几秒。\n\n确定重启吗？';
+    if (!window.confirm(msg)) return;
+    if (!globalThis.bili?.restart) {
+      toast('浏览器模式不支持重启，请手动关闭再打开', 'err');
+      return;
+    }
+    try {
+      toast('正在保存数据并重启…');
+      await globalThis.bili.restart();
+    } catch (e) {
+      toast(`重启失败：${e.message}`, 'err');
+    }
+  });
+
   $('#btnCloseDrawer').addEventListener('click', closeDrawer);
   $('#scrim').addEventListener('click', closeDrawer);
   $('#btnCloseModal').addEventListener('click', () => $('#modal').classList.remove('on'));

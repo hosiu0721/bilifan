@@ -14,4 +14,6 @@ contextBridge.exposeInMainWorld('bili', {
   exportData: () => ipcRenderer.invoke('export-data'),
   /** 选文件并导入 */
   importData: (mode) => ipcRenderer.invoke('import-data', mode),
+  /** 重启程序（主进程会先落盘再退出；抓取中的任务会被中断） */
+  restart: () => ipcRenderer.invoke('restart'),
 });

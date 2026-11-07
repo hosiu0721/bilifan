@@ -163,6 +163,40 @@ async function boot() {
     }
   });
 
+  /**
+   * 重启程序。
+   *
+   * 为什么需要它：通道卡死、改完配置、或者想看迁移后的数据，都得重开一次。
+   * 以前只能让用户关窗口再双击，容易连开两个实例。
+   *
+   * 关键顺序：先把内存数据落盘再退。store 是 800ms 防抖写的，
+   * 直接 exit 会丢掉最近几秒 —— 抓取刚完成的几个 UP 可能还没写进去。
+   * 收尾走 server.js 的 shutdown()（flush + 关通道窗口），但它可能卡在关窗口上，
+   * 所以给 3 秒上限：宁可少关一个窗口，也不能让重启按钮变成死按钮。
+   */
+  ipcMain.handle('restart', async () => {
+    console.log('[app] 收到重启请求');
+    try {
+      await Promise.race([
+        mod.shutdown(),
+        new Promise((resolve) => setTimeout(resolve, 3000)),
+      ]);
+    } catch (e) {
+      console.error('[app] 重启前收尾失败（继续重启）', e.message);
+    }
+    // 留一点时间让渲染进程收到返回值，再重新拉起自己
+    setTimeout(() => {
+      try {
+        app.relaunch({ args: process.argv.slice(1) });
+        console.log('[app] 已安排重启');
+      } catch (e) {
+        console.error('[app] relaunch 失败', e);
+      }
+      app.exit(0);
+    }, 250);
+    return { ok: true };
+  });
+
   const win = new BrowserWindow({
     width: 1400,
     height: 920,

@@ -130,24 +130,58 @@ node tools/test-api.mjs && node tools/test-classify.mjs && node tools/test-plan.
 
 用户决策：**插件版保留并抽共享层**、自用约 2000 UP 但开源后规模未知、只要备份不要云同步。
 
-执行顺序：P3 版本号+迁移（已完成）→ P0 视频外置 → P1 抽共享 UI → P2 抓取质量分类。
+执行顺序：P3 版本号+迁移（已完成）→ **P0 视频外置（已完成）** → P2 抓取质量分类（已完成）
+→ P1 抽共享 UI（未开始）
 
 **明确不做**：换 React/Vue（只做模块拆分）、换 SQLite（Node22 实验性/需编译）、云同步。
 
 三个真实风险（按严重度）：
-1. 单文件全量重写，5.2MB，3000 UP 时约 11MB，抓取会变慢
-2. 两端 UI 各写一遍（1801 + 1335 行），已造成两次事故
-3. 抓取无法区分「接口空 -996」和「真没投稿」
+1. ~~单文件全量重写，5.2MB，3000 UP 时约 11MB~~ → **已解决**（P0 视频外置，主库 1.19MB）
+2. 两端 UI 各写一遍（1801 + 1335 行），已造成两次事故 ← 下一个待办（P1）
+3. ~~抓取无法区分「接口空 -996」和「真没投稿」~~ → 已解决（P2）
 
 ## 数据格式版本
 
-`db.json` 有 `schemaVersion`（当前 2）。改结构必须 +1 并在 `app/store.js` 的 `MIGRATIONS` 补一条。
+`db.json` 有 `schemaVersion`（当前 **3**）。改结构必须 +1 并在 `app/store.js` 的 `MIGRATIONS` 补一条。
 
 **坑**：`load()` 里 `{...EMPTY(), ...parsed}` 会用 EMPTY 的默认值填掉 `schemaVersion`，
 所以版本号必须从 `parsed` 读，不能用 `this.data.schemaVersion`。
 
-版本号两条线独立：桌面版 `app/package.json`（0.4.0，决定 releases 目录名）、
-插件版 `manifest.json`（1.5.0，只能增不能减）。
+**迁移失败不能当"文件损坏"处理**：外层 catch 会把 db.json 改名成 `.broken-时间戳` 再重开空库，
+1522 个 UP 直接没了。现在的分工是——JSON 解析失败才走损坏流程；迁移失败保留旧版本号、
+记 `migrateError`、下次启动重试（迁移动过写文件，所以幂等），并且迁移前先备份原始文件到
+`db.json.pre-v3.bak`。
+
+版本号两条线独立：桌面版 `app/package.json`（0.5.0，决定 releases 目录名）、
+插件版 `manifest.json`（1.5.2，只能增不能减）。
+
+## 视频外置（P0，2026-11-08 完成）
+
+`schemaVersion 3`：主库只存视频摘要，视频本体在 `data/videos/<mid>.json`，一 UP 一分片。
+
+| 指标 | 之前 | 之后 |
+|---|---|---|
+| 主库 | 5.18 MB | 1.19 MB（与视频数无关） |
+| 单次写盘 | ~20ms | 3.2ms（1500 UP / 13500 视频） |
+| 迁移 | — | 13250 个视频零丢失，约 2 秒 |
+
+**主库字段**：`videoCount` / `taggedCount` / `missingTname` / `hasPubdate` / `latestAt`。
+这五个值**必须在 store 内部用 `summarizeVideos()` 算**，不能由调用方传，否则两边会分叉。
+
+**三条铁律**：
+1. 主库绝不存 `videos`。要视频就 `getVideos(mid)`（懒加载+缓存）或 `listUpsWithVideos()`。
+2. 任何 `u.videos?.length` 都是 bug —— 会静默变成 0。判"有没有视频"一律读 `videoCount`
+   （或 `src/workplan.js` 的 `videoStatsOf()`，它兼容老格式）。
+3. `flush()` 必须**先写分片再写主库**。反了会出「主库记着 5 个、分片没落盘」的丢数据窗口。
+
+**全量加载点只有一个**：分类（`buildResults`）。候选提取、导出也要，但都是用户主动触发的低频操作。
+数据检查页、统计、抓取计划全部走摘要，不碰分片。
+
+**分片丢失的降级**：`getVideos()` 读不到但 `videoCount > 0` 时，就地清零 + 标 `videosMissing`
++ `status='fail'`，用户会看到它重新变成待抓。不这样做的话上层会拿到空数组还以为数据完好。
+
+**遗留**：主库里 `followings.list`（374KB）和 `ups` 重复存了 uname/face/sign，占 31%。
+去掉能让写盘再快一截，但要改导出包里 `followings` 的语义，没做。
 
 ## 写回抽离（grill 决策，2026-11-07）
 

@@ -26,6 +26,9 @@
 
 ## 桌面版构建/调试备忘
 
+- **重启走 `server.shutdown()` 再 `app.relaunch()` + `app.exit(0)`，不能直接退出**。
+  `store` 是 800ms 防抖写的，硬退出会丢掉最近几秒（刚抓完的 UP 还在内存里）。
+  `shutdown()` 可能卡在关通道窗口上，所以 `Promise.race` 给 3 秒上限。
 - **给用户写的 `.bat` 必须是 ASCII + CRLF**。中文 Windows 的 cmd 按 GBK 读批处理，
   UTF-8 中文会让整份文件变乱码、每行都成了非法命令。中文只放 exe 元数据和窗口标题。
 - 可执行文件用 ASCII 名 `BiliFollowing.exe`，`productName`/窗口标题保持中文

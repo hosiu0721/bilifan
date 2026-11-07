@@ -158,6 +158,26 @@ await handleApi('/api/categories', {
   eq('分页字段齐全', [page2.page, page2.size, page2.pages], [1, 10, 1]);
 }
 
+/* 归到已有分类：分类数不能因为候选而增加 */
+{
+  await handleApi('/api/categories', { categories: [{ name: 'v', keywords: ['虚拟主播'] }, { name: '游戏', keywords: ['游戏'] }] });
+  const before = (await handleApi('/api/status')).categories;
+  const r = await handleApi('/api/candidates/apply', {
+    keepBase: true,
+    merges: [{ from: '音乐现场', to: 'v' }, { from: '单机游戏', to: '游戏' }],
+  });
+  eq('分类数不变', r.categories.length, before.length);
+  eq('名字顺序不变', r.categories.map((c) => c.name), ['v', '游戏']);
+  ok('v 拿到了候选词', r.categories[0].keywords.includes('音乐现场'));
+  ok('游戏也拿到了', r.categories[1].keywords.includes('单机游戏'));
+  eq('added 为 0', r.added, 0);
+
+  // 关掉 keepBase 就是从头生成
+  const r2 = await handleApi('/api/candidates/apply', { keepBase: false, groups: ['音乐'] });
+  eq('不保留时只剩新生成了', r2.categories.map((c) => c.name), ['音乐']);
+  eq('标记为未保留', r2.baseKept, false);
+}
+
 /* 不存在的接口仍然报错 */
 {
   let code = 0;

@@ -190,6 +190,38 @@ const presetResult = classifyAll(ups, PRESETS.map((p) => ({ name: p.name, keywor
 eq('模板：游戏UP', presetResult[0].primary, '游戏');
 eq('模板：数码UP', presetResult[2].primary, '科技数码');
 
+/* ================= 归到已有分类（只补关键词） ================= */
+
+{
+  const base = [{ name: 'v', keywords: ['虚拟主播', 'vup'] }, { name: '游戏', keywords: ['游戏'] }];
+  const cats = categoriesFromSelection({ base, merges: [{ from: '音乐现场', to: 'v' }] });
+  eq('现有分类原样保留', cats.map((c) => c.name), ['v', '游戏']);
+  ok('原有关键词没丢', cats[0].keywords.includes('虚拟主播') && cats[0].keywords.includes('vup'));
+  ok('候选词加进去了', cats[0].keywords.includes('音乐现场'));
+  eq('分类数没变', cats.length, 2);
+}
+
+{
+  const base = [{ name: 'v', keywords: ['虚拟主播'] }];
+  const cats = categoriesFromSelection({ base, groups: ['音乐'], merges: [{ from: '翻唱', to: 'v' }] });
+  eq('可以同时新增分类', cats.map((c) => c.name), ['v', '音乐']);
+  ok('新增分类带内置关键词', cats[1].keywords.length > 1);
+  ok('归到已有分类的仍是关键词', cats[0].keywords.includes('翻唱'));
+}
+
+{
+  const base = [{ name: 'v', keywords: ['虚拟主播'] }];
+  const cats = categoriesFromSelection({ base, merges: [{ from: '中文音声', to: '音声' }] });
+  eq('目标不在现有分类时才新建', cats.map((c) => c.name), ['v', '音声']);
+  ok('新目标的词也加上了', cats[1].keywords.includes('中文音声'));
+}
+
+{
+  // 不传 base 时保持老行为（从零生成）
+  const cats = categoriesFromSelection({ groups: ['游戏'] });
+  eq('不传 base 就是从头生成', cats.map((c) => c.name), ['游戏']);
+}
+
 /* ================= 候选合并 ================= */
 
 {

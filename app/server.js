@@ -419,10 +419,12 @@ const routes = {
     return r;
   },
 
-  'POST /api/candidates/apply': async ({ groups = [], splits = [], merges = [] }) => {
-    const cats = categoriesFromSelection({ groups, splits, merges });
+  'POST /api/candidates/apply': async ({ groups = [], splits = [], merges = [], keepBase = true }) => {
+    // keepBase: 以现有分类为底，候选只补关键词 —— 避免分类数超过 B 站的 10 个分组上限
+    const base = keepBase ? store.getCategories() : [];
+    const cats = categoriesFromSelection({ groups, splits, merges, base });
     store.setCategories(cats);
-    return { categories: cats };
+    return { categories: cats, baseKept: keepBase, added: cats.length - base.length };
   },
 
   'POST /api/classify': async ({ threshold = 0.3, multi = true } = {}) => buildResults({ threshold, multi }),

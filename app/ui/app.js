@@ -305,8 +305,12 @@ function renderCategoryPreview() {
       return `<span class="cat-mini ${bad ? 'invalid' : ''}">${esc(c.name)}<i>${c.keywords.length} 词${bad ? ' · 名称超长' : ''}</i></span>`;
     })
     .join('');
-  const warn = cats.length > MAX_GROUPS ? ` · 超过 ${MAX_GROUPS} 个，写回时只能挑前 ${MAX_GROUPS} 个` : '';
-  $('#catSummary').textContent = `共 ${cats.length} 个分类${warn}`;
+  const over = cats.length > MAX_GROUPS;
+  // 不是「只能挑前 10 个」—— 是写回直接不能执行，别让用户以为还能勉强跑
+  $('#catSummary').textContent = over
+    ? `共 ${cats.length} 个分类 · 超过 B 站上限 ${MAX_GROUPS} 个，写回会失败`
+    : `共 ${cats.length} 个分类 / 上限 ${MAX_GROUPS} 个`;
+  $('#catSummary').classList.toggle('warn', over);
 }
 
 async function doExtract() {
@@ -315,7 +319,9 @@ async function doExtract() {
   try {
     const r = await api('/api/candidates', { minUpCoverage: minUp });
     state.candidates = r.candidates;
-    state.selectedGroups = new Set(r.candidates.slice(0, 8).map((c) => c.tag));
+    // 不自动选中：选中 = 要新建分类，而 B 站只有 10 个分组名额。
+    // 想快速生成可以点「选前 8 个」，但默认要把选择权留给用户。
+    state.selectedGroups = new Set();
     state.selectedSplits = new Set();
     renderCandChips();
     log(`候选提取完成：${r.candidates.length} 个（覆盖门槛 ${minUp} 个 UP）`, 'ok');
@@ -354,14 +360,26 @@ function renderCandChips() {
           : '';
 
       // 已经被合并的候选：显示去向，可作为合并目标被取消
+      // 「归到已有分类」只加关键词，不新建分类 —— B 站只有 10 个分组名额
+      const baseNames = (state.categories ?? []).map((c) => c.name).filter((n) => n && n !== c.tag);
       const mergeSel = mergedTo
-        ? `<span class="merged-to">已并入「${esc(mergedTo)}」<button class="linkbtn" data-unmerge="${esc(
+        ? `<span class="merged-to">已归入「${esc(mergedTo)}」<button class="linkbtn" data-unmerge="${esc(
             c.tag
           )}">撤销</button></span>`
-        : `<select class="merge-sel" data-from="${esc(c.tag)}"><option value="">合并到…</option>${names
-            .filter((n) => n !== c.tag)
-            .map((n) => `<option value="${esc(n)}">${esc(n)}</option>`)
-            .join('')}</select>`;
+        : `<select class="merge-sel" data-from="${esc(c.tag)}">
+            <option value="">归到…</option>
+            ${
+              baseNames.length
+                ? `<optgroup label="已有分类（只加关键词）">${baseNames
+                    .map((n) => `<option value="${esc(n)}">${esc(n)}</option>`)
+                    .join('')}</optgroup>`
+                : ''
+            }
+            <optgroup label="候选标签（合并成同一类）">${names
+              .filter((n) => n !== c.tag)
+              .map((n) => `<option value="${esc(n)}">${esc(n)}</option>`)
+              .join('')}</optgroup>
+          </select>`;
 
       return `<div class="cand-block ${mergedTo ? 'is-merged' : ''}">
         <button class="chip ${on ? 'on' : ''}" data-tag="${esc(c.tag)}" ${mergedTo ? 'disabled' : ''}>${esc(
@@ -378,7 +396,7 @@ function renderCandChips() {
     `${state.candidates.length} 个候选 · 已选 ${state.selectedGroups.size} 类` +
     (state.selectedSplits.size ? ` / 拆出 ${state.selectedSplits.size} 个细分` : '') +
     (mergeCount ? ` / 合并 ${mergeCount} 项` : '');
-  $('#btnUseCands').disabled = !state.selectedGroups.size && !state.selectedSplits.size;
+  $('#btnUseCands').disabled = !state.selectedGroups.size && !state.selectedSplits.size && !state.merges.size;
 }
 
 async function useCands() {
@@ -388,9 +406,15 @@ async function useCands() {
   });
   try {
     const merges = [...state.merges].map(([from, to]) => ({ from, to }));
-    const r = await api('/api/candidates/apply', { groups: [...state.selectedGroups], splits, merges });
+    const keepBase = $('#keepBase').checked;
+    const r = await api('/api/candidates/apply', { groups: [...state.selectedGroups], splits, merges, keepBase });
     fillManual(r.categories);
-    toast(`已生成 ${r.categories.length} 个分类`);
+    const added = r.added ?? 0;
+    toast(
+      r.baseKept
+        ? `已更新：补了 ${merges.length} 个关键词${added > 0 ? `，新增 ${added} 个分类` : '，分类数不变'}`
+        : `已重新生成 ${r.categories.length} 个分类`
+    );
   } catch (e) {
     toast(e.message, 'err');
   }

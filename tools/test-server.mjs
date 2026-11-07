@@ -119,7 +119,8 @@ try {
   ok('候选包含游戏大类', cand.data.candidates.some((c) => c.tag === '游戏'));
   ok('游戏大类带子标签', (cand.data.candidates.find((c) => c.tag === '游戏')?.subTags ?? []).length > 0);
 
-  const applied = await post('/api/candidates/apply', { groups: ['游戏'], splits: [{ group: '游戏', sub: '原神' }] });
+  // keepBase: false —— 这个用例测的是「从零生成」，不是往现有分类里补词
+  const applied = await post('/api/candidates/apply', { groups: ['游戏'], splits: [{ group: '游戏', sub: '原神' }], keepBase: false });
   eq('由候选生成分类', applied.data.categories.map((c) => c.name), ['游戏', '游戏-原神']);
 
   /* ---------------- 导出 / 导入 ---------------- */

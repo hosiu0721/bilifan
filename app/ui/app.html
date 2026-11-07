@@ -193,7 +193,7 @@
         <textarea id="catInput" rows="7" spellcheck="false" placeholder="游戏: 单机, 实况, 攻略, 原神&#10;科技数码: 手机, 评测, 装机&#10;美食&#10;生活: vlog, 日常, 旅行"></textarea>
         <p class="hint">
           每行一个分类，写法 <code>分类名: 关键词1, 关键词2</code>；不写关键词就用分类名本身去匹配标题和标签。
-          分类名 ≤ 16 字（B站分组硬限制），最多 20 个分类。
+          分类名 ≤ 16 字，且**最多 10 个分类**——这是 B 站关注分组的上限，超了写回会失败。
         </p>
         <div class="preview" id="catPreview"></div>
       </div>
@@ -207,8 +207,11 @@
         </div>
         <div class="chips" id="candChips"></div>
         <div class="row-actions right">
+          <label class="check" title="B 站最多 10 个关注分组，把候选都变成新分类会超限">
+            <input type="checkbox" id="keepBase" checked> 保留现有分类，只往里面补关键词
+          </label>
           <button class="btn" id="btnSelectTop">选前 8 个</button>
-          <button class="btn primary" id="btnUseCands" disabled>用选中的标签 → 生成分类</button>
+          <button class="btn primary" id="btnUseCands" disabled>应用 →</button>
         </div>
       </div>
 

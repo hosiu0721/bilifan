@@ -442,3 +442,6 @@ button.pill.err { background: #fdecec; color: var(--danger); }
 
 /* 抓取对象：占满整行，选项文字较长 */
 .field-wide { grid-column: 1 / -1; }
+
+/* 分类数超过 B 站分组上限时的提示 */
+#catSummary.warn { color: var(--danger); font-weight: 600; }

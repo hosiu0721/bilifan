@@ -121,7 +121,18 @@ export function extractCandidates(ups, opts = {}) {
  * @param {Array<{group:string,sub:string}>} sel.splits 拆出的细分
  * @param {Array<{from:string,to:string}>} sel.merges 把 from 合并进 to（不再单独成一类）
  */
-export function categoriesFromSelection({ groups = [], splits = [], merges = [] } = {}) {
+/**
+ * 由候选生成分类
+ * @param {object} sel
+ * @param {string[]} sel.groups 选中的大类（会变成新分类）
+ * @param {Array<{group:string,sub:string}>} sel.splits 拆出的细分
+ * @param {Array<{from:string,to:string}>} sel.merges 把 from 归到 to；to 可以是候选，也可以是已有分类
+ * @param {Array<{name:string,keywords:string[]}>} sel.base 现有分类，作为底稿保留
+ *
+ * 为什么要 base：B 站只允许 10 个分组，把候选都变成新分类会直接超限。
+ * 传了 base 之后，候选可以只作为「关键词」补充到已有分类里，分类数不变。
+ */
+export function categoriesFromSelection({ groups = [], splits = [], merges = [], base = [] } = {}) {
   const out = [];
   const seen = new Set();
 
@@ -131,6 +142,11 @@ export function categoriesFromSelection({ groups = [], splits = [], merges = [] 
     seen.add(k);
     out.push({ name: String(name).slice(0, 16), keywords });
   };
+
+  // 现有分类先打底，顺序和关键词都保留 —— 用户只是往里加词，不是重建
+  for (const c of base) {
+    if (c?.name) push(c.name, [...new Set((c.keywords ?? []).filter(Boolean))]);
+  }
 
   const splitByGroup = new Map();
   for (const s of splits) {

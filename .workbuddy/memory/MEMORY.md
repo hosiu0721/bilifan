@@ -265,3 +265,20 @@ UI：`#crawlScope` 下拉（`.field-wide` 占满整行）；「数据保留」�
 401 个无手动归属的 UP，未分类 **44（11%）→ 16（4%）**。
 
 用户的分组就是最好的训练数据：拿 `assignments` 里的分类 + 该 UP 的标签统计词频即可。
+
+## 候选归到已有分类（2026-11-07）
+
+B 站只给 10 个分组，所以候选标签不能都变成新分类。
+`categoriesFromSelection({ groups, splits, merges, base })` 新增 `base`：
+先把现有分类原样 push 进 out（保留名字/顺序/关键词），merges 的 to 若是 base 里的分类
+就只追加关键词，不新增。
+
+接口 `POST /api/candidates/apply` 加 `keepBase`（默认 true），返回 `{categories, baseKept, added}`。
+UI：下拉分 optgroup「已有分类（只加关键词）」/「候选标签（合并成同一类）」，
+外加「保留现有分类」勾选框。
+
+**改掉的一个默认**：分析候选后原本自动选中前 8 个（`slice(0,8)`），
+意味着用户只要点「应用」就会多出 8 个分类 → 直接超限。改成默认不选。
+
+**两处文案错误**：界面写着「最多 20 个分类」，实际 B 站上限是 10；
+超限提示写成「写回时只能挑前 10 个」，实际是 `canRun=false` 直接不能执行。都已改。

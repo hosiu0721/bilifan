@@ -148,3 +148,18 @@ node tools/test-api.mjs && node tools/test-classify.mjs && node tools/test-plan.
 
 版本号两条线独立：桌面版 `app/package.json`（0.4.0，决定 releases 目录名）、
 插件版 `manifest.json`（1.5.0，只能增不能减）。
+
+## 写回抽离（grill 决策，2026-11-07）
+
+三轮追问后推翻了我原来的排序。**关键测量**：1522 个视频文件全量读取 132ms、
+单次写盘 5.2MB 约 20ms、抓 1508 个 UP 累计写盘 30 秒 ≈ 那次 4.4 小时抓取的 0.2%。
+→ 瓶颈是网络限流，不是磁盘，"越写越慢"不成立。
+
+决策（详见 docs/decisions-writeback-extraction.md）：
+- P0 视频外置**降级**，排在 P2 之后；一次只碰一个风险面
+- P1 只抽「建组→分批→延时→日志」执行流程，**不抽卡片渲染**（两端 DOM 已分叉）
+- 插件版 UI 不对齐桌面版，只共享无 DOM 的流程
+- 写回失败重试 1 次后中断，报告「已完成 X/Y 组」；不做断点续传
+
+新增 `tools/test-ui.mjs`：Playwright + 本机 Edge，13 项断言（分类渲染/搜索/改分类持久化）。
+用 createRequire 从 `app/package.json` 解析 playwright-core，这样测试文件能留在 `tools/`。

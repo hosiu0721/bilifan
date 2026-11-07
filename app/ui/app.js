@@ -307,8 +307,9 @@ async function checkStaleAssignments() {
     }
     bar.hidden = false;
     $('#pruneText').textContent = `有 ${r.affected} 条归属指向已删除的分类（${r.names.join('、')}），会让它们继续出现在结果里`;
-  } catch {
-    /* 检查失败不影响主流程 */
+  } catch (e) {
+    // 检查失败不影响主流程，但要能查到原因
+    console.warn('[prune] 检查失效归属失败：' + e.message);
   }
 }
 
@@ -1479,6 +1480,8 @@ function bindEvents() {
   // 恢复上次的分类标准
   if (state.status?.categories?.length) {
     fillManual(state.status.categories);
+    // 显式查一次：防抖定时器在初始化阶段可能被后续调用取消，导致提示不出现
+    await checkStaleAssignments();
   }
   const c = state.status?.crawl;
   if (c?.running) {

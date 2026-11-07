@@ -178,6 +178,30 @@ await handleApi('/api/categories', {
   eq('标记为未保留', r2.baseKept, false);
 }
 
+/* 清理失效归属：分类删了但归属还指着旧名字 */
+{
+  await handleApi('/api/categories', { categories: [{ name: '游戏', keywords: ['游戏'] }] });
+  await handleApi('/api/assignment', { mid: 1, categories: ['游戏'] });
+  await handleApi('/api/assignment', { mid: 2, categories: ['早就删掉的分类'] });
+
+  const dry = await handleApi('/api/assignments/prune', { dryRun: true });
+  eq('预演：命中 1 条', dry.affected, 1);
+  eq('预演：报出失效的名字', dry.names, ['早就删掉的分类']);
+
+  const before = await handleApi('/api/results?threshold=0.01&multi=true');
+  ok('预演不动数据', before.results.find((r) => r.mid === 2)?.manual);
+
+  const real = await handleApi('/api/assignments/prune', { dryRun: false });
+  eq('执行：清理 1 条', real.affected, 1);
+
+  const after = await handleApi('/api/results?threshold=0.01&multi=true');
+  ok('清理后不再是手动归属', !after.results.find((r) => r.mid === 2)?.manual);
+  ok('正常分类没被动', after.results.find((r) => r.mid === 1)?.manual);
+
+  const again = await handleApi('/api/assignments/prune', { dryRun: true });
+  eq('再检查已经干净', again.affected, 0);
+}
+
 /* 不存在的接口仍然报错 */
 {
   let code = 0;

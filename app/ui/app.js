@@ -291,8 +291,44 @@ function parseManual(text) {
     .filter((c) => c.name);
 }
 
+/**
+ * 检查有没有归属指向「已不存在的分类名」。
+ * 场景：分类标准里删掉或改掉了某个名字，手动归属还写着旧名字，
+ * 结果里就会冒出一个分类标准里没有的分组，写回时还占名额。
+ */
+async function checkStaleAssignments() {
+  try {
+    const r = await api('/api/assignments/prune', { dryRun: true });
+    const bar = $('#pruneBar');
+    if (!bar) return;
+    if (!r.affected) {
+      bar.hidden = true;
+      return;
+    }
+    bar.hidden = false;
+    $('#pruneText').textContent = `有 ${r.affected} 条归属指向已删除的分类（${r.names.join('、')}），会让它们继续出现在结果里`;
+  } catch {
+    /* 检查失败不影响主流程 */
+  }
+}
+
+async function pruneAssignments() {
+  const r = await api('/api/assignments/prune', { dryRun: false }).catch((e) => {
+    toast(e.message, 'err');
+    return null;
+  });
+  if (!r) return;
+  toast(`已清理 ${r.affected} 条（${r.names.join('、')}）`);
+  log(`清理失效归属：${r.affected} 条`, 'ok');
+  $('#pruneBar').hidden = true;
+  await refreshStatus();
+  if (state.results.length) await refreshResults();
+}
 function renderCategoryPreview() {
   const cats = parseManual($('#catInput').value);
+  // 分类名变了就要看有没有失效归属（防抖，别每敲一个字都请求）
+  clearTimeout(state.pruneTimer);
+  state.pruneTimer = setTimeout(checkStaleAssignments, 600);
   const box = $('#catPreview');
   if (!cats.length) {
     box.innerHTML = '<span class="muted">还没有定义分类</span>';
@@ -1245,6 +1281,7 @@ function bindEvents() {
 
   $$('#modeTabs .tab').forEach((t) => t.addEventListener('click', () => switchMode(t.dataset.mode)));
   $('#catInput').addEventListener('input', renderCategoryPreview);
+  $('#btnPruneAssignments').addEventListener('click', pruneAssignments);
   $('#btnExtract').addEventListener('click', doExtract);
   $('#candChips').addEventListener('click', (e) => {
     const sub = e.target.closest('.subchip');

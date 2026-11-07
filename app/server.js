@@ -382,6 +382,35 @@ const routes = {
     return { categories: parsed };
   },
 
+  /**
+   * 清理失效归属：assignments 里指向「已不存在的分类名」的条目。
+   * 场景：分类标准删掉了某个名字（或改名），但手动归属还写着旧名字，
+   * 结果里就会冒出一个分类标准里根本没有的分组，写回时还会占名额。
+   */
+  'POST /api/assignments/prune': async ({ dryRun = false } = {}) => {
+    const valid = new Set(store.getCategories().map((c) => c.name));
+    const assignments = store.getAssignments();
+    const affected = {};
+    const names = new Set();
+
+    for (const [mid, list] of Object.entries(assignments)) {
+      const keep = list.filter((n) => valid.has(n));
+      const dropped = list.filter((n) => !valid.has(n));
+      if (!dropped.length) continue;
+      affected[mid] = keep;
+      for (const n of dropped) names.add(n);
+    }
+
+    const count = Object.keys(affected).length;
+    if (!dryRun && count) {
+      for (const [mid, keep] of Object.entries(affected)) store.setAssignments(Number(mid), keep);
+      store.flush();
+      log(`清理失效归属：${count} 条（${[...names].join('、')}）`);
+    }
+
+    return { dryRun, affected: count, names: [...names] };
+  },
+
   /** 把用户 B 站上已有的分组变成分类，并按 UP 当前所在分组直接归属 */
   'POST /api/categories/from-groups': async ({ mode = 'merge' } = {}) => {
     await ensureChannel();

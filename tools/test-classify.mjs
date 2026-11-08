@@ -257,5 +257,50 @@ eq('模板：数码UP', presetResult[2].primary, '科技数码');
   eq('自合并不产生异常', cats.map((c) => c.name), ['游戏']);
 }
 
+// ---------- UP 级分区分布（tlist）作为加成 ----------
+{
+  const c = parseCategories('游戏: 单机, 原神\n生活: vlog, 日常');
+  const base = {
+    mid: 1,
+    uname: 'UP',
+    videos: [
+      { bvid: 'BV1', title: '随便聊聊', play: 100, tags: ['杂谈'] },
+      { bvid: 'BV2', title: '今天天气', play: 80, tags: ['杂谈'] },
+    ],
+  };
+  const confOf = (r, n) => r.scores.find((s) => s.name === n)?.conf ?? 0;
+
+  ok('没有任何命中时 primary 为空', !classifyUp(base, c).primary);
+  // 分区粒度粗（一级区），不该单独决定分类 —— 否则等于把号按官方分区硬塞
+  ok('分区不能单独决定分类', !classifyUp({ ...base, tids: [{ tid: 4, name: '游戏', count: 20 }] }, c).primary);
+
+  const tagged = { mid: 2, uname: 'B', videos: [{ bvid: 'BV3', title: '原神攻略', play: 100, tags: ['原神'] }] };
+  const before = confOf(classifyUp(tagged, c), '游戏');
+  const after = confOf(classifyUp({ ...tagged, tids: [{ tid: 4, name: '游戏', count: 9 }] }, c), '游戏');
+  ok(`分区一致时给加成（${before} → ${after}）`, after > before && Math.abs(after - before - 0.12) < 0.002);
+
+  const spread = {
+    ...tagged,
+    tids: [
+      { tid: 4, name: '游戏', count: 1 },
+      { tid: 160, name: '生活', count: 1 },
+      { tid: 1, name: '动画', count: 1 },
+    ],
+  };
+  eq('主导分区占比不足 40% 时无加成', confOf(classifyUp(spread, c), '游戏'), before);
+
+  // 不依赖数组顺序：自己取 count 最大的分区，所以这里游戏拿不到加成
+  const unsorted = {
+    ...tagged,
+    tids: [
+      { tid: 4, name: '游戏', count: 2 },
+      { tid: 160, name: '生活', count: 18 },
+    ],
+  };
+  eq('取投稿最多的分区，不看数组顺序', confOf(classifyUp(unsorted, c), '游戏'), before);
+
+  eq('分区名对不上分类时忽略', confOf(classifyUp({ ...tagged, tids: [{ tid: 999, name: '未知区', count: 9 }] }, c), '游戏'), before);
+}
+
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 if (fail) process.exit(1);

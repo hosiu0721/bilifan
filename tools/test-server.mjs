@@ -142,14 +142,18 @@ try {
     eq('明细内容来自分片', detail.data.videos.map((v) => v.bvid), ['BV1', 'BV2']);
 
     // 预置数据是 v1 格式（带 videos），服务启动时应迁到 v3
-    const mainDb = JSON.parse(readFileSync(join(dataDir, 'db.json'), 'utf8'));
-    eq('启动时已迁移到当前版本', mainDb.schemaVersion, SCHEMA_VERSION);
+    const mainDb = JSON.parse(readFileSync(join(dataDir, 'db.json'), 'utf8'));    eq('启动时已迁移到当前版本', mainDb.schemaVersion, SCHEMA_VERSION);
     ok('主库不再有 videos 字段', !JSON.stringify(mainDb.ups).includes('"videos":'));
     ok('视频分片已生成', existsSync(join(dataDir, 'videos', '101.json')));
     ok('迁移前留了备份', existsSync(join(dataDir, `db.json.pre-v${SCHEMA_VERSION}.bak`)));
     // v4 顺手清掉的冗余：followings.list 与 v1 时代的 version
     ok('主库不再存 followings.list', !Array.isArray(mainDb.followings?.list));
     ok('遗留 version 字段已清掉', !('version' in mainDb));
+
+    // 补分区任务的路由必须在（任务初始为未运行）
+    const tids = await get('/api/tids/status');
+    ok('补分区状态接口可用', tids.ok && tids.data.running === false);
+    eq('初始没有待补任务', tids.data.total, 0);
   }
 
   /* ---------------- 导出 / 导入 ---------------- */

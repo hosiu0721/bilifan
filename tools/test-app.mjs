@@ -117,6 +117,35 @@ const mkCrawler = (opts) =>
   eq('maxUps 生效', s.pendingUps({ ttlHours: 24, maxUps: 1 }).length, 1);
 }
 
+/* ================= 分区分布（tlist） ================= */
+{
+  const file = tmp();
+  const s = new Store(file);
+  s.syncFollowings([mkUp(200, 'A'), mkUp(201, 'B'), mkUp(202, 'C')]);
+
+  // 抓取时顺带拿到分区
+  s.saveUpVideos(200, {
+    videos: [{ bvid: 'BV1', title: 't', tags: ['x'] }],
+    tids: [{ tid: 4, name: '游戏', count: 9 }, { tid: 160, name: '生活', count: 1 }],
+  });
+  s.saveUpVideos(201, { videos: [{ bvid: 'BV2', title: 't2', tags: ['y'] }] });
+  s.saveUpVideos(202, { videos: [] });
+
+  eq('抓取时顺带存分区', s.getUp(200).tids.map((t) => t.name), ['游戏', '生活']);
+  eq('没拿到分区的 UP 会被筛出', s.upsMissingTids().map((u) => u.mid), [201]);
+  eq('统计里的缺分区数', s.stats().missingTids, 1);
+
+  s.saveUpTids(201, [{ tid: 160, name: '生活', count: 3 }]);
+  eq('单独补写分区生效', s.getUp(201).tids[0].name, '生活');
+  eq('补完就筛不出来了', s.upsMissingTids().length, 0);
+  eq('没有视频的 UP 不算缺分区', s.upsMissingTids().some((u) => u.mid === 202), false);
+
+  // 落盘后还能读回（tids 在主库里，不是分片）
+  s.flush();
+  const s2 = new Store(file);
+  eq('重载后分区还在', s2.getUp(200).tids.map((t) => t.name), ['游戏', '生活']);
+}
+
 /* ================= Crawler ================= */
 
 function makeCtl() {

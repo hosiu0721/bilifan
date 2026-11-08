@@ -1,6 +1,6 @@
 // 自测：MD5 与 WBI 签名正确性
 import crypto from 'node:crypto';
-import { md5, getMixinKey, encWbi, MIXIN_KEY_ENC_TAB, BiliApi } from '../src/bili-api.js';
+import { md5, getMixinKey, encWbi, MIXIN_KEY_ENC_TAB, BiliApi, normalizeTlist } from '../src/bili-api.js';
 
 let pass = 0;
 let fail = 0;
@@ -146,6 +146,49 @@ check('中文参数 w_rid 与参考一致', cn.w_rid, refSign({ keyword: '原神
   const api = new BiliApi({ fetchImpl: okFetch, getCookie: () => '' });
   const tags = await api.videoTags('BV1');
   check('正常解析标签', JSON.stringify(tags), JSON.stringify(['原神']));
+}
+
+// ---- normalizeTlist：分区分布归一化 ----
+{
+  const raw = {
+    4: { tid: 4, count: 147, name: '游戏' },
+    160: { tid: 160, count: 3, name: '生活' },
+    0: { tid: 0, count: 0, name: '空区' },   // count 0 要丢掉
+    9: { tid: 9, count: 2, name: '' },       // 没名字要丢掉
+  };
+  const r = normalizeTlist(raw);
+  check('按投稿数降序', r.map((x) => x.name).join(','), '游戏,生活');
+  check('字段齐全', JSON.stringify(r[0]), JSON.stringify({ tid: 4, name: '游戏', count: 147 }));
+  check('null 返回空数组', JSON.stringify(normalizeTlist(null)), '[]');
+  check('数组也算非对象', JSON.stringify(normalizeTlist([])), '[]');
+  const many = {};
+  for (let i = 1; i <= 20; i++) many[i] = { tid: i, count: i, name: '区' + i };
+  check('最多留 12 个', normalizeTlist(many).length, 12);
+  check('排序按 count 降序', normalizeTlist(many)[0].name, '区20');
+}
+
+// ---- spaceVideosInfo 顺带取出 tlist（分区分布）----
+{
+  const api = new BiliApi({});
+  api.get = async () => ({
+    list: {
+      vlist: [{ bvid: 'BV1xx', aid: 1, title: '原神攻略', play: 100, created: 1700000000, typeid: 17 }],
+      tlist: { 4: { tid: 4, count: 9, name: '游戏' }, 160: { tid: 160, count: 1, name: '生活' } },
+    },
+    page: { count: 10 },
+    card: { fans: 1234 },
+  });
+  const r = await api.spaceVideosInfo(42);
+  check('拿回视频列表', r.list.length, 1);
+  check('视频带 typeid', r.list[0].typeid, 17);
+  check('拿回分区分布', r.tids.map((x) => x.name).join(','), '游戏,生活');
+  check('总投稿数', r.count, 10);
+  check('粉丝数顺带记下', api.fans.get('42'), 1234);
+
+  // 响应里没有 tlist 时不能炸
+  api.get = async () => ({ list: { vlist: [] }, page: { count: 0 } });
+  const r2 = await api.spaceVideosInfo(43);
+  check('无 tlist 返回空数组', JSON.stringify(r2.tids), '[]');
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

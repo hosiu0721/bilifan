@@ -785,6 +785,28 @@ async function loadData(page) {
   }
 }
 
+/**
+ * 轮询补分区任务。返回 true 表示还在跑。
+ * 任务是后台跑的（可能几十分钟），页面只负责显示进度。
+ */
+async function pollTids() {
+  const el = $('#tidsProgress');
+  try {
+    const s = await api('/api/tids/status');
+    if (s.running) {
+      if (el) el.textContent = `补分区 ${s.done}/${s.total} · 成功 ${s.ok} · 失败 ${s.fail}`;
+      return true;
+    }
+    if (s.total) {
+      if (el) el.textContent = s.error ? `补分区已停止：${s.error}（完成 ${s.ok}/${s.total}）` : `补分区完成 ${s.ok}/${s.total}`;
+      loadData();
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 function renderDataList(r) {
   const c = r.counts;
   $('#dataStat').textContent = `共 ${c.all} 个 · 有视频 ${c.withVideos} · 确认无投稿 ${c.noUpload ?? 0} · 接口返空 ${c.blocked ?? 0} · 失败 ${c.failed} · 未抓 ${c.missing} · 特别关注 ${c.special}`;
@@ -795,6 +817,14 @@ function renderDataList(r) {
     const show = (state.dataFilter === 'blocked' || state.dataFilter === 'noUpload') && r.total > 0;
     btnAll.hidden = !show;
     btnAll.textContent = show ? `批量重新抓取（${r.total} 个）` : '批量重新抓取';
+  }
+
+  // 补分区：只对「有视频但没拿到分区」的 UP 有意义，没这个缺口就不显示按钮
+  const btnTids = $('#btnFillTids');
+  if (btnTids) {
+    const need = c.missingTids ?? 0;
+    btnTids.hidden = need === 0;
+    btnTids.textContent = need ? `补分区（${need} 个）` : '补分区';
   }
 
   if (!r.items.length) {
@@ -1245,6 +1275,32 @@ function bindEvents() {
     }
     refetchAllEmpty();
   });
+  // 补分区：每个 UP 一次请求，只补没有的，中途可停
+  $('#btnFillTids').addEventListener('click', async () => {
+    const m = $('#btnFillTids').textContent.match(/\d+/);
+    const n = Number(m ? m[0] : 0);
+    if (!n) return;
+    const mins = Math.max(1, Math.ceil((n * 0.9) / 60));
+    const ok = window.confirm(
+      `将逐个拉取 ${n} 个 UP 的分区分布。\n\n` +
+        `· 每个 UP 一次请求，大约 ${mins} 分钟\n` +
+        `· 只补还没拿到的，已经有的会跳过\n` +
+        `· 中途可以停，已补好的会保留\n\n继续吗？`
+    );
+    if (!ok) return;
+    try {
+      await api('/api/tids/fill', {});
+      toast('已开始补分区，进度显示在按钮右侧');
+      const timer = setInterval(async () => {
+        const running = await pollTids();
+        if (!running) clearInterval(timer);
+      }, 1200);
+      pollTids();
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  });
+
   $('#dataFilter').addEventListener('change', (e) => {
     state.dataFilter = e.target.value;
     loadData(1);

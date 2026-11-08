@@ -128,6 +128,9 @@ async function syncFollowings({ force = false, ttlHours = 24 } = {}) {
  */
 let classifyCache = { key: '', results: null };
 
+/** 补分区任务的状态（后台跑，UI 轮询） */
+const tidsState = { running: false, total: 0, done: 0, ok: 0, fail: 0, error: '', stopped: false, startedAt: 0 };
+
 /** 只反映"会影响分类"的数据：UP 数、视频数、抓取时间。
  *  不能用 store.version —— 改一个手动归属也会让它变，等于缓存永远失效。
  *  视频数读摘要字段：视频本体已外置，为算指纹去读 13k 个分片不值得。 */
@@ -367,6 +370,74 @@ const routes = {
       elapsed: Date.now() - started,
     };
   },
+
+  /* ---------------- 补分区分布（arc/search 的 tlist） ---------------- */
+
+  /**
+   * 批量补 UP 的分区分布。
+   * 只补还没有的，可以反复点 —— 天然续跑；中断过的下次从头筛一遍就接上了。
+   */
+  'POST /api/tids/fill': async ({ limit = 0, gapMs = 800 } = {}) => {
+    if (tidsState.running) throw new Error('补分区任务已经在跑');
+    await ensureChannel();
+    const ch = await getChannel();
+    const todo = store.upsMissingTids({ limit: Number(limit) || 0 });
+    if (!todo.length) return { total: 0 };
+
+    Object.assign(tidsState, {
+      running: true, total: todo.length, done: 0, ok: 0, fail: 0,
+      error: '', stopped: false, startedAt: Date.now(),
+    });
+    const gap = Math.max(0, Number(gapMs) || 0);
+
+    (async () => {
+      let streak = 0;
+      for (const up of todo) {
+        if (tidsState.stopped) break;
+        try {
+          const r = await ch.call('upTids', { mid: up.mid }, { retry: 0 });
+          if (r?.tids?.length) {
+            store.saveUpTids(up.mid, r.tids);
+            tidsState.ok += 1;
+            streak = 0;
+          } else {
+            // 接口正常但 tlist 为空：这个号确实没有分区信息，不算请求失败
+            tidsState.fail += 1;
+            streak += 1;
+          }
+        } catch (e) {
+          tidsState.fail += 1;
+          streak += 1;
+          tidsState.error = e.message;
+          // 风控或连续失败就停，不硬顶 —— 这正是上一轮风控的教训
+          if ([-352, -412, -799].includes(e.code) || streak >= 5) {
+            tidsState.error = `已停止：${e.message}`;
+            break;
+          }
+        }
+        tidsState.done += 1;
+        if (tidsState.done % 25 === 0) store.flush();
+        if (gap) await new Promise((r) => setTimeout(r, gap));
+      }
+      store.flush();
+      tidsState.running = false;
+      log(`补分区结束：${tidsState.ok}/${tidsState.total} 成功，${tidsState.fail} 失败`);
+    })().catch((e) => {
+      tidsState.running = false;
+      tidsState.error = e.message;
+      log('补分区异常', e.message);
+    });
+
+    log(`开始补分区：${todo.length} 个 UP 待补`);
+    return { total: todo.length };
+  },
+
+  'POST /api/tids/stop': async () => {
+    tidsState.stopped = true;
+    return { ok: true };
+  },
+
+  'GET /api/tids/status': async () => ({ ...tidsState }),
 
   'POST /api/crawl/plan': async ({ ttlHours = 0, mode = 'standard', withTname = false, withInfo = false, recentN = 5, hotN = 5, tagLimit, limit = 0, scope = 'auto' } = {}) => {
     const target = normalizeTarget({ mode, recentN, hotN, withTname, withInfo, tagLimit });

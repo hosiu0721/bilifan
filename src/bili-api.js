@@ -174,6 +174,28 @@ const ARC_EXTRA = {
   dm_img_inter: '{"ds":[],"wh":[0,0,0],"of":[0,0,0]}',
 };
 
+/**
+ * 归一化 arc/search 的 data.list.tlist —— UP 的分区分布。
+ *
+ * 原始形状：{ "4": { tid: 4, count: 147, name: "游戏" }, "160": {...} }
+ * 这是「这个号主要在哪个区」最直接的信号：一次列表请求就能拿到全量，
+ * 比逐个视频调 web-interface/view 查 tname 便宜三个数量级。
+ *
+ * 按投稿数降序，最多留 12 个（再多对分类也没意义）。
+ */
+export function normalizeTlist(tlist) {
+  if (!tlist || typeof tlist !== 'object') return [];
+  return Object.values(tlist)
+    .map((x) => ({
+      tid: Number(x?.tid) || 0,
+      name: String(x?.name ?? '').trim(),
+      count: Number(x?.count) || 0,
+    }))
+    .filter((x) => x.name && x.count > 0)
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 12);
+}
+
 export class BiliApi {
   /** 抓投稿列表时顺带记下的粉丝数（同一个响应里就有，不用额外请求） */
   fans = new Map();
@@ -371,10 +393,13 @@ export class BiliApi {
       play: Number(v.play) || 0,
       pubdate: Number(v.created ?? v.pubdate) || 0,
       cover: v.pic,
+      // vlist 里没有 tname（只有 typeid），所以这里恒为空。
+      // 真正的分区信号在下面 list.tlist，别指望这个字段。
       tname: v.tname || '',
+      typeid: Number(v.typeid) || 0,
       source: order === 'click' ? 'hot' : 'recent',
     }));
-    return { list, count };
+    return { list, count, tids: normalizeTlist(data?.list?.tlist) };
   }
 
   /** 视频真实标签（无需登录，风控较松） */

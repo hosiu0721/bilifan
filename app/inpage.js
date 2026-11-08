@@ -100,6 +100,16 @@
       return fetchUp(args.mid, args);
     },
 
+    /**
+     * 只取分区分布，不抓标签、不抓视频详情。
+     * ps=1 只拉 1 个视频，但 tlist 给的是该 UP 的全量分区统计 —— 一次请求就够。
+     */
+    upTids: async ({ mid }) => {
+      const a = getApi();
+      const info = await a.spaceVideosInfo(mid, 'pubdate', { ps: 1 });
+      return { tids: info.tids ?? [], count: info.count ?? null };
+    },
+
     /** 只补缺口：已抓过的 UP 换高强度时用，不重抓整条 */
     fillUp: ({ up, plan, target }) => {
       getApi();

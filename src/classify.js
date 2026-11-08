@@ -26,6 +26,9 @@ export const CONF_DIVISOR = 4.5;
  */
 export const CONF_SMOOTH = 2;
 
+/** 主导分区命中时的置信度加成。温和一点：它只该推动边缘案例过线，不该主导结果 */
+export const TID_BONUS = 0.12;
+
 /** 归一化：小写、全角转半角、去空白与标点 */
 export function norm(s) {
   return String(s ?? '')
@@ -210,17 +213,34 @@ export function classifyUp(up, categories, opts = {}) {
     }
   });
 
+  // UP 级分区分布（B 站 tlist）：整个号的分区画像。
+  // 它只做「加成」不做「决定」—— B 站分区粒度粗（知识/生活/游戏这种一级区），
+  // 单靠它定分类等于把号按官方分区硬塞，会盖掉更细的标签信号。
+  // 有明确主导分区（占比 ≥ 40%）且能对上某个分类时，给那个分类一点置信度加成。
+  const tidList = Array.isArray(up.tids) ? up.tids : [];
+  const tidTotal = tidList.reduce((n, t) => n + (Number(t.count) || 0), 0);
+  let tidHitName = null;
+  if (tidTotal > 0 && videos.length) {
+    // 不假设调用方排过序，自己取投稿数最多的那个分区
+    const topTid = tidList.reduce((a, b) => ((Number(b.count) || 0) > (Number(a.count) || 0) ? b : a), tidList[0]);
+    if ((Number(topTid.count) || 0) / tidTotal >= 0.4) {
+      tidHitName = pickBestCategory(topTid.name, categories);
+    }
+  }
+
   const scores = [...acc.values()]
     .filter((s) => s.raw > 0)
     .map((s) => {
       const raw = s.raw / totalW;              // 全体平均（保留展示，说明"这个 UP 有多少内容属于它"）
       const share = s.raw / (s.hitW || 1);     // 命中视频里的平均强度 —— 衡量"准不准"
       const sat = 1 - Math.exp(-s.videos.length / CONF_SMOOTH); // 命中视频数的饱和函数 —— 衡量"证据够不够"
+      // 主导分区对得上这个分类时给一点加成，不参与 share（那是视频级的量纲）
+      const tidBonus = s.name === tidHitName ? TID_BONUS : 0;
       return {
         name: s.name,
         raw: Number(raw.toFixed(3)),
         share: Number(share.toFixed(3)),
-        conf: Number(Math.min(1, (share / CONF_DIVISOR) * (0.35 + 0.65 * sat)).toFixed(3)),
+        conf: Number(Math.min(1, (share / CONF_DIVISOR) * (0.35 + 0.65 * sat) + tidBonus).toFixed(3)),
         matchedTags: [...s.tags.entries()].sort((a, b) => b[1] - a[1]).map(([t]) => t),
         matchedVideos: s.videos.sort((a, b) => b.hit * (b.play + 1) - a.hit * (a.play + 1)),
       };

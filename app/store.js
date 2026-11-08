@@ -394,7 +394,7 @@ export class Store {
     return Object.values(this.data.ups).filter((u) => includeRemoved || !u.removed);
   }
 
-  saveUpVideos(mid, { videos, errors = [], tagFail = 0, tagsSkipped = false, mode, tagLimit, withTname, fans, emptyKind }) {
+  saveUpVideos(mid, { videos, errors = [], tagFail = 0, tagsSkipped = false, mode, tagLimit, withTname, fans, emptyKind, tids }) {
     const up = this.data.ups[mid];
     if (!up) return this;
     const list = Array.isArray(videos) ? videos : [];
@@ -404,6 +404,11 @@ export class Store {
     Object.assign(up, summarizeVideos(list));
     delete up.videos; // 老数据迁移后可能还挂着，顺手清掉
     delete up.videosMissing;
+    // UP 级分区分布：抓列表时顺手就能拿到，比逐视频查 tname 便宜得多
+    if (Array.isArray(tids)) {
+      up.tids = tids;
+      up.tidsAt = Date.now();
+    }
     // 记录本次用的强度：下次换高强度时据此判断能不能只补缺口
     if (mode) up.fetchedMode = mode;
     if (tagLimit != null) up.fetchedTagLimit = Number(tagLimit) || 0;
@@ -418,6 +423,26 @@ export class Store {
     up.emptyKind = list.length ? null : (emptyKind ?? null);
     delete up.error;
     return this.touch();
+  }
+
+  /**
+   * 只写 UP 的分区分布，不碰视频数据（批量补分区用）。
+   * 形状：[{ tid, name, count }]，按投稿数降序。
+   */
+  saveUpTids(mid, tids) {
+    const up = this.data.ups[mid];
+    if (!up) return this;
+    up.tids = Array.isArray(tids) ? tids : [];
+    up.tidsAt = Date.now();
+    return this.touch();
+  }
+
+  /** 还没拿到分区分布的 UP —— 批量补分区就是抓这些 */
+  upsMissingTids({ limit = 0 } = {}) {
+    const list = this.listUps().filter(
+      (u) => (u.videoCount ?? (Array.isArray(u.videos) ? u.videos.length : 0)) > 0 && !u.tids?.length
+    );
+    return limit > 0 ? list.slice(0, limit) : list;
   }
 
   failUp(mid, message, code) {
@@ -557,6 +582,8 @@ export class Store {
       noUpload: ups.filter((u) => u.emptyKind === 'no-upload').length,
       blocked: ups.filter((u) => u.emptyKind === 'blocked').length,
       videosMissing: ups.filter((u) => u.videosMissing).length,
+      // 有视频但还没拿到分区分布的（补分区的待办量）
+      missingTids: ups.filter((u) => count(u) > 0 && !u.tids?.length).length,
       videos,
       special: ups.filter((u) => u.special).length,
       assignments: Object.keys(this.data.assignments).length,

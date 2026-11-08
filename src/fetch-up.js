@@ -52,6 +52,7 @@ export function createUpFetcher(api, { budgetMs = DEFAULT_BUDGET, now = () => Da
     /* ---------------- 1. 投稿列表 ---------------- */
     let okPulls = 0;
     let totalCount = null; // 接口报的总投稿数；null = 接口没给（未知，不能当成 0）
+    let tids = [];         // UP 的分区分布（data.list.tlist），顺带就有了
 
     const pull = async (order, ps) => {
       if (!ps || outOfTime(2500)) return null;
@@ -62,6 +63,8 @@ export function createUpFetcher(api, { budgetMs = DEFAULT_BUDGET, now = () => Da
         );
         const list = info.list ?? [];
         if (info.count != null && Number(info.count) > (totalCount ?? -1)) totalCount = Number(info.count);
+        // 分区分布每次拉列表都会返回，取到一次就够了
+        if (info.tids?.length) tids = info.tids;
         okPulls += 1;
         for (const v of list) {
           const prev = byBvid.get(v.bvid);
@@ -189,7 +192,7 @@ export function createUpFetcher(api, { budgetMs = DEFAULT_BUDGET, now = () => Da
 
     if (outOfTime(0)) note('已达本次时间预算，提前返回已取到的数据');
 
-    return { mid, videos, errors, tagFail, tagsSkipped, fans: api.fans?.get(String(mid)) ?? null, elapsed: now() - startedAt };
+    return { mid, videos, errors, tagFail, tagsSkipped, tids, fans: api.fans?.get(String(mid)) ?? null, elapsed: now() - startedAt };
   };
 
   /**
@@ -207,15 +210,25 @@ export function createUpFetcher(api, { budgetMs = DEFAULT_BUDGET, now = () => Da
     // 深拷贝，避免改到 store 里的对象
     const videos = (up.videos ?? []).map((v) => ({ ...v, tags: [...(v.tags ?? [])] }));
     const filled = { list: 0, tags: 0, tname: 0, info: false };
+    let tids = Array.isArray(up.tids) ? up.tids : [];
+
+    // 优先走 spaceVideosInfo：它同时带回 list 和分区分布 tids。
+    // 老测试里的假 api 可能只实现了 spaceVideos，这里兼容一下。
+    const pullInfo = async (id, order, o) =>
+      typeof api.spaceVideosInfo === 'function'
+        ? api.spaceVideosInfo(id, order, o)
+        : { list: await api.spaceVideos(id, order, o), tids: [] };
 
     /* 0. 补 UP 信息 */
     // 发布时间只能从投稿列表拿（arc/search 的 created）
     if (plan.needPubdate && !outOfTime(3000)) {
       try {
-        const list = await withTimeout(
-          api.limiter.run(() => api.spaceVideos(up.mid, 'pubdate', { ps: Math.max(target.wantVideos, 10) })),
+        const info = await withTimeout(
+          api.limiter.run(() => pullInfo(up.mid, 'pubdate', { ps: Math.max(target.wantVideos, 10) })),
           PULL_TIMEOUT
         );
+        const list = info.list ?? [];
+        if (info.tids?.length) tids = info.tids;
         const byBvid = new Map(videos.map((v) => [v.bvid, v]));
         for (const nv of list) {
           const cur = byBvid.get(nv.bvid);
@@ -240,10 +253,12 @@ export function createUpFetcher(api, { budgetMs = DEFAULT_BUDGET, now = () => Da
     /* 1. 真正的历史热门池（lite 的热门取自最近 30 个，不可信） */
     if (plan.needList && !outOfTime(2500)) {
       try {
-        const list = await withTimeout(
-          api.limiter.run(() => api.spaceVideos(up.mid, 'click', { ps: target.hotN })),
+        const info = await withTimeout(
+          api.limiter.run(() => pullInfo(up.mid, 'click', { ps: target.hotN })),
           PULL_TIMEOUT
         );
+        if (info.tids?.length) tids = info.tids;
+        const list = info.list ?? [];
         const have = new Set(videos.map((v) => v.bvid));
         for (const v of list) {
           if (have.has(v.bvid)) continue;
@@ -303,7 +318,7 @@ export function createUpFetcher(api, { budgetMs = DEFAULT_BUDGET, now = () => Da
       }
     }
 
-    return { mid: up.mid, videos, errors, filled, fans: api.fans?.get(String(up.mid)) ?? up.fans ?? null, elapsed: now() - startedAt };
+    return { mid: up.mid, videos, errors, filled, tids, fans: api.fans?.get(String(up.mid)) ?? up.fans ?? null, elapsed: now() - startedAt };
   };
 
   return fetchUpVideos;

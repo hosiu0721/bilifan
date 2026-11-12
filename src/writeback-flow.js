@@ -158,6 +158,31 @@ export async function runWriteback(rows, deps) {
 }
 
 /**
+ * 统计一份撤销记录里真正能执行的条目数。
+ * -10（特别关注）和非法项不算 —— 按钮和确认框上的数字必须和实际动作一致，
+ * 否则用户会以为漏撤了几个。
+ */
+export function countUndoable(undo = []) {
+  let undoable = 0;
+  let special = 0;
+  let invalid = 0;
+  for (const u of undo) {
+    const fid = Number(u?.fid);
+    const tagid = Number(u?.tagid);
+    if (!Number.isFinite(fid) || fid <= 0 || !Number.isFinite(tagid)) {
+      invalid += 1;
+      continue;
+    }
+    if (tagid === -10) {
+      special += 1;
+      continue;
+    }
+    undoable += 1;
+  }
+  return { undoable, special, invalid };
+}
+
+/**
  * 撤销一次写回：把 undo 里的 UP 移回写回前的分组。
  *
  * undo 的形状是 [{ fid, tagid }]，tagid 来自 getOrigTag()（写回前的 origTag）。
@@ -165,7 +190,10 @@ export async function runWriteback(rows, deps) {
  * 两条刻意的规则：
  *  - tagid = -10（特别关注）跳过。它不是普通分组，addUsers 能不能以它为目标是
  *    未实机确认的疑点（报告 Q-2），瞎试可能把特别关注弄丢，宁可让用户手动处理。
- *  - 逆序按分组归并后再移，不按原始顺序逐条移 —— 每批 10 个，少发请求。
+ *  - 按分组归并后再移，不按原始顺序逐条移 —— 每批 10 个，少发请求。
+ *
+ * 返回值必须带上「哪些条目处理过了」（done / skipped）：
+ * 调用方要靠它裁剪持久化的日志，否则中断后再点一次会把已成功的批次重发一遍。
  *
  * @param {Array<{fid:number, tagid:number}>} undo
  * @param {object} deps { setGroup, sleep, onLog, retry, retryDelayMs, delayMs, chunkFn }
@@ -183,8 +211,11 @@ export async function runUndo(undo = [], deps = {}) {
   const say = (msg, level = 'info') => onLog(msg, level);
 
   const byTag = new Map();
-  let skippedSpecial = 0;
+  const skipped = [];
+  const seenFid = new Set();
   let invalid = 0;
+  let duplicates = 0;
+
   for (const u of undo) {
     const fid = Number(u?.fid);
     const tagid = Number(u?.tagid);
@@ -192,8 +223,15 @@ export async function runUndo(undo = [], deps = {}) {
       invalid += 1;
       continue;
     }
+    // 同一个 fid 只认第一条：重复条目来自 /apply 收到重复 rows 的情况，
+    // 带不同 tagid 时归属会取决于遍历顺序，不是「恢复原组」。
+    if (seenFid.has(fid)) {
+      duplicates += 1;
+      continue;
+    }
+    seenFid.add(fid);
     if (tagid === -10) {
-      skippedSpecial += 1;
+      skipped.push({ fid, tagid });
       continue;
     }
     const key = String(tagid);
@@ -203,17 +241,29 @@ export async function runUndo(undo = [], deps = {}) {
 
   const total = [...byTag.values()].reduce((n, a) => n + a.length, 0);
   if (!total) {
-    return { ok: true, restored: 0, total: 0, skippedSpecial, invalid, completedTags: 0, error: null };
+    return {
+      ok: true,
+      restored: 0,
+      total: 0,
+      skippedSpecial: skipped.length,
+      invalid,
+      duplicates,
+      completedTags: 0,
+      error: null,
+      done: [],
+      skipped,
+    };
   }
 
   say(`开始撤销：${total} 个 UP → ${byTag.size} 个原分组`);
-  if (skippedSpecial) {
-    say(`· ${skippedSpecial} 个原本在「特别关注」，不会自动恢复（接口能否以 -10 为目标未确认）`, 'warn');
+  if (skipped.length) {
+    say(`· ${skipped.length} 个原本在「特别关注」，不会自动恢复（接口能否以 -10 为目标未确认）`, 'warn');
   }
 
   let restored = 0;
   let completedTags = 0;
   let err = null;
+  const done = [];
 
   try {
     for (const [key, fids] of byTag) {
@@ -226,6 +276,7 @@ export async function runUndo(undo = [], deps = {}) {
           sleep,
           onRetry: (e, n) => say(`· 移回分组 ${tagid} 第 ${i + 1} 批失败，重试 ${n}（${e.message}）`, 'info'),
         });
+        for (const fid of batches[i]) done.push({ fid, tagid });
         restored += batches[i].length;
         say(`↩ 已移回 ${restored}/${total}`);
         if (i < batches.length - 1) await sleep(delayMs);
@@ -244,9 +295,12 @@ export async function runUndo(undo = [], deps = {}) {
     ok: !err,
     restored,
     total,
-    skippedSpecial,
+    skippedSpecial: skipped.length,
     invalid,
+    duplicates,
     completedTags,
     error: err ? { message: err.message, code: err.code } : null,
+    done,
+    skipped,
   };
 }

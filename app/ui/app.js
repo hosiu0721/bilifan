@@ -998,10 +998,11 @@ async function openWriteback() {
   $('#drawerBody').innerHTML = '<p class="muted">正在读取现有分组…</p>';
   $('#drawerFoot').innerHTML = '';
   try {
-    const { groups, plan, maxGroups, specialCount, undoCount } = await api('/api/writeback/plan', {});
+    const { groups, plan, maxGroups, specialCount, undoCount, undoSpecial } = await api('/api/writeback/plan', {});
     state.writePlan = plan;
     state.specialInPlan = specialCount || 0;
     state.wbUndoCount = undoCount || 0;
+    state.wbUndoSpecial = undoSpecial || 0;
     renderDrawer(groups, plan, maxGroups);
   } catch (e) {
     $('#drawerBody').innerHTML = `<div class="notice danger">读取分组失败：${esc(e.message)}</div>`;
@@ -1034,6 +1035,7 @@ function renderDrawer(existing, plan, maxGroups) {
       · 每批 10 个、间隔 1.5s；特别关注（-10）自动跳过
     </div>
     ${plan.overSoftLimit ? `<div class="notice warn">分组数会变成 <b>${plan.afterCount}</b> 个，超过经验值 ${maxGroups} 个 —— 仍可执行，但新建分组可能被 B 站拒绝。真被拒会在建组处中断，已完成的可以撤销。</div>` : ''}
+    ${state.wbUndoSpecial ? `<div class="notice warn">上次写回有 <b>${state.wbUndoSpecial}</b> 个 UP 原本在「特别关注」，撤销无法自动恢复，需要你手动处理。</div>` : ''}
     ${plan.invalidNames.length ? `<div class="notice danger">组名超长：${plan.invalidNames.map(esc).join('、')}</div>` : ''}
     <div class="plan-line">现有 <b>${existing.length}</b> 个分组：${existing.map((g) => esc(g.name)).join('、') || '仅默认'}</div>
     <div class="plan-line">本次新建 <b>${plan.willCreate.length}</b> 个 → 完成后共 <b>${plan.afterCount}</b> 个</div>
@@ -1071,12 +1073,21 @@ function renderDrawer(existing, plan, maxGroups) {
   if (btnUndo) btnUndo.addEventListener('click', undoWriteback);
 }
 
-/** 写回（无论成败）之后都要能撤销，按钮出现时机就在这里 */
+/** 写回/撤销之后都要同步按钮：数量变了就改文本，归零就移除（N-5：不能提前 return） */
 function refreshUndoButton(n) {
   state.wbUndoCount = n ?? 0;
-  if (!state.wbUndoCount || $('#wbUndo')) return;
   const foot = $('#drawerFoot');
   if (!foot) return;
+  const existing = $('#wbUndo');
+  if (!state.wbUndoCount) {
+    if (existing) existing.remove();
+    return;
+  }
+  if (existing) {
+    existing.disabled = false;
+    existing.textContent = `撤销上次写回（${state.wbUndoCount} 个）`;
+    return;
+  }
   const b = document.createElement('button');
   b.className = 'btn ghost';
   b.id = 'wbUndo';
@@ -1092,6 +1103,7 @@ async function runWriteback() {
     const r = await api('/api/writeback/apply', { rows: state.writePlan.rows });
     for (const line of r.log ?? []) wbLog(line.startsWith('·') || line.startsWith('×') ? line : `✓ ${line}`, r.ok ? 'ok' : 'err');
     refreshUndoButton(r.undoCount);
+    if (r.overwroteUndo) wbLog(`· 上一次的撤销记录（${r.overwroteUndo} 条）已被本次覆盖`, 'warn');
     if (!r.ok) {
       wbLog(`· 已完成 ${r.completedRows}/${r.totalRows} 个分类，已移动 ${r.moved} 个（可撤销）`, 'err');
       toast(r.error?.message ?? '写回中断', 'err');
@@ -1123,27 +1135,27 @@ async function undoWriteback() {
   try {
     wbLog('开始撤销…');
     const r = await api('/api/writeback/undo', {});
+    // 无论成败都用「剩余数」刷新按钮：中断后按钮要反映还剩多少，不是初始总数
+    refreshUndoButton(r.left ?? 0);
     if (r.ok) {
       wbLog(`✓ 已移回 ${r.restored} 个 UP`, 'ok');
-      if (r.skippedSpecial) wbLog(`· ${r.skippedSpecial} 个原本在「特别关注」，未自动恢复`, 'warn');
-      state.wbUndoCount = 0;
-      if (btn) btn.textContent = '已撤销';
+      if (r.specialUps?.length) {
+        wbLog(`· ${r.specialUps.length} 个原本在「特别关注」，无法自动恢复，需要你手动处理：`, 'warn');
+        wbLog(r.specialUps.join('、'), 'warn');
+      }
       toast(`已撤销 ${r.restored} 个 UP`);
     } else {
       wbLog(`× 撤销中断：${r.error?.message ?? '未知'}（已移回 ${r.restored}/${r.total}）`, 'err');
+      wbLog(`· 还剩 ${r.left ?? 0} 条未处理，可以再点一次继续`, 'info');
       toast('撤销中断', 'err');
       if (btn) {
         btn.disabled = false;
-        btn.textContent = `撤销上次写回（${n} 个）`;
       }
     }
   } catch (e) {
     wbLog(`× 撤销失败：${e.message}`, 'err');
     toast(e.message, 'err');
-    if (btn) {
-      btn.disabled = false;
-      btn.textContent = `撤销上次写回（${n} 个）`;
-    }
+    refreshUndoButton(n);
   }
 }
 

@@ -3,7 +3,7 @@
 // 这段代码会改真实账号的分组，是项目里出错代价最高的部分。
 // 之前两端各写一份、行为还不一致，现在合并成一个模块，用假 api 覆盖失败路径。
 
-import { runWriteback, runUndo, DEFAULTS } from '../src/writeback-flow.js';
+import { runWriteback, runUndo, countUndoable, DEFAULTS } from '../src/writeback-flow.js';
 
 let pass = 0;
 let fail = 0;
@@ -236,6 +236,91 @@ const ROW = (category, target, fids) => ({ category, target, fids });
 {
   const r = await runUndo([], { setGroup: async () => {} });
   eq('空清单直接成功', [r.ok, r.total, r.restored], [true, 0, 0]);
+}
+
+/* ---------------- N-3 / N-4：撤销记录的生命周期 ---------------- */
+{
+  const c = countUndoable([
+    { fid: 1, tagid: 111 },
+    { fid: 2, tagid: -10 },
+    { fid: 0, tagid: 111 },
+    { fid: 3, tagid: 222 },
+  ]);
+  eq('可撤销数排除 -10 与非法项', [c.undoable, c.special, c.invalid], [2, 1, 1]);
+  eq('空清单统计', countUndoable([]), { undoable: 0, special: 0, invalid: 0 });
+}
+
+{
+  // 必须返回「哪些处理过了」，调用方靠它裁剪日志，否则中断后会重发已完成批次
+  const r = await runUndo(
+    [
+      { fid: 1, tagid: 111 },
+      { fid: 2, tagid: -10 },
+    ],
+    { setGroup: async () => {}, sleep: async () => {} }
+  );
+  eq('done 给出已完成明细', r.done, [{ fid: 1, tagid: 111 }]);
+  eq('skipped 给出被跳过的明细', r.skipped, [{ fid: 2, tagid: -10 }]);
+  eq('跳过的仍计入 skippedSpecial', r.skippedSpecial, 1);
+}
+
+{
+  // 中断时 done 只包含真正成功的批次
+  const r = await runUndo(
+    [
+      { fid: 1, tagid: 111 },
+      { fid: 2, tagid: 222 },
+    ],
+    {
+      setGroup: async (_f, tagid) => {
+        if (tagid === 222) throw Object.assign(new Error('拒绝'), { code: -400 });
+      },
+      sleep: async () => {},
+      retry: 0,
+    }
+  );
+  eq('中断时 done 只含成功的', r.done, [{ fid: 1, tagid: 111 }]);
+  eq('中断时 ok=false', r.ok, false);
+}
+
+{
+  // 同一 fid 出现两次（/apply 收到重复 rows）：只移一次，记为 duplicate
+  const calls = [];
+  const r = await runUndo(
+    [
+      { fid: 1, tagid: 111 },
+      { fid: 1, tagid: 222 },
+    ],
+    { setGroup: async (fids, tagid) => calls.push({ fids, tagid }), sleep: async () => {} }
+  );
+  eq('重复 fid 只移动一次', calls.length, 1);
+  eq('只认第一条的原组', calls[0].tagid, 111);
+  eq('重复计数', r.duplicates, 1);
+}
+
+{
+  // N-3 核心：中断后按 done 裁剪日志，再点一次只会重试失败的那组
+  let logEntries = [
+    { fid: 1, tagid: 111 },
+    { fid: 2, tagid: 222 },
+    { fid: 3, tagid: 111 },
+  ];
+  const calls = [];
+  const setGroup = async (_fids, tagid) => {
+    calls.push(tagid);
+    if (tagid === 222) throw Object.assign(new Error('拒绝'), { code: -400 });
+  };
+
+  const r1 = await runUndo(logEntries, { setGroup, sleep: async () => {}, retry: 0 });
+  const handled = new Set([...(r1.done ?? []), ...(r1.skipped ?? [])].map((d) => `${d.fid}:${d.tagid}`));
+  logEntries = logEntries.filter((e) => !handled.has(`${e.fid}:${e.tagid}`));
+
+  eq('第一次后已裁掉成功的条目', logEntries.length, 1);
+  eq('剩下的只有失败的那组', logEntries[0].tagid, 222);
+
+  calls.length = 0;
+  await runUndo(logEntries, { setGroup, sleep: async () => {}, retry: 0 });
+  eq('第二次只重试失败的那一组，不重发 111', calls, [222]);
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

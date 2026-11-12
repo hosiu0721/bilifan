@@ -25,7 +25,7 @@ const { parseCategories, classifyAll, groupResults } = await loadSrc('classify.j
 const { extractCandidates, categoriesFromSelection } = await loadSrc('tagpool.js');
 const { buildWritePlan, finalize, chunk, MAX_GROUPS } = await loadSrc('plan.js');
 const { planAll, normalizeTarget } = await loadSrc('workplan.js');
-const { runWriteback, runUndo } = await loadSrc('writeback-flow.js');
+const { runWriteback, runUndo, countUndoable } = await loadSrc('writeback-flow.js');
 const { buildBundle, validateBundle, mergeBundle } = await loadSrc('portable.js');
 
 const PORT = Number(process.env.BF_PORT || 7799);
@@ -127,6 +127,9 @@ async function syncFollowings({ force = false, ttlHours = 24 } = {}) {
  * 而界面每次改一个 UP 的归属都会重新请求。数据没变就必须复用。
  */
 let classifyCache = { key: '', results: null };
+
+/** 撤销进行中标志：重复点击会读同一份日志各跑一遍（API 层也得拦，不能只靠 UI disable） */
+let undoRunning = false;
 
 /** 补分区任务的状态（后台跑，UI 轮询） */
 const tidsState = { running: false, total: 0, done: 0, ok: 0, fail: 0, error: '', stopped: false, startedAt: 0 };
@@ -569,7 +572,17 @@ const routes = {
     const hit = new Set();
     for (const row of plan.rows) for (const mid of row.fids ?? []) if (specialSet.has(mid)) hit.add(mid);
     // 有可撤销记录时一并告诉前端，抽屉里才会出现「撤销上次写回」
-    return { groups, plan, maxGroups: MAX_GROUPS, specialCount: hit.size, undoCount: store.data.writebackLog?.length ?? 0 };
+    // 可撤销数用 countUndoable 算：-10（特别关注）和非法项不算，
+    // 否则按钮写「撤销 5 个」实际只移回 3 个（N-4）
+    const undoable = countUndoable(store.data.writebackLog ?? []);
+    return {
+      groups,
+      plan,
+      maxGroups: MAX_GROUPS,
+      specialCount: hit.size,
+      undoCount: undoable.undoable,
+      undoSpecial: undoable.special,
+    };
   },
 
   'POST /api/writeback/apply': async ({ rows }) => {
@@ -596,6 +609,7 @@ const routes = {
     });
 
     // 中断时也要落盘，否则「已完成的部分」无法撤销
+    const prevUndo = store.data.writebackLog?.length ?? 0;
     store.data.writebackLog = result.undo.slice(-5000);
     store.touch().flush();
 
@@ -603,7 +617,10 @@ const routes = {
       ok: result.ok,
       moved: result.moved,
       log: result.lines,
-      undoCount: result.undo.length,
+      // 口径统一：-10 和非法项不算，和 runUndo 的实际动作一致
+      undoCount: countUndoable(result.undo).undoable,
+      // 上一次的撤销记录会被整份覆盖，前端要提示一句（N-5）
+      overwroteUndo: prevUndo,
       completedRows: result.completedRows,
       totalRows: result.totalRows,
       error: result.error ?? null,
@@ -615,22 +632,41 @@ const routes = {
    * 全部成功才清空日志 —— 中断时保留剩下的，用户可以再点一次。
    */
   'POST /api/writeback/undo': async () => {
+    if (undoRunning) throw new Error('撤销正在进行，请稍候');
     const entries = Array.isArray(store.data.writebackLog) ? store.data.writebackLog : [];
     if (!entries.length) throw new Error('没有可撤销的写回记录');
-    await ensureChannel();
-    const ch = await getChannel();
+    undoRunning = true;
+    try {
+      await ensureChannel();
+      const ch = await getChannel();
 
-    const result = await runUndo(entries, {
-      setGroup: (fids, tagid) => ch.call('setGroup', { fids, tagid }),
-      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-      onLog: (msg) => log(`[undo] ${msg}`),
-    });
+      const result = await runUndo(entries, {
+        setGroup: (fids, tagid) => ch.call('setGroup', { fids, tagid }),
+        sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+        onLog: (msg) => log(`[undo] ${msg}`),
+      });
 
-    if (result.ok) {
-      store.data.writebackLog = [];
-      store.touch().flush();
+      // 按实际处理结果裁剪，而不是「ok 就整份清空」：
+      //  - 已移回的必须删掉，否则再点一次会把它们重发一遍（N-3）
+      //  - 被跳过的 -10 也删（留着永远撤不动），但清单返回给用户手动处理
+      //  - 中断时没做的保留，下次接着撤
+      const handled = new Set(
+        [...(result.done ?? []), ...(result.skipped ?? [])].map((d) => `${Number(d.fid)}:${Number(d.tagid)}`)
+      );
+      if (handled.size) {
+        store.data.writebackLog = entries.filter((e) => !handled.has(`${Number(e.fid)}:${Number(e.tagid)}`));
+        store.touch().flush();
+      }
+
+      // 特别关注清单：只给名字，用户才知道要去手动处理谁
+      const specialUps = (result.skipped ?? [])
+        .map((s) => store.getUp(s.fid)?.uname ?? String(s.fid))
+        .slice(0, 200);
+
+      return { ...result, specialUps, left: store.data.writebackLog?.length ?? 0 };
+    } finally {
+      undoRunning = false;
     }
-    return result;
   },
 
   /** 导出：直接返回数据包对象，写文件与摘要由调用方决定 */

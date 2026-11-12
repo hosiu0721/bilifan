@@ -156,3 +156,97 @@ export async function runWriteback(rows, deps) {
     return { ok: false, moved, undo, lines, groups, completedRows, totalRows: active.length, error };
   }
 }
+
+/**
+ * 撤销一次写回：把 undo 里的 UP 移回写回前的分组。
+ *
+ * undo 的形状是 [{ fid, tagid }]，tagid 来自 getOrigTag()（写回前的 origTag）。
+ *
+ * 两条刻意的规则：
+ *  - tagid = -10（特别关注）跳过。它不是普通分组，addUsers 能不能以它为目标是
+ *    未实机确认的疑点（报告 Q-2），瞎试可能把特别关注弄丢，宁可让用户手动处理。
+ *  - 逆序按分组归并后再移，不按原始顺序逐条移 —— 每批 10 个，少发请求。
+ *
+ * @param {Array<{fid:number, tagid:number}>} undo
+ * @param {object} deps { setGroup, sleep, onLog, retry, retryDelayMs, delayMs, chunkFn }
+ */
+export async function runUndo(undo = [], deps = {}) {
+  const {
+    setGroup,
+    sleep = async () => {},
+    onLog = () => {},
+    retry = DEFAULTS.retry,
+    retryDelayMs = DEFAULTS.retryDelayMs,
+    delayMs = DEFAULTS.delayMs,
+    chunkFn = chunk,
+  } = deps;
+  const say = (msg, level = 'info') => onLog(msg, level);
+
+  const byTag = new Map();
+  let skippedSpecial = 0;
+  let invalid = 0;
+  for (const u of undo) {
+    const fid = Number(u?.fid);
+    const tagid = Number(u?.tagid);
+    if (!Number.isFinite(fid) || fid <= 0 || !Number.isFinite(tagid)) {
+      invalid += 1;
+      continue;
+    }
+    if (tagid === -10) {
+      skippedSpecial += 1;
+      continue;
+    }
+    const key = String(tagid);
+    if (!byTag.has(key)) byTag.set(key, []);
+    byTag.get(key).push(fid);
+  }
+
+  const total = [...byTag.values()].reduce((n, a) => n + a.length, 0);
+  if (!total) {
+    return { ok: true, restored: 0, total: 0, skippedSpecial, invalid, completedTags: 0, error: null };
+  }
+
+  say(`开始撤销：${total} 个 UP → ${byTag.size} 个原分组`);
+  if (skippedSpecial) {
+    say(`· ${skippedSpecial} 个原本在「特别关注」，不会自动恢复（接口能否以 -10 为目标未确认）`, 'warn');
+  }
+
+  let restored = 0;
+  let completedTags = 0;
+  let err = null;
+
+  try {
+    for (const [key, fids] of byTag) {
+      const tagid = Number(key);
+      const batches = chunkFn(fids);
+      for (let i = 0; i < batches.length; i++) {
+        await attempt(() => setGroup(batches[i], tagid), {
+          retry,
+          retryDelayMs,
+          sleep,
+          onRetry: (e, n) => say(`· 移回分组 ${tagid} 第 ${i + 1} 批失败，重试 ${n}（${e.message}）`, 'info'),
+        });
+        restored += batches[i].length;
+        say(`↩ 已移回 ${restored}/${total}`);
+        if (i < batches.length - 1) await sleep(delayMs);
+      }
+      completedTags += 1;
+      await sleep(delayMs);
+    }
+    say('撤销完成');
+  } catch (e) {
+    err = e;
+    say(`× 撤销中断：${e.message}`, 'err');
+    say(`· 已移回 ${restored}/${total} 个`, 'info');
+  }
+
+  return {
+    ok: !err,
+    restored,
+    total,
+    skippedSpecial,
+    invalid,
+    completedTags,
+    error: err ? { message: err.message, code: err.code } : null,
+  };
+}

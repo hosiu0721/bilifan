@@ -3,7 +3,7 @@
 // 这段代码会改真实账号的分组，是项目里出错代价最高的部分。
 // 之前两端各写一份、行为还不一致，现在合并成一个模块，用假 api 覆盖失败路径。
 
-import { runWriteback, DEFAULTS } from '../src/writeback-flow.js';
+import { runWriteback, runUndo, DEFAULTS } from '../src/writeback-flow.js';
 
 let pass = 0;
 let fail = 0;
@@ -164,6 +164,78 @@ const ROW = (category, target, fids) => ({ category, target, fids });
   const h = harness();
   await runWriteback([ROW('游戏', 111, [1, 2, 3])], h.deps);
   eq('所有 fid 原样发出（含特别关注）', h.calls.find((c) => c[0] === 'move')[2], [1, 2, 3]);
+}
+
+/* ============================ 撤销（P0-5） ============================ */
+{
+  // 正常撤销：按原分组归并，一次一批
+  const calls = [];
+  const undo = [
+    { fid: 1, tagid: 111 },
+    { fid: 2, tagid: 111 },
+    { fid: 3, tagid: 222 },
+    { fid: 4, tagid: -10 }, // 特别关注：跳过
+    { fid: 0, tagid: 111 }, // 非法 fid：丢掉
+  ];
+  const r = await runUndo(undo, {
+    setGroup: async (fids, tagid) => calls.push({ fids, tagid }),
+    sleep: async () => {},
+  });
+  eq('撤销成功', r.ok, true);
+  eq('移回 3 个', r.restored, 3);
+  eq('跳过特别关注', r.skippedSpecial, 1);
+  eq('统计非法项', r.invalid, 1);
+  eq('按原分组归并成 2 次调用', calls.length, 2);
+  eq('原组 111 收回 1、2', calls.find((c) => c.tagid === 111).fids, [1, 2]);
+  eq('原组 222 收回 3', calls.find((c) => c.tagid === 222).fids, [3]);
+}
+
+{
+  // 失败重试一次后成功
+  let n = 0;
+  const r = await runUndo([{ fid: 1, tagid: 111 }], {
+    setGroup: async () => {
+      n += 1;
+      if (n === 1) {
+        const e = new Error('风控');
+        e.code = -412;
+        throw e;
+      }
+    },
+    sleep: async () => {},
+    retry: 1,
+  });
+  eq('重试后成功', r.ok, true);
+  eq('实际调用两次', n, 2);
+}
+
+{
+  // 中断时保留已完成进度
+  const r = await runUndo(
+    [
+      { fid: 1, tagid: 111 },
+      { fid: 2, tagid: 222 },
+    ],
+    {
+      setGroup: async (_fids, tagid) => {
+        if (tagid === 222) {
+          const e = new Error('被拒绝');
+          e.code = -400;
+          throw e;
+        }
+      },
+      sleep: async () => {},
+      retry: 0,
+    }
+  );
+  eq('中断返回失败', r.ok, false);
+  eq('已完成的部分保留', r.restored, 1);
+  eq('错误信息带出来', /被拒绝/.test(r.error?.message ?? ''), true);
+}
+
+{
+  const r = await runUndo([], { setGroup: async () => {} });
+  eq('空清单直接成功', [r.ok, r.total, r.restored], [true, 0, 0]);
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

@@ -25,7 +25,7 @@ const { parseCategories, classifyAll, groupResults } = await loadSrc('classify.j
 const { extractCandidates, categoriesFromSelection } = await loadSrc('tagpool.js');
 const { buildWritePlan, finalize, chunk, MAX_GROUPS } = await loadSrc('plan.js');
 const { planAll, normalizeTarget } = await loadSrc('workplan.js');
-const { runWriteback } = await loadSrc('writeback-flow.js');
+const { runWriteback, runUndo } = await loadSrc('writeback-flow.js');
 const { buildBundle, validateBundle, mergeBundle } = await loadSrc('portable.js');
 
 const PORT = Number(process.env.BF_PORT || 7799);
@@ -568,7 +568,8 @@ const routes = {
     const specialSet = new Set(store.listUps().filter((u) => u.special).map((u) => u.mid));
     const hit = new Set();
     for (const row of plan.rows) for (const mid of row.fids ?? []) if (specialSet.has(mid)) hit.add(mid);
-    return { groups, plan, maxGroups: MAX_GROUPS, specialCount: hit.size };
+    // 有可撤销记录时一并告诉前端，抽屉里才会出现「撤销上次写回」
+    return { groups, plan, maxGroups: MAX_GROUPS, specialCount: hit.size, undoCount: store.data.writebackLog?.length ?? 0 };
   },
 
   'POST /api/writeback/apply': async ({ rows }) => {
@@ -607,6 +608,29 @@ const routes = {
       totalRows: result.totalRows,
       error: result.error ?? null,
     };
+  },
+
+  /**
+   * 撤销上次写回：把 writebackLog 里的 UP 移回原分组。
+   * 全部成功才清空日志 —— 中断时保留剩下的，用户可以再点一次。
+   */
+  'POST /api/writeback/undo': async () => {
+    const entries = Array.isArray(store.data.writebackLog) ? store.data.writebackLog : [];
+    if (!entries.length) throw new Error('没有可撤销的写回记录');
+    await ensureChannel();
+    const ch = await getChannel();
+
+    const result = await runUndo(entries, {
+      setGroup: (fids, tagid) => ch.call('setGroup', { fids, tagid }),
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+      onLog: (msg) => log(`[undo] ${msg}`),
+    });
+
+    if (result.ok) {
+      store.data.writebackLog = [];
+      store.touch().flush();
+    }
+    return result;
   },
 
   /** 导出：直接返回数据包对象，写文件与摘要由调用方决定 */

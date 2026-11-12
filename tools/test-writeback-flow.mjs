@@ -3,7 +3,7 @@
 // 这段代码会改真实账号的分组，是项目里出错代价最高的部分。
 // 之前两端各写一份、行为还不一致，现在合并成一个模块，用假 api 覆盖失败路径。
 
-import { runWriteback, runUndo, countUndoable, DEFAULTS } from '../src/writeback-flow.js';
+import { runWriteback, runUndo, countUndoable, pruneUndoLog, DEFAULTS } from '../src/writeback-flow.js';
 
 let pass = 0;
 let fail = 0;
@@ -370,6 +370,22 @@ const ROW = (category, target, fids) => ({ category, target, fids });
   calls.length = 0;
   await runUndo(logEntries, { setGroup, sleep: async () => {}, retry: 0 });
   eq('第二次只重试失败的那一组，不重发 111', calls, [222]);
+}
+
+/* ---------------- N-8：撤销期间日志被新的写回换掉 ---------------- */
+{
+  const entries = [
+    { fid: 1, tagid: 111 },
+    { fid: 2, tagid: 222 },
+  ];
+  eq('同一份日志：正常裁剪', pruneUndoLog(entries, entries, [0]), [{ fid: 2, tagid: 222 }]);
+  eq('全部处理完：返回空数组', pruneUndoLog(entries, entries, [0, 1]), []);
+  eq('没有处理项：原样返回', pruneUndoLog(entries, entries, []), entries);
+
+  // 撤销期间用户又点了一次写回，日志被整个换掉
+  const fresh = [{ fid: 9, tagid: 999 }];
+  eq('日志被换掉时返回 null（不覆盖）', pruneUndoLog(fresh, entries, [0]), null);
+  eq('新记录仍然在', fresh.length, 1);
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

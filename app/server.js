@@ -25,7 +25,7 @@ const { parseCategories, classifyAll, groupResults } = await loadSrc('classify.j
 const { extractCandidates, categoriesFromSelection } = await loadSrc('tagpool.js');
 const { buildWritePlan, finalize, chunk, MAX_GROUPS } = await loadSrc('plan.js');
 const { planAll, normalizeTarget } = await loadSrc('workplan.js');
-const { runWriteback, runUndo, countUndoable } = await loadSrc('writeback-flow.js');
+const { runWriteback, runUndo, countUndoable, pruneUndoLog } = await loadSrc('writeback-flow.js');
 const { buildBundle, validateBundle, mergeBundle } = await loadSrc('portable.js');
 
 const PORT = Number(process.env.BF_PORT || 7799);
@@ -130,7 +130,6 @@ let classifyCache = { key: '', results: null };
 
 /** 撤销进行中标志：重复点击会读同一份日志各跑一遍（API 层也得拦，不能只靠 UI disable） */
 let undoRunning = false;
-
 /** 补分区任务的状态（后台跑，UI 轮询） */
 const tidsState = { running: false, total: 0, done: 0, ok: 0, fail: 0, error: '', stopped: false, startedAt: 0 };
 
@@ -650,10 +649,15 @@ const routes = {
       // 重复条目和非法条目也必须一起删掉，否则会残留下来 ——
       // 重复条目会让第二次撤销把 UP 移到错误分组（N-6），
       // 非法条目永远裁不掉会让按钮消不下去（N-7）
-      const consumed = new Set(result.consumed ?? []);
-      if (consumed.size) {
-        store.data.writebackLog = entries.filter((_, i) => !consumed.has(i));
+      // 裁剪前先确认日志还是我们开始处理的那一份：
+      // 撤销要跑几十秒，期间用户可能又点了写回，/apply 会把日志整个换掉。
+      // 这时拿旧 entries 去 filter 再赋回去会抹掉新记录（N-8）。
+      const next = pruneUndoLog(store.data.writebackLog, entries, result.consumed);
+      if (next) {
+        store.data.writebackLog = next;
         store.touch().flush();
+      } else if (result.consumed?.length) {
+        log('[undo] 撤销期间日志已被新的写回替换，跳过裁剪');
       }
 
       // 特别关注清单：只给名字，用户才知道要去手动处理谁

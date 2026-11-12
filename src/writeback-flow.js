@@ -158,6 +158,25 @@ export async function runWriteback(rows, deps) {
 }
 
 /**
+ * 按撤销结果裁剪持久化的撤销日志。
+ *
+ * 返回 null 表示「这份日志已经被别的操作换掉了」—— 调用方绝不能覆盖。
+ * 场景：/undo 要跑几十秒，期间用户又点了一次写回，/apply 会把 writebackLog
+ * 整个换成新的一批。此时拿开始时那份 entries 去 filter 再赋回去，
+ * 会把刚写入的新记录整份抹掉，用户刚完成的写回就再也撤不回来（N-8）。
+ *
+ * @param {Array} current 当前 store 里的日志（引用比较用）
+ * @param {Array} entries 撤销开始时读到的日志
+ * @param {number[]} consumed 处理过的下标
+ * @returns {Array|null}
+ */
+export function pruneUndoLog(current, entries, consumed) {
+  if (current !== entries) return null;
+  const done = new Set(consumed ?? []);
+  return entries.filter((_, i) => !done.has(i));
+}
+
+/**
  * 统计一份撤销记录里真正能执行的条目数。
  * -10（特别关注）和非法项不算 —— 按钮和确认框上的数字必须和实际动作一致，
  * 否则用户会以为漏撤了几个。

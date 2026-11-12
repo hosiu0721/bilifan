@@ -21,6 +21,7 @@ const APP_FILES = [
   'inpage.js',
   'login.js',
   'paths.js',
+  'account-lock.js',
   'ui',
   'electron',
 ];
@@ -69,6 +70,7 @@ const files = [
   'inpage.js',
   'login.js',
   'paths.js',
+  'account-lock.js',
   'package.json',
   'ui/**',
   'electron/**',

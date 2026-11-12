@@ -11,6 +11,8 @@ import { readFileSync } from 'node:fs';
 import { existsSync } from 'node:fs';
 import { join, extname, normalize } from 'node:path';
 
+import { createAccountLock } from './account-lock.js';
+
 import { Store } from './store.js';
 import { createCrawler } from './crawler.js';
 import { createChannel } from './channel.js';
@@ -128,8 +130,8 @@ async function syncFollowings({ force = false, ttlHours = 24 } = {}) {
  */
 let classifyCache = { key: '', results: null };
 
-/** 撤销进行中标志：重复点击会读同一份日志各跑一遍（API 层也得拦，不能只靠 UI disable） */
-let undoRunning = false;
+/** 写回与撤销互斥：两者都改账号，交错执行会把同一个 UP 移错组（N-9） */
+const accountLock = createAccountLock();
 /** 补分区任务的状态（后台跑，UI 轮询） */
 const tidsState = { running: false, total: 0, done: 0, ok: 0, fail: 0, error: '', stopped: false, startedAt: 0 };
 
@@ -586,44 +588,50 @@ const routes = {
 
   'POST /api/writeback/apply': async ({ rows }) => {
     if (!Array.isArray(rows) || !rows.length) throw new Error('没有可执行的写回行');
-    await ensureChannel();
-    const ch = await getChannel();
-    const groups = await ch.call('groups');
-    const plan = finalize(rows, groups);
-    // 分组数上限不再预检拦截：B站并没有公开固定数字（资料里有 10/15/16），
-    // 拿它当门槛会把本来能建的分组误判成"会失败"。真超了 tag/create 会报错，
-    // runWriteback 会中断并保留撤销记录。
-    if (plan.invalidNames.length) throw new Error(`组名超长：${plan.invalidNames.join('、')}`);
+    // 和撤销互斥：两者都调 setGroup，交错执行会把同一个 UP 移错组（N-9）
+    accountLock.acquire('writeback');
+    try {
+      await ensureChannel();
+      const ch = await getChannel();
+      const groups = await ch.call('groups');
+      const plan = finalize(rows, groups);
+      // 分组数上限不再预检拦截：B站并没有公开固定数字（资料里有 10/15/16），
+      // 拿它当门槛会把本来能建的分组误判成"会失败"。真超了 tag/create 会报错，
+      // runWriteback 会中断并保留撤销记录。
+      if (plan.invalidNames.length) throw new Error(`组名超长：${plan.invalidNames.join('、')}`);
 
-    // 执行流程在 src/writeback-flow.js，与插件版共用
-    const result = await runWriteback(plan.rows, {
-      createGroup: async (name) => {
-        const created = await ch.call('createGroup', { name });
-        return { tagid: created.tagid };
-      },
-      setGroup: (fids, tagid) => ch.call('setGroup', { fids, tagid }),
-      getOrigTag: (mid) => store.getUp(mid)?.origTag ?? 0,
-      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-      onLog: (msg) => log(`[writeback] ${msg}`),
-    });
+      // 执行流程在 src/writeback-flow.js，与插件版共用
+      const result = await runWriteback(plan.rows, {
+        createGroup: async (name) => {
+          const created = await ch.call('createGroup', { name });
+          return { tagid: created.tagid };
+        },
+        setGroup: (fids, tagid) => ch.call('setGroup', { fids, tagid }),
+        getOrigTag: (mid) => store.getUp(mid)?.origTag ?? 0,
+        sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+        onLog: (msg) => log(`[writeback] ${msg}`),
+      });
 
-    // 中断时也要落盘，否则「已完成的部分」无法撤销
-    const prevUndo = store.data.writebackLog?.length ?? 0;
-    store.data.writebackLog = result.undo.slice(-5000);
-    store.touch().flush();
+      // 中断时也要落盘，否则「已完成的部分」无法撤销
+      const prevUndo = store.data.writebackLog?.length ?? 0;
+      store.data.writebackLog = result.undo.slice(-5000);
+      store.touch().flush();
 
-    return {
-      ok: result.ok,
-      moved: result.moved,
-      log: result.lines,
-      // 口径统一：-10 和非法项不算，和 runUndo 的实际动作一致
-      undoCount: countUndoable(result.undo).undoable,
-      // 上一次的撤销记录会被整份覆盖，前端要提示一句（N-5）
-      overwroteUndo: prevUndo,
-      completedRows: result.completedRows,
-      totalRows: result.totalRows,
-      error: result.error ?? null,
-    };
+      return {
+        ok: result.ok,
+        moved: result.moved,
+        log: result.lines,
+        // 口径统一：-10 和非法项不算，和 runUndo 的实际动作一致
+        undoCount: countUndoable(result.undo).undoable,
+        // 上一次的撤销记录会被整份覆盖，前端要提示一句（N-5）
+        overwroteUndo: prevUndo,
+        completedRows: result.completedRows,
+        totalRows: result.totalRows,
+        error: result.error ?? null,
+      };
+    } finally {
+      accountLock.release();
+    }
   },
 
   /**
@@ -631,10 +639,9 @@ const routes = {
    * 全部成功才清空日志 —— 中断时保留剩下的，用户可以再点一次。
    */
   'POST /api/writeback/undo': async () => {
-    if (undoRunning) throw new Error('撤销正在进行，请稍候');
     const entries = Array.isArray(store.data.writebackLog) ? store.data.writebackLog : [];
     if (!entries.length) throw new Error('没有可撤销的写回记录');
-    undoRunning = true;
+    accountLock.acquire('undo');
     try {
       await ensureChannel();
       const ch = await getChannel();
@@ -670,7 +677,7 @@ const routes = {
       const left = countUndoable(store.data.writebackLog ?? []).undoable;
       return { ...result, specialUps, left };
     } finally {
-      undoRunning = false;
+      accountLock.release();
     }
   },
 

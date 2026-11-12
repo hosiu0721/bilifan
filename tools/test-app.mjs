@@ -6,6 +6,7 @@ import { Store, SCHEMA_VERSION } from '../app/store.js';
 import { createCrawler } from '../app/crawler.js';
 import { planAll, planWork, normalizeTarget } from '../src/workplan.js';
 import { mergeBundle, buildBundle } from '../src/portable.js';
+import { createAccountLock } from '../app/account-lock.js';
 
 let pass = 0;
 let fail = 0;
@@ -238,6 +239,47 @@ const mkCrawler = (opts) =>
   eq('emptyKind 已清掉', s.getUp(500).emptyKind, null);
   eq('视频进来了', s.getUp(500).videoCount, 1);
   eq('不再被判成空号跳过', planWork(s.getUp(500), normalizeTarget({ mode: 'standard' })).reason, 'up-to-date');
+}
+
+/* ================= 账号操作互斥（N-9） ================= */
+{
+  const lock = createAccountLock();
+  eq('初始空闲', lock.current, null);
+
+  lock.acquire('writeback');
+  eq('写回占用中', lock.current, 'writeback');
+
+  let err = null;
+  try {
+    lock.acquire('undo');
+  } catch (e) {
+    err = e;
+  }
+  ok('写回期间不能撤销', !!err);
+  ok('错误信息说明在忙什么', /正在写回/.test(err?.message ?? ''));
+
+  let err2 = null;
+  try {
+    lock.acquire('writeback');
+  } catch (e) {
+    err2 = e;
+  }
+  ok('同类操作也不能重入', /正在写回/.test(err2?.message ?? ''));
+
+  lock.release();
+  eq('释放后回到空闲', lock.current, null);
+
+  lock.acquire('undo');
+  eq('撤销能拿到锁', lock.current, 'undo');
+  let err3 = null;
+  try {
+    lock.acquire('writeback');
+  } catch (e) {
+    err3 = e;
+  }
+  ok('撤销期间不能写回', /正在撤销/.test(err3?.message ?? ''));
+  lock.release();
+  eq('最终释放干净', lock.current, null);
 }
 
 /* ================= Crawler ================= */

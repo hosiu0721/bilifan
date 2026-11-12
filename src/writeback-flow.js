@@ -163,9 +163,11 @@ export async function runWriteback(rows, deps) {
  * 否则用户会以为漏撤了几个。
  */
 export function countUndoable(undo = []) {
+  const seen = new Set();
   let undoable = 0;
   let special = 0;
   let invalid = 0;
+  let duplicates = 0;
   for (const u of undo) {
     const fid = Number(u?.fid);
     const tagid = Number(u?.tagid);
@@ -173,13 +175,19 @@ export function countUndoable(undo = []) {
       invalid += 1;
       continue;
     }
+    // 同一 fid 只算一次：重复条目执行时会被丢掉，计数不能虚高
+    if (seen.has(fid)) {
+      duplicates += 1;
+      continue;
+    }
+    seen.add(fid);
     if (tagid === -10) {
       special += 1;
       continue;
     }
     undoable += 1;
   }
-  return { undoable, special, invalid };
+  return { undoable, special, invalid, duplicates };
 }
 
 /**
@@ -212,31 +220,39 @@ export async function runUndo(undo = [], deps = {}) {
 
   const byTag = new Map();
   const skipped = [];
+  const dropped = []; // 重复 / 非法：不执行，但同样要从日志里裁掉，否则会残留成死循环
+  const consumed = new Set(); // 处理过的原始下标，调用方按它裁剪
   const seenFid = new Set();
   let invalid = 0;
   let duplicates = 0;
 
-  for (const u of undo) {
+  for (let i = 0; i < undo.length; i++) {
+    const u = undo[i];
     const fid = Number(u?.fid);
     const tagid = Number(u?.tagid);
     if (!Number.isFinite(fid) || fid <= 0 || !Number.isFinite(tagid)) {
       invalid += 1;
+      dropped.push({ fid: u?.fid ?? null, tagid: u?.tagid ?? null, reason: 'invalid' });
+      consumed.add(i);
       continue;
     }
     // 同一个 fid 只认第一条：重复条目来自 /apply 收到重复 rows 的情况，
     // 带不同 tagid 时归属会取决于遍历顺序，不是「恢复原组」。
     if (seenFid.has(fid)) {
       duplicates += 1;
+      dropped.push({ fid, tagid, reason: 'duplicate' });
+      consumed.add(i);
       continue;
     }
     seenFid.add(fid);
     if (tagid === -10) {
       skipped.push({ fid, tagid });
+      consumed.add(i);
       continue;
     }
     const key = String(tagid);
     if (!byTag.has(key)) byTag.set(key, []);
-    byTag.get(key).push(fid);
+    byTag.get(key).push({ fid, tagid, idx: i });
   }
 
   const total = [...byTag.values()].reduce((n, a) => n + a.length, 0);
@@ -252,6 +268,8 @@ export async function runUndo(undo = [], deps = {}) {
       error: null,
       done: [],
       skipped,
+      dropped,
+      consumed: [...consumed],
     };
   }
 
@@ -266,18 +284,22 @@ export async function runUndo(undo = [], deps = {}) {
   const done = [];
 
   try {
-    for (const [key, fids] of byTag) {
+    for (const [key, items] of byTag) {
       const tagid = Number(key);
-      const batches = chunkFn(fids);
+      const batches = chunkFn(items);
       for (let i = 0; i < batches.length; i++) {
-        await attempt(() => setGroup(batches[i], tagid), {
+        const batch = batches[i];
+        await attempt(() => setGroup(batch.map((x) => x.fid), tagid), {
           retry,
           retryDelayMs,
           sleep,
           onRetry: (e, n) => say(`· 移回分组 ${tagid} 第 ${i + 1} 批失败，重试 ${n}（${e.message}）`, 'info'),
         });
-        for (const fid of batches[i]) done.push({ fid, tagid });
-        restored += batches[i].length;
+        for (const x of batch) {
+          done.push({ fid: x.fid, tagid: x.tagid });
+          consumed.add(x.idx);
+        }
+        restored += batch.length;
         say(`↩ 已移回 ${restored}/${total}`);
         if (i < batches.length - 1) await sleep(delayMs);
       }
@@ -302,5 +324,7 @@ export async function runUndo(undo = [], deps = {}) {
     error: err ? { message: err.message, code: err.code } : null,
     done,
     skipped,
+    dropped,
+    consumed: [...consumed],
   };
 }

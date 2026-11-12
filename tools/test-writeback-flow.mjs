@@ -247,7 +247,56 @@ const ROW = (category, target, fids) => ({ category, target, fids });
     { fid: 3, tagid: 222 },
   ]);
   eq('可撤销数排除 -10 与非法项', [c.undoable, c.special, c.invalid], [2, 1, 1]);
-  eq('空清单统计', countUndoable([]), { undoable: 0, special: 0, invalid: 0 });
+  eq('空清单统计', countUndoable([]), { undoable: 0, special: 0, invalid: 0, duplicates: 0 });
+}
+
+/* ---------------- N-6 / N-7：重复与非法条目必须一起裁掉 ---------------- */
+{
+  // N-6：同一 fid 两条不同 tagid，第一次撤销后日志必须清干净，
+  // 否则第二次会把 UP 移到错误的分组
+  let log = [
+    { fid: 1, tagid: 111 },
+    { fid: 1, tagid: 222 },
+  ];
+  const calls = [];
+  const setGroup = async (fids, tagid) => calls.push({ fids, tagid });
+
+  const r1 = await runUndo(log, { setGroup, sleep: async () => {}, retry: 0 });
+  eq('第一次只移动一次', calls.length, 1);
+  eq('移到正确原组 111', calls[0].tagid, 111);
+  eq('重复条目也计入已处理', r1.consumed.length, 2);
+
+  log = log.filter((_, i) => !new Set(r1.consumed).has(i));
+  eq('日志被清空，不会残留', log.length, 0);
+
+  calls.length = 0;
+  await runUndo(log, { setGroup, sleep: async () => {}, retry: 0 });
+  eq('第二次没有动作（不会移到 222）', calls.length, 0);
+}
+
+{
+  // N-7：非法项也要标记已处理，否则 left 永远 > 0，按钮消不掉
+  let log = [
+    { fid: 0, tagid: 111 },
+    { fid: 2, tagid: 222 },
+  ];
+  const r = await runUndo(log, { setGroup: async () => {}, sleep: async () => {}, retry: 0 });
+  eq('非法项计入已处理', r.consumed.length, 2);
+  eq('dropped 给出明细', r.dropped.length, 1);
+  eq('非法项原因', r.dropped[0].reason, 'invalid');
+
+  log = log.filter((_, i) => !new Set(r.consumed).has(i));
+  eq('日志清空，不会死循环', log.length, 0);
+}
+
+{
+  // 计数口径：重复 fid 不能虚高
+  const c = countUndoable([
+    { fid: 1, tagid: 111 },
+    { fid: 1, tagid: 222 },
+  ]);
+  eq('重复 fid 只算一次', c.undoable, 1);
+  eq('重复计数', c.duplicates, 1);
 }
 
 {

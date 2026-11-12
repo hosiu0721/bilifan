@@ -646,15 +646,13 @@ const routes = {
         onLog: (msg) => log(`[undo] ${msg}`),
       });
 
-      // 按实际处理结果裁剪，而不是「ok 就整份清空」：
-      //  - 已移回的必须删掉，否则再点一次会把它们重发一遍（N-3）
-      //  - 被跳过的 -10 也删（留着永远撤不动），但清单返回给用户手动处理
-      //  - 中断时没做的保留，下次接着撤
-      const handled = new Set(
-        [...(result.done ?? []), ...(result.skipped ?? [])].map((d) => `${Number(d.fid)}:${Number(d.tagid)}`)
-      );
-      if (handled.size) {
-        store.data.writebackLog = entries.filter((e) => !handled.has(`${Number(e.fid)}:${Number(e.tagid)}`));
+      // 按「处理过的下标」裁剪，比按 fid:tagid 匹配更准：
+      // 重复条目和非法条目也必须一起删掉，否则会残留下来 ——
+      // 重复条目会让第二次撤销把 UP 移到错误分组（N-6），
+      // 非法条目永远裁不掉会让按钮消不下去（N-7）
+      const consumed = new Set(result.consumed ?? []);
+      if (consumed.size) {
+        store.data.writebackLog = entries.filter((_, i) => !consumed.has(i));
         store.touch().flush();
       }
 
@@ -663,7 +661,10 @@ const routes = {
         .map((s) => store.getUp(s.fid)?.uname ?? String(s.fid))
         .slice(0, 200);
 
-      return { ...result, specialUps, left: store.data.writebackLog?.length ?? 0 };
+      // left 与 /plan 的 undoCount 同一口径（countUndoable），不能用数组长度，
+      // 否则剩下全是非法项时按钮会永远消不掉
+      const left = countUndoable(store.data.writebackLog ?? []).undoable;
+      return { ...result, specialUps, left };
     } finally {
       undoRunning = false;
     }

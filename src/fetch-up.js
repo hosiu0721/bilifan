@@ -209,6 +209,12 @@ export function createUpFetcher(api, { budgetMs = DEFAULT_BUDGET, now = () => Da
 
     // 深拷贝，避免改到 store 里的对象
     const videos = (up.videos ?? []).map((v) => ({ ...v, tags: [...(v.tags ?? [])] }));
+    // 调用方必须把视频本体传进来。摘要说有视频、实际给的空数组，
+    // 说明上游只传了摘要（v4 之后 listUps() 不再带 videos）。
+    // 这种空结果一旦写回就会把分片覆盖掉，宁可报错也不能静默返回。
+    if (!videos.length && (up.videoCount ?? 0) > 0) {
+      throw Object.assign(new Error(`补抓缺少视频内容（摘要记 ${up.videoCount} 个），拒绝用空结果覆盖`), { code: -1000 });
+    }
     const filled = { list: 0, tags: 0, tname: 0, info: false };
     let tids = Array.isArray(up.tids) ? up.tids : [];
 

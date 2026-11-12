@@ -146,6 +146,46 @@ const mkCrawler = (opts) =>
   eq('重载后分区还在', s2.getUp(200).tids.map((t) => t.name), ['游戏', '生活']);
 }
 
+/* ================= 回归：补抓不能清空已有视频 ================= */
+{
+  const file = tmp();
+  const s = new Store(file);
+  s.syncFollowings([mkUp(300, 'A')]);
+  const three = [1, 2, 3].map((i) => ({ bvid: 'BV' + i, title: 't' + i, play: i * 10, pubdate: 1700000000 + i, tname: '', tags: [] }));
+  s.saveUpVideos(300, { videos: three, mode: 'standard', tagLimit: 5 });
+  s.flush();
+  eq('初始 3 个视频', s.getUp(300).videoCount, 3);
+
+  // 空数组不能覆盖已有的非空数据
+  s.saveUpVideos(300, { videos: [], mode: 'standard' });
+  eq('空结果被拒绝，视频还在', s.getUp(300).videoCount, 3);
+  eq('分片没被清空', s.getVideos(300).length, 3);
+
+  // 只有明确「确认没投稿」才允许清零
+  s.saveUpVideos(300, { videos: [], emptyKind: 'no-upload' });
+  eq('确认无投稿可以清零', s.getUp(300).videoCount, 0);
+}
+
+// 补抓路径：crawler 必须把视频本体传给 fill，否则会把分片覆盖成空
+{
+  const file = tmp();
+  const store = new Store(file);
+  store.syncFollowings([mkUp(310, 'B')]);
+  store.saveUpVideos(310, {
+    videos: [1, 2, 3].map((i) => ({ bvid: 'BV' + i, title: 't' + i, play: i * 10, pubdate: 1700000000 + i, tname: '', tags: [] })),
+    mode: 'standard',
+    tagLimit: 5,
+  });
+  store.flush();
+
+  const crawler = mkCrawler({ store, sleep: async () => {} });
+  const st = await crawler.run({ concurrency: 1, mode: 'standard' });
+  eq('确实走了补抓', st.filled, 1);
+  eq('补抓后视频没丢', store.getUp(310).videoCount, 3);
+  eq('分片内容还在', store.getVideos(310).length, 3);
+  eq('标签确实补上了（说明 fill 拿到了真视频）', store.getVideos(310)[0].tags, ['补']);
+}
+
 /* ================= Crawler ================= */
 
 function makeCtl() {

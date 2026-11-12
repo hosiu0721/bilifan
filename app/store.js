@@ -398,6 +398,15 @@ export class Store {
     const up = this.data.ups[mid];
     if (!up) return this;
     const list = Array.isArray(videos) ? videos : [];
+
+    // 最后一道保险：原来有视频、这次拿到空，除非明确「确认没投稿」，否则不覆盖。
+    // 一次误传空数组就能把整个分片清掉，这种事故的代价太高了。
+    const prevCount = up.videoCount ?? (Array.isArray(up.videos) ? up.videos.length : 0);
+    if (!list.length && prevCount > 0 && emptyKind !== 'no-upload') {
+      console.warn(`[store] ${mid} 本次没拿到视频（原有 ${prevCount} 个），保留原数据不覆盖`);
+      return this;
+    }
+
     // 视频本体进分片目录，主库只留摘要（videoCount / taggedCount / …）
     this._videos.set(Number(mid), list);
     this._dirtyVideos.add(Number(mid));

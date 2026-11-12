@@ -141,9 +141,13 @@ export function createCrawler({
         const effMode = state.liteMode ? 'lite' : mode;
         try {
           if (item.plan.action === 'fill') {
-            // 补抓：只补标签/分区/热门池，不动已有视频
+            // 补抓：只补标签/分区/热门池，不动已有视频。
+            // ⚠️ 必须先把视频取出来：主库只有摘要，视频在分片里。
+            // 之前这里直接传 up（摘要对象，videos 是 undefined），fill 拼出空数组，
+            // 写回时把已有分片整个覆盖成 [] —— 一次全量补抓就把 13250 个视频清空了。
+            const full = { ...up, videos: store.getVideos(up.mid) };
             const r = await withTimeout(
-              fillUp(up, item.plan, target),
+              fillUp(full, item.plan, target),
               perUpTimeout,
               `单个 UP 超过 ${Math.round(perUpTimeout / 1000)}s`
             );

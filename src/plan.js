@@ -83,7 +83,9 @@ export function buildWritePlan(groups, existing = [], prev = null, opts = {}) {
       count: fids.length,
       fids,
       target: kept ? kept.target : defaultTarget,
-      skip: kept ? kept.skip : isUnclassified,
+      // 裁决后可能整组没人（这组里的 UP 主分类都在别的组）。
+      // 默认不建空组：B 站建一个空分组没意义，还白占分组名额。
+      skip: kept ? kept.skip : isUnclassified || fids.length === 0,
       invalid: false,
     };
   });

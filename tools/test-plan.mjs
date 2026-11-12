@@ -146,6 +146,22 @@ eq('移动使用新建的 tagid', actions3[1].tagid, 999);
   for (const a of acts) if (a.action === 'move') for (const mid of a.fids) moved[mid] = (moved[mid] || 0) + 1;
   ok('buildActions 不会重复移动同一个 UP', Object.values(moved).every((n) => n === 1));
   eq('真正被移动的 UP 数', Object.keys(moved).length, 4);
+
+  // 裁决后整组没人时不能建空组
+  const emptyGroup = [
+    { name: '动画', items: [{ mid: 1 }] }, // mid 1 的主分类是游戏
+    { name: '游戏', items: [{ mid: 1 }, { mid: 2 }] },
+  ];
+  const p5 = buildWritePlan(emptyGroup, [], null, { primaryOf: new Map([[1, '游戏'], [2, '游戏']]) });
+  const rowAnime = p5.rows.find((r) => r.category === '动画');
+  eq('副分类组裁决后为空', rowAnime.fids, []);
+  eq('空组默认跳过', rowAnime.skip, true);
+  eq('不会新建空组', p5.willCreate.includes('动画'), false);
+  eq('正常组照常执行', p5.willCreate.includes('游戏'), true);
+
+  // 用户手动取消 skip 时才建（保留人的选择权）
+  const p6 = buildWritePlan(emptyGroup, [], [{ category: '动画', target: 'new', skip: false }], { primaryOf: new Map([[1, '游戏'], [2, '游戏']]) });
+  eq('用户手动恢复时会建组', p6.willCreate.includes('动画'), true);
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

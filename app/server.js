@@ -559,7 +559,11 @@ const routes = {
     const ch = await getChannel();
     const groups = await ch.call('groups');
     const built = buildResults({});
-    const plan = buildWritePlan(built.groups, groups);
+    // 分组是有意多分类的（一个 UP 出现在多个组里，方便看），但写回必须一对一：
+    // B 站 addUsers 是移动语义，不裁决就会把同一个 UP 依次移进不同 tagid。
+    // 这里把主分类传下去，由 buildWritePlan 做唯一归属裁决。
+    const primaryOf = new Map(built.results.map((r) => [Number(r.mid), r.primary]));
+    const plan = buildWritePlan(built.groups, groups, null, { primaryOf });
     // 特别关注和普通分组可以并存，会被一起写回，这里如实告诉用户有多少
     const specialSet = new Set(store.listUps().filter((u) => u.special).map((u) => u.mid));
     const hit = new Set();

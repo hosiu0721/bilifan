@@ -29,23 +29,59 @@ export function chunk(arr, size = BATCH_SIZE) {
 
 /**
  * 生成写回计划
- * @param {Array<{name:string, items:Array}>} groups 分类分组（来自 groupResults）
+ * @param {Array<{name:string, items:Array}>} groups 分类分组（来自 groupResults，一个 UP 可能出现在多个组）
  * @param {Array<{tagid:number, name:string, count:number}>} existing 现有分组
  * @param {object} [prev] 上一次的计划行，用于保留用户手动选择
+ * @param {object} [opts]
+ * @param {Map<number|string,string>} [opts.primaryOf] mid → 主分类名，一对一裁决用
  */
-export function buildWritePlan(groups, existing = [], prev = null) {
+export function buildWritePlan(groups, existing = [], prev = null, opts = {}) {
+  const primaryOf = opts.primaryOf instanceof Map ? opts.primaryOf : null;
   const existingByName = new Map(existing.map((g) => [g.name, g]));
   const prevByName = new Map((prev ?? []).map((r) => [r.category, r]));
+  const groupNames = new Set(groups.map((g) => g.name));
+
+  // 一对一裁决。B 站 addUsers 是「移动」语义，一个 UP 只能属于一个分组；
+  // 而 groupResults 是有意让一个 UP 出现在多个分类下的（展示需要）。
+  // 不裁决的后果：同一个 fid 被依次移进不同 tagid，最终归属取决于分组行顺序，
+  // 撤销记录里同一 fid 出现多条、原组记录重复。
+  //
+  // 优先按主分类定归属；没有主分类信息时退回「先到先得」。
+  // 不能靠组顺序猜主分类 —— groupResults 的组是按人数降序排的。
+  const owner = new Map();
+  for (const g of groups) {
+    for (const it of g.items ?? []) {
+      const mid = Number(it?.mid);
+      if (!Number.isFinite(mid) || mid <= 0 || owner.has(mid)) continue;
+      owner.set(mid, g.name);
+    }
+  }
+  if (primaryOf) {
+    for (const [k, name] of primaryOf) {
+      const mid = Number(k);
+      if (owner.has(mid) && groupNames.has(name)) owner.set(mid, name);
+    }
+  }
 
   const rows = groups.map((g) => {
     const kept = prevByName.get(g.name);
     const hit = existingByName.get(g.name);
     const isUnclassified = UNCLASSIFIED.has(g.name);
     const defaultTarget = isUnclassified ? 'skip' : hit ? String(hit.tagid) : 'new';
+    // 只留裁决给本组的 mid，顺便去重
+    const seen = new Set();
+    const fids = [];
+    for (const it of g.items ?? []) {
+      const mid = Number(it?.mid);
+      if (!Number.isFinite(mid) || mid <= 0) continue;
+      if (owner.get(mid) !== g.name || seen.has(mid)) continue;
+      seen.add(mid);
+      fids.push(mid);
+    }
     return {
       category: g.name,
-      count: g.items.length,
-      fids: g.items.map((it) => it.mid),
+      count: fids.length,
+      fids,
       target: kept ? kept.target : defaultTarget,
       skip: kept ? kept.skip : isUnclassified,
       invalid: false,

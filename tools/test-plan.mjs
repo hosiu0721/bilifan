@@ -5,7 +5,10 @@ let pass = 0, fail = 0;
 const eq = (n, a, b) => { const ok = JSON.stringify(a) === JSON.stringify(b); ok ? pass++ : fail++; console.log(`${ok ? '✅' : '❌'} ${n}${ok ? '' : `\n   期望 ${JSON.stringify(b)}\n   实际 ${JSON.stringify(a)}`}`); };
 const ok = (n, c) => eq(n, !!c, true);
 
-const mk = (name, n) => ({ name, items: Array.from({ length: n }, (_, i) => ({ mid: 1000 + i, uname: `${name}${i}` })) });
+// mid 必须全局唯一：真实数据里一个 mid 就是一个 UP，
+// 各组共用同一批 mid 会掩盖「一对一裁决」的行为
+let mkSeq = 0;
+const mk = (name, n) => ({ name, items: Array.from({ length: n }, (_, i) => ({ mid: 1000 + mkSeq++, uname: `${name}${i}` })) });
 const existing = [
   { tagid: 111, name: '游戏', count: 12 },
   { tagid: 222, name: '美食', count: 3 },
@@ -81,15 +84,17 @@ eq('批次大小常量', BATCH_SIZE, 10);
 
 // ---------- 特别关注：默认一起写回 ----------
 const plan2 = buildWritePlan([mk('游戏', 3)], existing);
-const ups = [{ mid: 1000, special: true, origTag: -10 }, { mid: 1001, special: false, origTag: 111 }, { mid: 1002, special: false, origTag: 0 }];
+// 用 plan2 实际的 fids，别写死 mid —— mk 的 mid 是全局递增的
+const fids2 = plan2.rows[0].fids;
+const ups = fids2.map((mid, i) => ({ mid, special: i === 0, origTag: i === 0 ? -10 : i === 1 ? 111 : 0 }));
 const actions = buildActions(plan2, ups, () => 111);
 const moves = actions.filter((a) => a.action === 'move');
 eq('只剩 1 批移动', moves.length, 1);
 // 特别关注和普通分组在 B 站可以并存，默认不该丢
-eq('特别关注也被写回', moves[0].fids, [1000, 1001, 1002]);
+eq('特别关注也被写回', moves[0].fids, fids2);
 
 const actionsEx = buildActions(plan2, ups, () => 111, { excludeSpecial: true });
-eq('显式要求时才剔除特别关注', actionsEx.filter((a) => a.action === 'move')[0].fids, [1001, 1002]);
+eq('显式要求时才剔除特别关注', actionsEx.filter((a) => a.action === 'move')[0].fids, fids2.slice(1));
 ok('没有建组动作（复用已有）', !actions.some((a) => a.action === 'create'));
 
 const plan3 = buildWritePlan([mk('新分类', 2)], []);
@@ -98,6 +103,50 @@ eq('新分类先建组', actions3[0].action, 'create');
 eq('建组用解析到的 tagid', actions3[0].tagid, 999);
 eq('随后移动', actions3[1].action, 'move');
 eq('移动使用新建的 tagid', actions3[1].tagid, 999);
+
+/* ---------------- 一对一裁决：一个 UP 只能进一个分组（P0-4） ---------------- */
+{
+  // 同一批 UP 被分到多个分类：mid 1 同时属于「动画」和「游戏」
+  // 故意让「动画」排在前面且人数更多 —— 不能靠组顺序猜主分类
+  const multi = [
+    { name: '动画', items: [{ mid: 1 }, { mid: 2 }, { mid: 3 }] },
+    { name: '游戏', items: [{ mid: 1 }, { mid: 4 }] },
+  ];
+  const primaryOf = new Map([[1, '游戏'], [2, '动画'], [3, '动画'], [4, '游戏']]);
+
+  const p1 = buildWritePlan(multi, [], null, { primaryOf });
+  const seen = {};
+  for (const row of p1.rows) for (const mid of row.fids) seen[mid] = (seen[mid] || 0) + 1;
+
+  ok('每个 UP 只出现在一个组', Object.values(seen).every((n) => n === 1));
+  eq('按主分类：mid 1 归游戏', p1.rows.find((r) => r.category === '游戏').fids, [1, 4]);
+  eq('动画组只剩 2、3', p1.rows.find((r) => r.category === '动画').fids, [2, 3]);
+  eq('count 跟着裁决结果走', p1.rows.find((r) => r.category === '动画').count, 2);
+  eq('moveCount 不重复计数', p1.moveCount, 4);
+
+  // 没有主分类信息时退回「先到先得」，同样不能重复
+  const p2 = buildWritePlan(multi, []);
+  const seen2 = {};
+  for (const row of p2.rows) for (const mid of row.fids) seen2[mid] = (seen2[mid] || 0) + 1;
+  ok('无主分类信息时也不重复', Object.values(seen2).every((n) => n === 1));
+  eq('先到先得：mid 1 归动画', p2.rows.find((r) => r.category === '动画').fids.includes(1), true);
+
+  // 同一组内重复的 mid 要去重
+  const p3 = buildWritePlan([{ name: '游戏', items: [{ mid: 9 }, { mid: 9 }] }], []);
+  eq('组内重复去重', p3.rows[0].fids, [9]);
+  eq('count 不重复计', p3.rows[0].count, 1);
+
+  // 非法 mid 不能进 fids
+  const p4 = buildWritePlan([{ name: '游戏', items: [{ mid: 9 }, { mid: null }, { mid: 0 }, {}] }], []);
+  eq('非法 mid 被丢掉', p4.rows[0].fids, [9]);
+
+  // 最终防线：执行步骤里同一个 UP 只能被 move 一次
+  const acts = buildActions(p1, [], () => 111);
+  const moved = {};
+  for (const a of acts) if (a.action === 'move') for (const mid of a.fids) moved[mid] = (moved[mid] || 0) + 1;
+  ok('buildActions 不会重复移动同一个 UP', Object.values(moved).every((n) => n === 1));
+  eq('真正被移动的 UP 数', Object.keys(moved).length, 4);
+}
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 if (fail) process.exit(1);

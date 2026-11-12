@@ -276,5 +276,42 @@ const mkVideo = (i, extra = {}) => ({
   eq('没有 followings 时导出返回 null', new Store(join(dir(), 'db.json')).followingsForExport(), null);
 }
 
+/* ---------------- flush 分片写失败：不能写主库，要保持 dirty（P0-3） ---------------- */
+{
+  const d = dir();
+  const file = join(d, 'db.json');
+  const s = new Store(file, { saveDelay: 999999 });
+  s.syncFollowings([{ mid: 500, uname: 'A', face: '', sign: '', tag: [] }]);
+  s.saveUpVideos(500, { videos: [mkVideo(1), mkVideo(2)] });
+  eq('正常 flush 返回成功', s.flush().ok, true);
+  const before = readFileSync(file, 'utf8');
+
+  // 让分片写入失败（模拟磁盘满 / 文件被占用）
+  s.writeVideos = () => {
+    throw new Error('磁盘满');
+  };
+  s.saveUpVideos(500, { videos: [mkVideo(1), mkVideo(2), mkVideo(3)] });
+  const r = s.flush();
+
+  eq('flush 报告失败', r.ok, false);
+  eq('失败原因', r.reason, 'videos_write_failed');
+  eq('失败的分片', r.failed, [500]);
+  eq('主库没有被重写', readFileSync(file, 'utf8'), before);
+  eq('dirty 保持为 true', s._dirty, true);
+  eq('分片仍在待写集', s._dirtyVideos.has(500), true);
+  eq('内存里是 3 个视频', s.getUp(500).videoCount, 3);
+
+  // 故障恢复后重试要能补上
+  delete s.writeVideos;
+  const r2 = s.flush();
+  eq('恢复后 flush 成功', r2.ok, true);
+  eq('dirty 已清', s._dirty, false);
+  eq('待写集已空', s._dirtyVideos.size, 0);
+  eq('分片落盘 3 个', JSON.parse(readFileSync(join(d, 'videos', '500.json'), 'utf8')).length, 3);
+  eq('主库也更新成 3 个', JSON.parse(readFileSync(file, 'utf8')).ups['500'].videoCount, 3);
+
+  clearTimeout(s._timer);
+}
+
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 if (fail) process.exit(1);

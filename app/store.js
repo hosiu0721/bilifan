@@ -260,30 +260,67 @@ export class Store {
     return this;
   }
 
-  /** 立即落盘（原子写：先写 .tmp 再 rename） */
+  /**
+   * 立即落盘（原子写：先写 .tmp 再 rename）。
+   * @returns {{ok:boolean, failed:number[], reason?:string, error?:string}}
+   */
   flush() {
     if (this._timer) {
       clearTimeout(this._timer);
       this._timer = null;
     }
-    this._dirty = false;
 
     // 先写视频分片，再写主库。
-    // 顺序反了会出「主库记着 5 个视频、分片没落盘」的不一致，那种情况会丢数据；
-    // 反过来最坏是分片比主库新，下次 flush 或重抓都会修正。
+    // 顺序反了会出「主库记着 5 个视频、分片没落盘」的不一致 —— 那正是
+    // getVideos() 判定「分片丢失」并降级成待重抓的条件，数据会静默消失。
+    const failed = [];
     for (const mid of [...this._dirtyVideos]) {
       try {
         this.writeVideos(mid, this._videos.get(mid) ?? []);
         this._dirtyVideos.delete(mid);
       } catch (e) {
-        console.error(`[store] 写 ${mid} 的视频分片失败`, e);
+        failed.push(Number(mid));
+        console.error(`[store] 写 ${mid} 的视频分片失败：${e.message}`);
       }
     }
 
-    mkdirSync(dirname(this.file), { recursive: true });
-    const tmp = `${this.file}.tmp`;
-    writeFileSync(tmp, JSON.stringify(this.data), 'utf8');
-    renameSync(tmp, this.file);
+    // 有分片没写成功：这次不写主库，保持 dirty 等下次重试。
+    // 宁可主库落后，也不能让主库先记下「有 N 个视频」而磁盘上没有 ——
+    // 那种状态下次启动会被当成「分片丢失」，用户的视频就真没了。
+    if (failed.length) {
+      this._fails = (this._fails ?? 0) + 1;
+      this._dirty = true;
+      this._schedule();
+      return { ok: false, failed, reason: 'videos_write_failed' };
+    }
+
+    try {
+      mkdirSync(dirname(this.file), { recursive: true });
+      const tmp = `${this.file}.tmp`;
+      writeFileSync(tmp, JSON.stringify(this.data), 'utf8');
+      renameSync(tmp, this.file);
+    } catch (e) {
+      this._fails = (this._fails ?? 0) + 1;
+      this._dirty = true;
+      this._schedule();
+      console.error(`[store] 写主库失败：${e.message}`);
+      return { ok: false, failed: [], reason: 'main_write_failed', error: e.message };
+    }
+
+    // 主库写成功之后才清 dirty
+    this._dirty = false;
+    this._fails = 0;
+    return { ok: true, failed: [] };
+  }
+
+  /** 排一次防抖写盘。touch 和 flush 失败重试共用；连续失败会退避，避免磁盘满时刷屏 */
+  _schedule() {
+    if (this._timer) return this;
+    const backoff = Math.min(Math.pow(2, Math.min(this._fails ?? 0, 4)), 16);
+    this._timer = setTimeout(() => {
+      this._timer = null;
+      if (this._dirty) this.flush();
+    }, this.saveDelay * backoff);
     return this;
   }
 
@@ -291,18 +328,7 @@ export class Store {
   touch() {
     this._dirty = true;
     this._ver += 1;
-    if (this._timer) return this;
-    this._timer = setTimeout(() => {
-      this._timer = null;
-      if (this._dirty) {
-        try {
-          this.flush();
-        } catch (e) {
-          console.error('[store] 写盘失败', e);
-        }
-      }
-    }, this.saveDelay);
-    return this;
+    return this._schedule();
   }
 
   /* ---------------- 账号 / 关注列表 ---------------- */

@@ -15,11 +15,20 @@ export const SCHEMA = 'bilifan/1';
 
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 
+/** 分区分布归一化：只留 {tid, name, count}，过滤无效项。空数组返回 null（不上包） */
+function normalizeTids(tids) {
+  if (!Array.isArray(tids)) return null;
+  const out = tids
+    .map((t) => ({ tid: num(t?.tid), name: String(t?.name ?? '').trim(), count: num(t?.count) }))
+    .filter((t) => t.name && t.count > 0);
+  return out.length ? out : null;
+}
+
 /** 把任意来源的 UP 记录规范化成统一形状 */
 export function normalizeUp(u) {
   if (!u || u.mid == null) return null;
   const videos = Array.isArray(u.videos) ? u.videos : [];
-  return {
+  const out = {
     mid: num(u.mid),
     uname: String(u.uname ?? ''),
     face: String(u.face ?? ''),
@@ -40,6 +49,24 @@ export function normalizeUp(u) {
     fetchedAt: num(u.fetchedAt ?? u.ts),
     status: u.status || (videos.length ? 'ok' : 'pending'),
   };
+
+  // 派生元信息。bilifan/1 是唯一的备份格式，只还原视频不还原这些，
+  // 恢复出来的库行为会退化：lite 抓的历史热门池不再补、已确认无投稿的 UP 被全量重抓、
+  // 分区加成失效、粉丝数丢失。
+  // 用「有才写」的方式 —— 旧包 / 旧记录不会凭空多出字段。
+  if (u.fans != null) out.fans = num(u.fans);
+  const tids = normalizeTids(u.tids);
+  if (tids) out.tids = tids;
+  if (u.tidsAt != null) out.tidsAt = num(u.tidsAt);
+  if (u.fetchedMode) out.fetchedMode = String(u.fetchedMode);
+  if (u.fetchedTagLimit != null) out.fetchedTagLimit = num(u.fetchedTagLimit);
+  if (u.fetchedWithTname != null) out.fetchedWithTname = !!u.fetchedWithTname;
+  if (u.emptyKind) out.emptyKind = String(u.emptyKind);
+  if (u.error) out.error = String(u.error);
+  if (u.errorCode != null) out.errorCode = num(u.errorCode);
+  if (u.removed) out.removed = true;
+
+  return out;
 }
 
 /**

@@ -1,5 +1,6 @@
 // 自测：可移植数据包（格式 + 合并）。合并写错会静默毁掉用户几小时抓取，必须锁死。
 import { SCHEMA, buildBundle, validateBundle, mergeBundle, normalizeUp } from '../src/portable.js';
+import { planWork, normalizeTarget } from '../src/workplan.js';
 
 let pass = 0;
 let fail = 0;
@@ -23,6 +24,47 @@ eq('origTag=-10 标记特别关注', normalizeUp({ mid: 1, origTag: -10 }).speci
 eq('视频按 bvid 过滤空项', normalizeUp({ mid: 1, videos: [{ bvid: 'BV1' }, { title: '无 bvid' }] }).videos.length, 1);
 eq('source 非法值归为 hot', normalizeUp({ mid: 1, videos: [{ bvid: 'BV1', source: 'weird' }] }).videos[0].source, 'hot');
 eq('tags 非数组归空', normalizeUp({ mid: 1, videos: [{ bvid: 'BV1', tags: 'x' }] }).videos[0].tags, []);
+
+/* ---------------- 派生字段：备份要能还原行为，不能只还原视频（P0-2） ---------------- */
+{
+  const src = UP(7, '带元信息', [V('BV1', 't', 1, ['x'])], {
+    fetchedAt: 2000,
+    fans: 12345,
+    tids: [{ tid: 160, name: '生活', count: 5 }],
+    tidsAt: 1999,
+    fetchedMode: 'lite',
+    fetchedTagLimit: 20,
+    fetchedWithTname: true,
+    emptyKind: 'blocked',
+    error: '风控',
+    errorCode: -412,
+    removed: true,
+  });
+  const n = normalizeUp(src);
+  eq('保留 fans', n.fans, 12345);
+  eq('保留 tids', n.tids, [{ tid: 160, name: '生活', count: 5 }]);
+  eq('保留 fetchedMode', n.fetchedMode, 'lite');
+  eq('保留 fetchedTagLimit', n.fetchedTagLimit, 20);
+  eq('保留 fetchedWithTname', n.fetchedWithTname, true);
+  eq('保留 emptyKind', n.emptyKind, 'blocked');
+  eq('保留 errorCode', n.errorCode, -412);
+  eq('保留 removed', n.removed, true);
+
+  // 旧记录（没有这些字段）不能凭空多出来
+  eq('旧记录不多出字段', Object.keys(normalizeUp(UP(8, 'b'))).sort().join(','), 'face,fetchedAt,mid,origTag,sign,special,status,uname,videos');
+
+  // 导出 → 导入 → 再导出，派生字段一路不丢
+  const b1 = buildBundle({ ups: [src] });
+  const { data } = mergeBundle({ ups: {} }, b1);
+  const b2 = buildBundle({ ups: Object.values(data.ups) });
+  for (const k of ['fans', 'tids', 'fetchedMode', 'fetchedTagLimit', 'fetchedWithTname', 'emptyKind']) {
+    eq(`往返保留 ${k}`, JSON.stringify(b2.ups[0][k]), JSON.stringify(b1.ups[0][k]));
+  }
+
+  // 最关键的一条：emptyKind 丢了会让 63 个「确认无投稿」的号被重新全量抓
+  const emptyOk = normalizeUp({ mid: 9, uname: '空号', videos: [], status: 'empty', emptyKind: 'no-upload', fetchedAt: 1000 });
+  eq('往返后「确认无投稿」仍被跳过', planWork(emptyOk, normalizeTarget({ mode: 'standard' })).reason, 'no-upload');
+}
 
 /* ---------------- 组装 ---------------- */
 

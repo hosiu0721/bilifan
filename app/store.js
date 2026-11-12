@@ -532,7 +532,7 @@ export class Store {
     return this.touch();
   }
 
-  /** 导入数据包后整体替换（merge 结果已经是完整快照，ups 里仍带 videos） */
+  /** 导入数据包后整体替换（merge 的结果是完整快照，命中项带 videos） */
   applyMerge({ ups, followings, categories, assignments }) {
     if (ups) {
       // 整体替换：缓存和待写集都要清空，否则会残留旧 UP 的视频
@@ -541,11 +541,21 @@ export class Store {
       const meta = {};
       for (const [mid, u] of Object.entries(ups)) {
         const { videos, ...rest } = u ?? {};
-        const list = Array.isArray(videos) ? videos : [];
         const id = Number(mid);
-        this._videos.set(id, list);
+        const prev = this.data.ups[id] ?? {};
+
+        // 没有 videos 字段 = 摘要形态（本地原有记录，或导入包没提到这个 UP）。
+        // 这种记录不能碰分片：之前这里无条件 list=[] 再 summarizeVideos([])，
+        // 一次导入就把全部 1500 个分片重写成空。
+        if (!Array.isArray(videos)) {
+          meta[mid] = { ...prev, ...rest };
+          continue;
+        }
+
+        this._videos.set(id, videos);
         this._dirtyVideos.add(id);
-        meta[mid] = { ...rest, ...summarizeVideos(list), videosMissing: false };
+        meta[mid] = { ...prev, ...rest, ...summarizeVideos(videos), videosMissing: false };
+        delete meta[mid].videos;
       }
       this.data.ups = meta;
     }

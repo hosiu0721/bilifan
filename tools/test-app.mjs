@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { Store, SCHEMA_VERSION } from '../app/store.js';
 import { createCrawler } from '../app/crawler.js';
 import { planAll, normalizeTarget } from '../src/workplan.js';
+import { mergeBundle } from '../src/portable.js';
 
 let pass = 0;
 let fail = 0;
@@ -184,6 +185,37 @@ const mkCrawler = (opts) =>
   eq('补抓后视频没丢', store.getUp(310).videoCount, 3);
   eq('分片内容还在', store.getVideos(310).length, 3);
   eq('标签确实补上了（说明 fill 拿到了真视频）', store.getVideos(310)[0].tags, ['补']);
+}
+
+/* ================= 回归：导入不能清空本地视频（P0-1） ================= */
+{
+  const file = tmp();
+  const s = new Store(file);
+  s.syncFollowings([mkUp(400, 'A'), mkUp(401, 'B')]);
+  const vids = (n) => Array.from({ length: n }, (_, i) => ({ bvid: 'BV' + n + '_' + i, title: 't', play: i, pubdate: 1700000000 + i, tname: '', tags: ['x'] }));
+  s.saveUpVideos(400, { videos: vids(5), mode: 'standard', tagLimit: 5 });
+  s.saveUpVideos(401, { videos: vids(8), mode: 'standard', tagLimit: 5 });
+  s.flush();
+  const old400 = s.getUp(400).fetchedAt;
+  eq('初始 400 有 5 个视频', s.getUp(400).videoCount, 5);
+  eq('初始 401 有 8 个视频', s.getUp(401).videoCount, 8);
+
+  // 模拟 server.js 的真实调用：current 传主库摘要（v4 起没有 videos 字段）
+  const incoming = {
+    schema: 'bilifan/1',
+    ups: [
+      // 包里只有 400，而且更旧（fetchedAt 更小）—— 应该被本地拒绝
+      { mid: 400, uname: 'A-旧包', videos: [{ bvid: 'BV_OLD', title: 'old', play: 1, tags: [] }], fetchedAt: old400 - 10000 },
+    ],
+  };
+  const { data } = mergeBundle({ ups: s.data.ups }, incoming);
+  s.applyMerge(data);
+
+  eq('旧包不能覆盖更新的本地记录', s.getUp(400).uname, 'A');
+  eq('本地更新的视频数保持', s.getUp(400).videoCount, 5);
+  eq('包里没提到的 UP 不能丢视频', s.getUp(401).videoCount, 8);
+  eq('分片内容也要在', s.getVideos(401).length, 8);
+  eq('分片文件也是 8 个', JSON.parse(readFileSync(join(file.split('db.json')[0], 'videos', '401.json'), 'utf8')).length, 8);
 }
 
 /* ================= Crawler ================= */

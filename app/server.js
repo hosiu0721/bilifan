@@ -635,7 +635,11 @@ const routes = {
     const before = store.stats();
     const { data, stats } = mergeBundle(
       {
-        ups: store.data.ups,
+        // 必须带视频本体：v4 起主库只有摘要，传 store.data.ups 会让
+        // mergeBundle 的「本地有没有视频」判断恒为 false，
+        // 结果是旧包无条件覆盖新数据、时间裁决完全失效。
+        // 导入是低频操作，加载 1459 个分片（约 0.5s）可以接受。
+        ups: store.listUpsWithVideos(),
         followings: store.data.followings,
         categories: store.data.categories,
         assignments: store.data.assignments,

@@ -116,7 +116,9 @@ export function mergeBundle(current = {}, bundle = {}, opts = {}) {
 
     const curAt = num(cur.fetchedAt ?? cur.ts);
     const incAt = inc.fetchedAt;
-    const curHasVideos = (cur.videos?.length ?? 0) > 0;
+    // 同时看 videos 和 videoCount：v4 之后主库只有摘要，
+    // 只看 videos 会让「本地有没有视频」恒为 false，旧包就能无条件覆盖新数据
+    const curHasVideos = (cur.videos?.length ?? 0) > 0 || num(cur.videoCount) > 0;
     // 本地没数据时无条件采用对方；都有数据时按时间裁决
     const takeIncoming = !curHasVideos || (preferNewer ? incAt > curAt : true);
 

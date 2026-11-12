@@ -61,9 +61,19 @@ export function normalizeUp(u) {
   if (u.fetchedMode) out.fetchedMode = String(u.fetchedMode);
   if (u.fetchedTagLimit != null) out.fetchedTagLimit = num(u.fetchedTagLimit);
   if (u.fetchedWithTname != null) out.fetchedWithTname = !!u.fetchedWithTname;
+
+  // 有「清除语义」的字段：源库有视频时必然没有这些标记，
+  // 必须显式写 null —— 否则 mergeBundle 的 {...cur, ...inc} 会因为
+  // 「包里没这个键」而继承目标库的旧值，一个有 3 个视频的 UP 会被当成
+  // 「确认无投稿」永久跳过（N-1）。
+  const hasVideos = out.videos.length > 0;
   if (u.emptyKind) out.emptyKind = String(u.emptyKind);
+  else if (hasVideos) out.emptyKind = null;
   if (u.error) out.error = String(u.error);
+  else if (hasVideos) out.error = null;
   if (u.errorCode != null) out.errorCode = num(u.errorCode);
+  else if (hasVideos) out.errorCode = null;
+
   if (u.removed) out.removed = true;
 
   return out;

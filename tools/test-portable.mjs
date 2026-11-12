@@ -66,6 +66,27 @@ eq('tags 非数组归空', normalizeUp({ mid: 1, videos: [{ bvid: 'BV1', tags: '
   eq('往返后「确认无投稿」仍被跳过', planWork(emptyOk, normalizeTarget({ mode: 'standard' })).reason, 'no-upload');
 }
 
+/* ---------------- N-1：有视频的包必须能清掉本地的「确认无投稿」 ---------------- */
+{
+  const cur = {
+    ups: { 5: { mid: 5, uname: 'x', videoCount: 0, emptyKind: 'no-upload', fetchedAt: 1000, status: 'empty' } },
+  };
+  const b = buildBundle({
+    ups: [{ mid: 5, uname: 'x', videos: [V('BV1', 't', 1, ['a'])], fetchedAt: 2000, status: 'ok' }],
+  });
+  // 有视频 → 一定不是空号，包里要显式写 null，否则合并时清不掉本地旧值
+  eq('有视频时包里显式写 emptyKind:null', b.ups[0].emptyKind, null);
+
+  const { data } = mergeBundle(cur, b);
+  eq('合并后 emptyKind 被清掉', data.ups[5].emptyKind, null);
+  eq('视频来自新包', data.ups[5].videos.length, 1);
+
+  // 反向：源库本来就是空号，不能把本地的 no-upload 抹掉
+  const cur2 = { ups: { 6: { mid: 6, uname: 'y', videoCount: 0, emptyKind: 'no-upload', fetchedAt: 1000, status: 'empty' } } };
+  const b2 = buildBundle({ ups: [{ mid: 6, uname: 'y', videos: [], fetchedAt: 2000, status: 'empty' }] });
+  eq('没视频时包里不写 emptyKind', 'emptyKind' in b2.ups[0], false);
+}
+
 /* ---------------- 组装 ---------------- */
 
 {

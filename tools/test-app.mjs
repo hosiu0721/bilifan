@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store, SCHEMA_VERSION } from '../app/store.js';
 import { createCrawler } from '../app/crawler.js';
-import { planAll, normalizeTarget } from '../src/workplan.js';
-import { mergeBundle } from '../src/portable.js';
+import { planAll, planWork, normalizeTarget } from '../src/workplan.js';
+import { mergeBundle, buildBundle } from '../src/portable.js';
 
 let pass = 0;
 let fail = 0;
@@ -216,6 +216,28 @@ const mkCrawler = (opts) =>
   eq('包里没提到的 UP 不能丢视频', s.getUp(401).videoCount, 8);
   eq('分片内容也要在', s.getVideos(401).length, 8);
   eq('分片文件也是 8 个', JSON.parse(readFileSync(join(file.split('db.json')[0], 'videos', '401.json'), 'utf8')).length, 8);
+}
+
+/* ================= N-1：导入有视频的包要清掉本地「确认无投稿」 ================= */
+{
+  const file = tmp();
+  const s = new Store(file);
+  s.syncFollowings([mkUp(500, 'A')]);
+  s.saveUpVideos(500, { videos: [], emptyKind: 'no-upload' });
+  s.flush();
+  eq('初始标记为确认无投稿', s.getUp(500).emptyKind, 'no-upload');
+  eq('初始不在待抓里', s.pendingUps().length, 0);
+
+  // 导入一个更新的、带视频的包
+  const bundle = buildBundle({
+    ups: [{ mid: 500, uname: 'A', videos: [{ bvid: 'BV1', title: 't', play: 1, tags: ['x'] }], fetchedAt: Date.now() }],
+  });
+  const { data } = mergeBundle({ ups: s.listUpsWithVideos() }, bundle);
+  s.applyMerge(data);
+
+  eq('emptyKind 已清掉', s.getUp(500).emptyKind, null);
+  eq('视频进来了', s.getUp(500).videoCount, 1);
+  eq('不再被判成空号跳过', planWork(s.getUp(500), normalizeTarget({ mode: 'standard' })).reason, 'up-to-date');
 }
 
 /* ================= Crawler ================= */

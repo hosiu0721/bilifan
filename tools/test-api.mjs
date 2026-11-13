@@ -1,6 +1,6 @@
 // 自测：MD5 与 WBI 签名正确性
 import crypto from 'node:crypto';
-import { md5, getMixinKey, encWbi, MIXIN_KEY_ENC_TAB, BiliApi, normalizeTlist } from '../src/bili-api.js';
+import { md5, getMixinKey, encWbi, MIXIN_KEY_ENC_TAB, BiliApi, normalizeTlist, Limiter } from '../src/bili-api.js';
 import { canReplay } from '../src/retry-policy.js';
 
 let pass = 0;
@@ -231,6 +231,48 @@ check('中文参数 w_rid 与参考一致', cn.w_rid, refSign({ keyword: '原神
   };
   api.post = async () => ({ tagid: 888 });
   check('查分组失败仍能建组', await api.createGroup('新组'), 888);
+}
+
+// ---- Limiter：并发上限与队列不丢任务（P0-7） ----
+{
+  for (const concurrency of [1, 2, 3]) {
+    const limiter = new Limiter({ interval: 0, concurrency });
+    let running = 0;
+    let peak = 0;
+    let done = 0;
+    const task = () =>
+      new Promise((res) => {
+        running += 1;
+        done += 1;
+        if (running > peak) peak = running;
+        setTimeout(() => {
+          running -= 1;
+          res();
+        }, 0);
+      });
+
+    await Promise.all(Array.from({ length: 120 }, () => limiter.run(task)));
+    check(`并发 ${concurrency}：峰值不超限（实测 ${peak}）`, peak <= concurrency, true);
+    check(`并发 ${concurrency}：任务一个没丢`, done, 120);
+    check(`并发 ${concurrency}：槽位全部归还`, limiter._active, 0);
+    check(`并发 ${concurrency}：队列已清空`, limiter._queue.length, 0);
+  }
+}
+
+{
+  // 任务抛错也要归还槽位，否则后续请求全被卡死
+  const limiter = new Limiter({ interval: 0, concurrency: 1 });
+  let err = null;
+  try {
+    await limiter.run(async () => {
+      throw new Error('boom');
+    });
+  } catch (e) {
+    err = e;
+  }
+  check('任务抛错会向上传递', err?.message, 'boom');
+  check('抛错后槽位已归还', limiter._active, 0);
+  check('抛错后还能继续跑下一个', await limiter.run(async () => 42), 42);
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

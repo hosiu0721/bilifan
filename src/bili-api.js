@@ -145,7 +145,10 @@ export class Limiter {
     if (concurrency != null) this.concurrency = concurrency;
   }
   async run(fn) {
-    if (this._active >= this.concurrency) {
+    // 必须用 while 而不是 if：被唤醒之后要重新检查。
+    // 唤醒者只是把 resolve 排进微任务队列，恢复执行时 _active 可能已经被
+    // 另一个 run() 占回去了；不复查就直接 ++ 会让实际并发超过上限。
+    while (this._active >= this.concurrency) {
       await new Promise((res) => this._queue.push(res));
     }
     this._active++;

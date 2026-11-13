@@ -99,8 +99,10 @@ export async function runWriteback(rows, deps) {
 
       if (row.target === 'new') {
         stage = 'create';
+        // 建组不重试：失败就中断。重试可能建出第二个同名分组（B 站不禁止重名），
+        // 而重跑写回时 createGroup 会先按名字复用已建的组，成本比重复建组低得多。
         const created = await attempt(() => createGroup(row.category), {
-          retry,
+          retry: 0,
           retryDelayMs,
           sleep,
           onRetry: (e, n) => say(`· 建组「${row.category}」失败，重试 ${n}（${e.message}）`, 'info'),

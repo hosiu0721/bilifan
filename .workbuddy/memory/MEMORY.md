@@ -47,6 +47,6 @@
 已启用 git（2026-11-03），**新功能先建分支，改动前先 `git status`**；提交格式 `类型: 简述`；只跟踪源码（`node_modules/ releases/ dist/ build/ data/ *.zip` 忽略）；发布产物在 `releases/<版本>-<时间戳>/`。**有另一条线在并行改同一批文件**，别用 `checkout --ours/--theirs` 粗暴覆盖。
 
 ## 当前审查进展（2026-11-13）
-`docs/代码审查报告-2026-11-12.md` 记录 62 项原问题 + 复核新增 N-1~N-9。P0-1~P0-5、N-1、N-3~N-8 已复核关闭（N-8 用 `pruneUndoLog` 引用校验保住并发时的新撤销日志）；**N-2 用户决定不修（标「无需修复」，保留现象说明）**；**N-9 未修**：引用校验只保日志，`/apply` 不检查 `undoRunning`，撤销与写回的 `setGroup` 仍会交错改错账号分组，建议与 P0-10 一起做全局互斥锁。剩下的高危：HTTP 模式零鉴权（P0-10）、扩展端写命令可重放（P0-6）。**审查任务只改报告与工作日志，源码零改动。**
+`docs/代码审查报告-2026-11-12.md` 记录 62 项原问题 + 复核新增 N-1~N-9。**复核新增待办已全部收敛**：P0-1~P0-5、N-1、N-3~N-9 已复核关闭（N-8 用 `pruneUndoLog` 引用校验保住并发时的新撤销日志；N-9 用 `app/account-lock.js` 的全局互斥挡住撤销与写回的 `setGroup` 交错，`acquire` 必须在 try 外、finally release，build.mjs 两处白名单要同步加文件），**N-2 用户决定不修（标「无需修复」，保留现象说明）**。剩下最危险的是原 62 项里未复核的 HTTP 模式零鉴权（P0-10）、扩展端写命令可重放（P0-6）；另有轻微残留 `runWriteback()` catch 不恢复 `#wbRun.disabled`、进程内锁管不到插件版/多实例。**审查任务只改报告与工作日志，源码零改动。**
 
 详细历史与决策依据见 `docs/技术方案.md`、`docs/decisions-writeback-extraction.md` 及 `.workbuddy/memory/2026-11-*.md`。

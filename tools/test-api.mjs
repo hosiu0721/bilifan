@@ -1,6 +1,7 @@
 // 自测：MD5 与 WBI 签名正确性
 import crypto from 'node:crypto';
 import { md5, getMixinKey, encWbi, MIXIN_KEY_ENC_TAB, BiliApi, normalizeTlist } from '../src/bili-api.js';
+import { canReplay } from '../src/retry-policy.js';
 
 let pass = 0;
 let fail = 0;
@@ -189,6 +190,47 @@ check('中文参数 w_rid 与参考一致', cn.w_rid, refSign({ keyword: '原神
   api.get = async () => ({ list: { vlist: [] }, page: { count: 0 } });
   const r2 = await api.spaceVideosInfo(43);
   check('无 tlist 返回空数组', JSON.stringify(r2.tids), '[]');
+}
+
+// ---- canReplay：写命令永不重放（P0-6） ----
+{
+  check('写命令 createGroup 不重放', canReplay('createGroup', -993), false);
+  check('写命令 setGroup 不重放', canReplay('setGroup', -993), false);
+  check('写命令遇到风控也不重放', canReplay('setGroup', -412), false);
+  check('读命令遇到风控不重试', canReplay('followings', -412), false);
+  check('读命令遇到频率限制不重试', canReplay('followings', -995), false);
+  check('读命令超时可以重试', canReplay('followings', -993), true);
+  check('读命令内部错误可以重试', canReplay('followings', -996), true);
+}
+
+// ---- createGroup 幂等：同名分组复用，不重复建（P0-6） ----
+{
+  const api = new BiliApi({ getCookie: (n) => (n === 'bili_jct' ? 'x' : '') });
+  api.relationTags = async () => [
+    { tagid: 111, name: '游戏' },
+    { tagid: 222, name: '生活' },
+  ];
+  let posted = 0;
+  api.post = async () => {
+    posted += 1;
+    return { tagid: 999 };
+  };
+
+  check('同名分组直接复用 tagid', await api.createGroup('游戏'), 111);
+  check('没有发起建组请求', posted, 0);
+  check('名字两端空格不影响复用', await api.createGroup(' 生活 '), 222);
+  check('新名字才真的建组', await api.createGroup('新分类'), 999);
+  check('只建了一次', posted, 1);
+}
+
+{
+  // 查现有分组失败不能阻断建组（幂等是加固，不是前置条件）
+  const api = new BiliApi({ getCookie: (n) => (n === 'bili_jct' ? 'x' : '') });
+  api.relationTags = async () => {
+    throw new Error('查询失败');
+  };
+  api.post = async () => ({ tagid: 888 });
+  check('查分组失败仍能建组', await api.createGroup('新组'), 888);
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

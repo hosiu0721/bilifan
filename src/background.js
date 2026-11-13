@@ -7,6 +7,8 @@
  * 没有超时兜底，工作台就会永久卡在「N/1150」这种状态。
  */
 
+import { canReplay } from './retry-policy.js';
+
 const CH = 'bf';
 const TAB_KEY = 'bf_helper_tab';
 const HELPER_URL = 'https://www.bilibili.com/';
@@ -161,8 +163,10 @@ async function callHelper(cmd, payload = {}) {
   try {
     return await sendOnce(tabId, cmd, payload);
   } catch (e) {
-    // 未登录 / 参数错误 / 超时：重建通道也救不回来，直接抛给上层按失败处理
-    if ([-101, -111, -400, -404, -992].includes(e.code)) throw e;
+    // 写命令一律不重放：请求可能已经在 B 站执行成功，只是响应丢了。
+    // 重发 createGroup 会建出第二个同名分组，重发 setGroup 会把 UP 再移一遍。
+    // 风控/未登录这类错误重试也没用，重建页面只会加压 —— 判据见 retry-policy.js
+    if (!canReplay(cmd, e.code)) throw e;
     console.warn('[关注整理器] 转发失败，重建通道后重试一次：', cmd, e.message);
     const fresh = await recoverHelper(tabId);
     return await sendOnce(fresh, cmd, payload);

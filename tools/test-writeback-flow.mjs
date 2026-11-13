@@ -116,13 +116,13 @@ const ROW = (category, target, fids) => ({ category, target, fids });
   ok('日志说明进度', r.lines.some((l) => l.includes('已完成 1/2')));
 }
 
-/* 6. 建组失败 → 不进入移动 */
+/* 6. 建组失败 → 不进入移动，且不重试（P0-6：重试可能建出第二个同名组） */
 {
   const h = harness({ failCreate: true });
   const r = await runWriteback([ROW('新组', 'new', [1, 2])], h.deps);
   ok('返回失败', !r.ok);
   eq('一次移动都没发', h.calls.filter((c) => c[0] === 'move').length, 0);
-  ok('建组也重试过', h.calls.filter((c) => c[0] === 'create').length === 2);
+  eq('建组只调一次', h.calls.filter((c) => c[0] === 'create').length, 1);
 }
 
 /* 7. 风控码给额外提示 */
@@ -386,6 +386,25 @@ const ROW = (category, target, fids) => ({ category, target, fids });
   const fresh = [{ fid: 9, tagid: 999 }];
   eq('日志被换掉时返回 null（不覆盖）', pruneUndoLog(fresh, entries, [0]), null);
   eq('新记录仍然在', fresh.length, 1);
+}
+
+/* ---------------- P0-6：建组失败不重试 ---------------- */
+{
+  let createCalls = 0;
+  const r = await runWriteback([{ category: '新组', fids: [1], target: 'new', skip: false }], {
+    createGroup: async () => {
+      createCalls += 1;
+      throw new Error('建组失败');
+    },
+    setGroup: async () => {},
+    getOrigTag: () => 0,
+    sleep: async () => {},
+    retry: 1, // 即使上层允许重试，建组也只该调一次
+  });
+  eq('建组只调一次（不重试）', createCalls, 1);
+  eq('中断返回失败', r.ok, false);
+  eq('中断阶段标记为 create', r.error?.stage, 'create');
+  eq('没有产生撤销记录', r.undo.length, 0);
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

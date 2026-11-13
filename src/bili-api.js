@@ -425,6 +425,17 @@ export class BiliApi {
   /** 新建分组 → 返回 tagid */
   async createGroup(name) {
     if (!this.csrf) throw new BiliError(-111, '缺少 bili_jct（CSRF），请确认已登录 B 站', '/x/relation/tag/create');
+    // 幂等：先按名字查现有分组。上一轮可能已经建成功、只是响应丢了，
+    // 复用它就不会产生第二个同名分组（B 站不禁止重名）。
+    // 查询失败不阻断建组 —— 幂等是加固，不是前置条件。
+    try {
+      const existing = await this.relationTags();
+      const want = String(name).trim();
+      const hit = (existing ?? []).find((g) => String(g?.name ?? '').trim() === want);
+      if (hit?.tagid != null) return Number(hit.tagid);
+    } catch {
+      /* 查不到就直接建 */
+    }
     const data = await this.post('/x/relation/tag/create', { tag: name });
     // 该接口返回 {tagid: 12345}
     const tagid = Number(data?.tagid ?? data);

@@ -816,7 +816,26 @@ export const ready = new Promise((resolve) => {
   });
 });
 
-export async function shutdown() {
+/** 抓取进度快照：主进程关窗时用它判断要不要提醒「会中断」 */
+export function crawlSnapshot() {
+  try {
+    return crawler.snapshot();
+  } catch {
+    return null;
+  }
+}
+
+export async function shutdown() {  // 先停抓取。crawler.stop() 只是置协作标志，在途的那个 UP 要等它自己结束，
+  // 所以这里给 3 秒窗口 —— 超时也继续往下走，不能让关窗卡住。
+  try {
+    if (crawler?.state?.running) {
+      crawler.stop();
+      const t0 = Date.now();
+      while (crawler.state.running && Date.now() - t0 < 3000) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    }
+  } catch {}
   try {
     store.flush();
   } catch {}

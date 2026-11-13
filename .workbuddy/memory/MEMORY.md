@@ -46,8 +46,9 @@
 ## 版本管理 / 协作
 已启用 git（2026-11-03），**新功能先建分支，改动前先 `git status`**；提交格式 `类型: 简述`；只跟踪源码（`node_modules/ releases/ dist/ build/ data/ *.zip` 忽略）；发布产物在 `releases/<版本>-<时间戳>/`。**有另一条线在并行改同一批文件**，别用 `checkout --ours/--theirs` 粗暴覆盖。
 
-## 当前审查进展（2026-11-13）
-`docs/代码审查报告-2026-11-12.md` 记录 62 项原问题 + 复核新增 N-1~N-9（现 846 行）。**复核新增待办已全部收敛**：P0-1~P0-6、N-1、N-3~N-9 已复核关闭；**N-2 用户决定不修（标「无需修复」）**；剩 56 项原问题未复核。关键修复：N-8 `pruneUndoLog` 引用校验；N-9 `app/account-lock.js` 全局互斥（`acquire` 在 try 外、finally release、build.mjs 白名单同步）；P0-6 `src/retry-policy.js` 的 `canReplay`（写命令任何错误码不重放）+ `createGroup` 按名复用 + 建组 `retry:0`，`src/background.js` 随之改 ES module（manifest 加 `"type":"module"`，插件版需重载）。
+## 当前审查进展（2026-11-14）
+`docs/代码审查报告-2026-11-12.md` 记录 62 项原问题 + 复核新增 N-1~N-9（现 906 行）。**复核新增待办已全部收敛**：P0-1~P0-7、N-1、N-3~N-9 已复核关闭；**N-2 用户决定不修（标「无需修复」）**；剩 55 项原问题未复核。关键修复：N-8 `pruneUndoLog` 引用校验；N-9 `app/account-lock.js` 全局互斥（`acquire` 在 try 外、finally release、build.mjs 白名单同步）；P0-6 `src/retry-policy.js` 的 `canReplay`（写命令任何错误码不重放）+ `createGroup` 按名复用 + 建组 `retry:0`，`background.js` 随之改 ES module；P0-7 `Limiter.run` 把 `if` 改 `while`（唤醒后复查并发数）。
+**P0-7 复核要点**：提交说明承认没能复现超限，但复核找到真实触发路径 —— `config` 在抓取中动态降低 `concurrency`（风控 `slower`）时，`if` 版 `_active=2` 超新上限 1，`while` 版挡回队列。**新增 15 项回归无鉴别力**（换回 `if` 仍 15/15 全绿），需补「动态降并发」断言。残留：`setOptions` 提高并发不主动唤醒等待者、`concurrency<=0` 会挂起、假唤醒打乱 FIFO、降级不收敛在途任务。
 **P0-6 复核残留**：桌面端两条 `app/channel*.js` 与共享层移人阶段仍重放同参数写命令（幂等已兜住重复建组，建议把 `canReplay` 下沉）；`createGroup` 复用不过滤 `tagid<=0`（撞「特别关注」会返回 -10）；`validate.mjs` 无 module/打包护栏；`WRITE_COMMANDS` 手写 + 共 5 套独立风控常量（P1-12 未修）。
 剩下最危险的是原 62 项里未复核的 **HTTP 模式零鉴权（P0-10）**；另有轻微残留 `runWriteback()` catch 不恢复 `#wbRun.disabled`、进程内锁管不到插件版/多实例。**审查任务只改报告与工作日志，源码零改动。**
 

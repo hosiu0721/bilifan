@@ -45,6 +45,22 @@ function freePort() {
 
 let mainWin = null;
 let serverHandle = null;
+/** 已经进入退出流程：close/before-quit 看到它就放行，避免重入 */
+let quitting = false;
+
+/**
+ * 真正的退出：先停抓取、落盘、关通道，再强退。
+ * 用 app.exit 而不是 app.quit —— quit 会再触发一遍 before-quit，
+ * 而异步收尾在这条链路上没法保证执行完。
+ */
+async function quitForReal() {
+  if (quitting) return;
+  quitting = true;
+  try {
+    await serverHandle?.shutdown?.();
+  } catch {}
+  app.exit(0);
+}
 
 /** 日志同时写文件：GUI 程序用户看不到控制台，排障只能靠这个 */
 function setupLogging() {
@@ -233,9 +249,32 @@ async function boot() {
     console.error('[render] preload 出错', p, err?.message);
   });
 
+  // 关窗先确认。抓取进行中必须明确告知「会中断」——
+  // 之前这里直接 quit，UI 却写着「关掉页面也不会中断」（P0-8）
+  win.on('close', (e) => {
+    if (SMOKE || SMOKE_CLASSIFY || quitting) return;
+    e.preventDefault();
+    const st = serverHandle?.crawlSnapshot?.();
+    const running = !!st?.running;
+    const detail = running
+      ? `抓取正在进行（${st.done ?? 0}/${st.total ?? 0}）。\n\n退出会中断本次抓取：已经抓到的会保存，正在抓的那一个留到下次补抓。`
+      : '退出后需要重新打开才能继续使用。';
+    const choice = dialog.showMessageBoxSync(win, {
+      type: 'question',
+      buttons: ['退出', '继续使用'],
+      defaultId: 1,
+      cancelId: 1,
+      title: '确认退出',
+      message: '确定退出关注整理器吗？',
+      detail,
+    });
+    if (choice === 0) quitForReal();
+  });
+
   win.on('closed', () => {
     mainWin = null;
-    if (!SMOKE) app.quit();
+    // 不在这里 quit：退出统一走 quitForReal()，
+    // 否则「关窗即杀进程」会把正在抓的 UP 和防抖窗口里的进度一起丢掉（P0-8）
   });
 
   await win.loadFile(join(APP_ROOT, 'ui', 'app.html')).catch((e) => {
@@ -351,9 +390,12 @@ if (!app.requestSingleInstanceLock()) {
     if (process.platform !== 'darwin') app.quit();
   });
 
-  app.on('before-quit', async () => {
-    try {
-      await serverHandle?.shutdown?.();
-    } catch {}
+  // 任何退出路径都先走优雅关闭：停抓取 → 落盘 → 关通道 → 强退。
+  // before-quit 的 handler 如果是 async，Electron 不会等它 —— 必须自己
+  // preventDefault，等异步做完再 app.exit()（P0-8）
+  app.on('before-quit', (e) => {
+    if (quitting) return;
+    e.preventDefault();
+    quitForReal();
   });
 }

@@ -47,8 +47,9 @@
 已启用 git（2026-11-03），**新功能先建分支，改动前先 `git status`**；提交格式 `类型: 简述`；只跟踪源码（`node_modules/ releases/ dist/ build/ data/ *.zip` 忽略）；发布产物在 `releases/<版本>-<时间戳>/`。**有另一条线在并行改同一批文件**，别用 `checkout --ours/--theirs` 粗暴覆盖。
 
 ## 当前审查进展（2026-11-14）
-`docs/代码审查报告-2026-11-12.md` 记录 62 项原问题 + 复核新增 N-1~N-9（现 906 行）。**复核新增待办已全部收敛**：P0-1~P0-7、N-1、N-3~N-9 已复核关闭；**N-2 用户决定不修（标「无需修复」）**；剩 55 项原问题未复核。关键修复：N-8 `pruneUndoLog` 引用校验；N-9 `app/account-lock.js` 全局互斥（`acquire` 在 try 外、finally release、build.mjs 白名单同步）；P0-6 `src/retry-policy.js` 的 `canReplay`（写命令任何错误码不重放）+ `createGroup` 按名复用 + 建组 `retry:0`，`background.js` 随之改 ES module；P0-7 `Limiter.run` 把 `if` 改 `while`（唤醒后复查并发数）。
+`docs/代码审查报告-2026-11-12.md` 记录 62 项原问题 + 复核新增 N-1~N-9（现 972 行）。**复核新增待办已全部收敛**：P0-1~P0-7、N-1、N-3~N-9 已复核关闭；**N-2 用户决定不修（标「无需修复」）**；**P0-8 标「🕒 暂时完成，最后再做」（用户 2026-11-14 决定）**；剩 54 项原问题未复核。关键修复：N-8 `pruneUndoLog` 引用校验；N-9 `app/account-lock.js` 全局互斥（`acquire` 在 try 外、finally release、build.mjs 白名单同步）；P0-6 `src/retry-policy.js` 的 `canReplay`（写命令任何错误码不重放）+ `createGroup` 按名复用 + 建组 `retry:0`，`background.js` 随之改 ES module；P0-7 `Limiter.run` 把 `if` 改 `while`（唤醒后复查并发数）。
 **P0-7 复核要点**：提交说明承认没能复现超限，但复核找到真实触发路径 —— `config` 在抓取中动态降低 `concurrency`（风控 `slower`）时，`if` 版 `_active=2` 超新上限 1，`while` 版挡回队列。**新增 15 项回归无鉴别力**（换回 `if` 仍 15/15 全绿），需补「动态降并发」断言。残留：`setOptions` 提高并发不主动唤醒等待者、`concurrency<=0` 会挂起、假唤醒打乱 FIFO、降级不收敛在途任务。
+**P0-8 状态**：`29725e3`（桌面 0.6.5）关窗拦截 + 确认框 + `quitForReal()` + `before-quit` 的 `preventDefault` + `shutdown()` 停抓取/最多等 3 秒 + 文案改诚实。复核 8 组事件链复现全通过、无硬伤，但**只做「诚实提示 + 优雅退出」折中，托盘/后台常驻未做**，`tools/` 零新增回归，故不标已解决。最后再补：托盘方案与图标打包、`app/README.md:52-54` 仍写「关窗口任务照跑」的旧文案、`SIGINT`（`app/server.js:847-852`）不走 `shutdown()`、收尾 3 秒内窗口仍可交互、3 秒上限 vs 单 UP 60s 超时、`shutdown()` 可注入流程回归。
 **P0-6 复核残留**：桌面端两条 `app/channel*.js` 与共享层移人阶段仍重放同参数写命令（幂等已兜住重复建组，建议把 `canReplay` 下沉）；`createGroup` 复用不过滤 `tagid<=0`（撞「特别关注」会返回 -10）；`validate.mjs` 无 module/打包护栏；`WRITE_COMMANDS` 手写 + 共 5 套独立风控常量（P1-12 未修）。
 剩下最危险的是原 62 项里未复核的 **HTTP 模式零鉴权（P0-10）**；另有轻微残留 `runWriteback()` catch 不恢复 `#wbRun.disabled`、进程内锁管不到插件版/多实例。**审查任务只改报告与工作日志，源码零改动。**
 

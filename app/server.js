@@ -802,13 +802,34 @@ const server = http.createServer(async (req, res) => {
   return serveStatic(res, path);
 });
 
-export const ready = new Promise((resolve) => {
+export const ready = new Promise((resolve, reject) => {
   // Electron 用 IPC，不需要监听端口；BF_NO_LISTEN=1 时直接放行
   if (process.env.BF_NO_LISTEN === '1') {
     log('IPC 模式：不监听端口');
     return resolve(0);
   }
+
+  // 端口占用时 listen 触发 'error'：没有监听器就是未捕获异常，
+  // 而且 ready 永远不会 resolve —— 主进程 await 它就会永久挂起、窗口都建不出来。
+  let settled = false;
+  server.on('error', (e) => {
+    if (settled) {
+      // 运行期错误：记日志，别让进程无声崩掉
+      console.error(`[server] 监听错误：${e.message}`);
+      return;
+    }
+    settled = true;
+    reject(
+      new Error(
+        e.code === 'EADDRINUSE'
+          ? `端口 ${PORT} 已被占用（可能已经有一个实例在跑）。关掉它，或用 BF_PORT 换一个端口。`
+          : `监听 127.0.0.1:${PORT} 失败：${e.message}`
+      )
+    );
+  });
+
   server.listen(PORT, '127.0.0.1', () => {
+    settled = true;
     const actual = server.address().port;
     log(`已启动 → http://127.0.0.1:${actual}`);
     log(`数据目录：${DATA_DIR}`);
@@ -825,7 +846,8 @@ export function crawlSnapshot() {
   }
 }
 
-export async function shutdown() {  // 先停抓取。crawler.stop() 只是置协作标志，在途的那个 UP 要等它自己结束，
+export async function shutdown() {
+  // 先停抓取。crawler.stop() 只是置协作标志，在途的那个 UP 要等它自己结束，
   // 所以这里给 3 秒窗口 —— 超时也继续往下走，不能让关窗卡住。
   try {
     if (crawler?.state?.running) {

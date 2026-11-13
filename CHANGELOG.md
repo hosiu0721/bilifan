@@ -5,6 +5,24 @@
 - **桌面版** `app/package.json` → 决定 `releases/` 目录名
 - **插件版** `manifest.json` → 影响扩展商店的升级判断，只能增不能减
 
+## 桌面版 0.6.6 — 2026-11-14（插件版无变化）
+
+### P0-9 修复：端口被占用时 `ready` 永不 resolve，窗口建不出来
+
+`server.listen()` 没有 `error` 监听。7799 被占用时 `EADDRINUSE` 变成未捕获异常，
+同时 `ready` 这个 Promise 永远不 resolve —— `main.js` 里 `await mod.ready` 就永久挂起，
+用户看到的是「双击 exe 没反应」。
+
+（Electron 主线设了 `BF_NO_LISTEN=1`，不受影响；这条主要打 `npm run start:node`。）
+
+- `ready` 改成可 reject；`server.on('error')` 里区分 `EADDRINUSE` 给出可读提示
+  「端口 7799 已被占用（可能已经有一个实例在跑），用 BF_PORT 换一个端口」
+- 监听成功后仍保留 error 监听，运行期错误只记日志、不再无声崩
+- `main.js` 的 `await mod.ready` 叠了 15 秒超时兜底
+
+**测试踩坑**：第一版断言 `/EADDRINUSE/` 是假通过 —— 去掉 error 监听直接崩溃时，
+堆栈里也有这个词。改成断言自己的文案「端口 N 已被占用」，回退后才会红。
+
 ## 桌面版 0.6.5 — 2026-11-14（插件版无变化）
 
 ### P0-8 修复：关窗即杀进程，和 UI 文案「关掉页面也不会中断」相反

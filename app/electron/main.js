@@ -109,7 +109,13 @@ async function boot() {
 
   const mod = await import('../server.js');
   serverHandle = mod;
-  await mod.ready;
+  // ready 现在会 reject（端口被占用等）。再叠一道超时兜底：
+  // 之前它只 resolve 不 reject，一旦不 resolve 这里就永久挂起，
+  // 窗口永远建不出来，用户看到的就是「双击没反应」
+  await Promise.race([
+    mod.ready,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('服务启动超时（15 秒）')), 15000)),
+  ]);
 
   const { ipcMain } = electron;
   ipcMain.handle('api', async (_e, path, body) => {

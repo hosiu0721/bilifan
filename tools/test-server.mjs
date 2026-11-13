@@ -231,5 +231,37 @@ try {
   proc.kill();
 }
 
+/* ---------------- 端口被占用时不能挂起（P0-9） ---------------- */
+{
+  const net = await import('node:net');
+  const blocker = net.createServer();
+  await new Promise((res) => blocker.listen(0, '127.0.0.1', res));
+  const busyPort = blocker.address().port;
+
+  const busyDir = mkdtempSync(join(tmpdir(), 'bf-busy-'));
+  const child = spawn(process.execPath, [join(ROOT, 'app', 'server.js')], {
+    env: { ...process.env, BF_PORT: String(busyPort), BF_DATA: busyDir },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let out = '';
+  child.stdout.on('data', (d) => (out += d));
+  child.stderr.on('data', (d) => (out += d));
+
+  const outcome = await new Promise((res) => {
+    const t = setTimeout(() => res('timeout'), 10000);
+    child.on('exit', () => {
+      clearTimeout(t);
+      res('exit');
+    });
+  });
+  if (outcome === 'timeout') child.kill();
+  blocker.close();
+
+  eq('端口被占用时进程会退出，不会挂着', outcome, 'exit');
+  // 断言我们自己的提示文案，而不是 EADDRINUSE —— 后者在「没有 error 监听、
+  // 直接崩」的情况下也会出现在堆栈里，区分不出「优雅失败」和「崩溃」
+  ok('给出可读的端口占用提示', /端口 \d+ 已被占用/.test(out));
+}
+
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 if (fail) process.exit(1);

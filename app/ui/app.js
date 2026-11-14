@@ -63,9 +63,15 @@ async function api(path, body) {
     }
     return res.data;
   }
+  // HTTP 模式下服务端可能要求令牌（BF_TOKEN）；入口页会把值注入到这个 meta
+  const token = document.querySelector('meta[name="bf-token"]')?.content || '';
+  const headers = {};
+  if (token && token !== '__BF_TOKEN__') headers['X-BF-Token'] = token;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+
   const res = await fetch(path, {
     method: body === undefined ? 'GET' : 'POST',
-    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const json = await res.json();

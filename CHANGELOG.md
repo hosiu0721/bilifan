@@ -5,6 +5,35 @@
 - **桌面版** `app/package.json` → 决定 `releases/` 目录名
 - **插件版** `manifest.json` → 影响扩展商店的升级判断，只能增不能减
 
+## 桌面版 0.6.8 — 2026-11-14（插件版无变化）
+
+### P0-10 残留补齐：令牌、Origin 严格化、跨站 GET
+
+上一版只堵了「网页能调写接口」这一半，复核时记了三条残留，本次全部落地。
+
+**① 令牌（原建议未实现的那半）**
+
+设置 `BF_TOKEN` 后，所有 `/api/*` 必须带 `X-BF-Token` 或 `?token=`，否则 **401**。
+入口页把令牌注入 `<meta name="bf-token">`，同源前端自动带上。
+
+诚实说明：本机进程仍可 GET 首页把令牌抠出来 —— 它挡的是「盲扫端口的脚本」，
+不是真正的鉴权。要挡本机进程得上命名管道或系统级凭据，那是另一个工程量级。
+
+**② Origin 只比 hostname 太宽**
+
+`http://localhost:3000`（本机别的端口的网页）、`http://evil.com@localhost`（userinfo 伪装）
+都会被放行。现在端口、协议、username/password 全部纳入校验。
+
+**③ 跨站 GET 能触发副作用**
+
+`<img>` / `<form method=GET>` 不带 `Origin`，但带 `Sec-Fetch-Site`。原来
+`GET /api/groups` 会被跨站静默拉起通道页、`GET /api/results` 会全量加载并分类。
+现在 `Sec-Fetch-Site` 不是 `same-origin` / `none` 的一律 403；缺这个头（curl、老客户端）仍放行。
+
+**测试**：`test-server` 65 → **76 项**（本机其它端口 Origin、userinfo 伪装、
+跨站 Sec-Fetch-Site、令牌缺失/错误/正确/query 传递、入口页注入）。
+禁用令牌校验后 2 项变红，已验证。
+
 ## 桌面版 0.6.7 — 2026-11-14（插件版无变化）
 
 ### P0-10 修复：HTTP 模式零鉴权，任意网页可调用写回接口

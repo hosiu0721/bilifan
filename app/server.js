@@ -31,6 +31,10 @@ const { runWriteback, runUndo, countUndoable, pruneUndoLog } = await loadSrc('wr
 const { buildBundle, validateBundle, mergeBundle } = await loadSrc('portable.js');
 
 const PORT = Number(process.env.BF_PORT || 7799);
+/** HTTP 模式的可选访问令牌；不设置就不校验（Electron 走 IPC，不需要） */
+const API_TOKEN = process.env.BF_TOKEN || '';
+/** 实际监听端口：Origin 校验要比对端口，PORT=0 时需要真实值 */
+let actualPort = PORT;
 const DATA_DIR = process.env.BF_DATA || join(APP_DIR, '..', 'data');
 
 const MIME = {
@@ -753,7 +757,7 @@ export async function handleApi(rawPath, body = {}) {
   return routes[key]({ ...query, ...(body ?? {}) });
 }
 
-async function serveStatic(res, urlPath) {
+async function serveStatic(res, urlPath, injectToken = '') {
   // normalize 在 Windows 上会把 / 换成 \，前缀匹配前必须换回来
   const rel = normalize(urlPath.replace(/^\/+/, '')).replace(/\\/g, '/');
   const bases = [
@@ -766,6 +770,11 @@ async function serveStatic(res, urlPath) {
       const file = join(b.dir, b.prefix ? rel.slice(b.prefix.length) : rel);
       if (!file.startsWith(b.dir)) continue; // 防目录穿越
       if (existsSync(file)) {
+        // 只有入口页需要注入令牌：同源脚本能读到，跨站脚本读不到（无 CORS 头）
+        if (injectToken && file.endsWith('app.html')) {
+          const html = (await readFile(file, 'utf8')).replaceAll('__BF_TOKEN__', injectToken);
+          return send(res, 200, html, 'text/html; charset=utf-8');
+        }
         const body = await readFile(file);
         return send(res, 200, body, MIME[extname(file)] ?? 'application/octet-stream');
       }
@@ -779,16 +788,27 @@ async function serveStatic(res, urlPath) {
  *
  * HTTP 模式（`node app/server.js`）默认监听 127.0.0.1:7799。「只绑本机」挡不住浏览器：
  * 用户访问的任何网页都能用 fetch/form 往本机端口发请求，DNS rebinding 还能绕过同源策略。
- * 这里从两头收：Host 必须是本机（挡 rebinding），带 Origin 的请求也必须来自本机（挡跨站）。
  *
- * 注意防线边界：这挡的是「网页」，挡不住本机上的其他进程 —— 那种场景需要 token，
- * 但 token 会让浏览器直连调试模式失效，取舍见 CHANGELOG。
+ * 三层：
+ *   1. Host 必须是本机（挡 rebinding）
+ *   2. Origin 的 hostname + 端口 + 协议都要对上（挡跨站 fetch，也挡本机其它端口的网页）
+ *   3. Sec-Fetch-Site 必须是同源 —— 跨站的 `<img>` / `<form method=GET>` 不带 Origin，
+ *      但会带这个头；不挡的话攻击者能静默触发 GET 路由的副作用
+ *      （`/api/groups` 会拉起通道页、`/api/results` 会全量加载并分类）
+ *
+ * 边界：这挡的是「网页」，挡不住本机上的其他进程 —— 那需要 token，见 API_TOKEN。
  */
 function checkOrigin(req) {
   const host = String(req.headers.host || '').toLowerCase();
   if (!/^(127\.0\.0\.1|localhost):\d+$/.test(host)) {
     return `非法 Host：${host || '(空)'}`;
   }
+
+  const site = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+  if (site && site !== 'same-origin' && site !== 'none') {
+    return `跨站请求被拒绝（Sec-Fetch-Site: ${site}）`;
+  }
+
   const origin = req.headers.origin;
   if (origin) {
     let o;
@@ -797,10 +817,32 @@ function checkOrigin(req) {
     } catch {
       return `非法 Origin：${origin}`;
     }
-    if (o.hostname !== '127.0.0.1' && o.hostname !== 'localhost') {
+    // 只比 hostname 太宽：http://localhost:3000（本机别的端口）、
+    // http://evil.com@localhost（userinfo 伪装）都会被放进来
+    if (
+      (o.protocol !== 'http:' && o.protocol !== 'https:') ||
+      (o.hostname !== '127.0.0.1' && o.hostname !== 'localhost') ||
+      String(o.port) !== String(actualPort) ||
+      o.username ||
+      o.password
+    ) {
       return `跨站请求被拒绝：${origin}`;
     }
   }
+  return null;
+}
+
+/**
+ * 可选令牌：设置 BF_TOKEN 后，所有 /api 请求必须带 `X-BF-Token` 或 `?token=`。
+ * 入口页会把这个值注入到 `<meta name="bf-token">`，同源前端能读到。
+ *
+ * 诚实说明：本机进程仍可 GET 首页把 token 抠出来 —— 它挡的是「不知道该端口存在、
+ * 或只会盲扫的脚本」，不是真正的鉴权。要挡本机进程得走命名管道或系统级凭据。
+ */
+function checkToken(req, url) {
+  if (!API_TOKEN) return null;
+  const got = req.headers['x-bf-token'] || url.searchParams.get('token') || '';
+  if (got !== API_TOKEN) return '缺少或错误的访问令牌';
   return null;
 }
 
@@ -825,10 +867,15 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (path === '/' || path === '/index.html') {
-    return serveStatic(res, 'app.html');
+    return serveStatic(res, 'app.html', API_TOKEN);
   }
 
   if (path.startsWith('/api/')) {
+    const badToken = checkToken(req, url);
+    if (badToken) {
+      log(`[security] 拒绝 ${req.method} ${path}：${badToken}`);
+      return send(res, 401, { error: badToken });
+    }
     const badType = checkContentType(req);
     if (badType) {
       log(`[security] 拒绝 ${req.method} ${path}：${badType}`);
@@ -882,6 +929,7 @@ export const ready = new Promise((resolve, reject) => {
   server.listen(PORT, '127.0.0.1', () => {
     settled = true;
     const actual = server.address().port;
+    actualPort = actual;
     log(`已启动 → http://127.0.0.1:${actual}`);
     log(`数据目录：${DATA_DIR}`);
     resolve(actual);

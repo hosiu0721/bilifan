@@ -263,6 +263,20 @@ try {
   // 本机 Origin 仍然放行（浏览器直连调试模式）
   const localOrigin = await raw({ headers: { Origin: `http://127.0.0.1:${new URL(BASE).port}` } });
   eq('本机 Origin 放行', (await localOrigin.json()).ok, true);
+
+  // 本机「别的端口」的网页也要拒 —— 只比 hostname 会放过它
+  eq('本机其它端口的 Origin 被拒', (await raw({ headers: { Origin: 'http://localhost:3000' } })).status, 403);
+
+  // userinfo 伪装：new URL().hostname 会是 localhost，必须看 username
+  eq(
+    'userinfo 伪装的 Origin 被拒',
+    (await raw({ headers: { Origin: `http://evil.com@127.0.0.1:${new URL(BASE).port}` } })).status,
+    403
+  );
+
+  // 跨站 GET 不带 Origin，靠 Sec-Fetch-Site 挡（否则 <img> 能触发 GET 副作用）
+  eq('Sec-Fetch-Site: cross-site 被拒', (await raw({ headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 403);
+  eq('Sec-Fetch-Site: same-origin 放行', (await raw({ headers: { 'Sec-Fetch-Site': 'same-origin' } })).status, 200);
 } catch (e) {
   fail++;
   console.error('❌ 异常：', e.message);
@@ -300,6 +314,46 @@ try {
   // 断言我们自己的提示文案，而不是 EADDRINUSE —— 后者在「没有 error 监听、
   // 直接崩」的情况下也会出现在堆栈里，区分不出「优雅失败」和「崩溃」
   ok('给出可读的端口占用提示', /端口 \d+ 已被占用/.test(out));
+}
+
+/* ---------------- 令牌校验（P0-10 残留①） ---------------- */
+{
+  const tokenDir = mkdtempSync(join(tmpdir(), 'bf-token-'));
+  const p2 = spawn(process.execPath, [join(ROOT, 'app', 'server.js')], {
+    env: { ...process.env, BF_PORT: '0', BF_DATA: tokenDir, BF_TOKEN: 's3cret' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let out2 = '';
+  p2.stdout.on('data', (d) => (out2 += d));
+  p2.stderr.on('data', (d) => (out2 += d));
+
+  const port2 = await new Promise((resolve) => {
+    const t = setInterval(() => {
+      const m = /http:\/\/127\.0\.0\.1:(\d+)/.exec(out2);
+      if (m) {
+        clearInterval(t);
+        resolve(Number(m[1]));
+      }
+    }, 100);
+    setTimeout(() => {
+      clearInterval(t);
+      resolve(0);
+    }, 10000);
+  });
+  ok('带令牌的服务已启动', port2 > 0);
+
+  const base2 = `http://127.0.0.1:${port2}`;
+  eq('不带令牌被拒', (await fetch(base2 + '/api/status')).status, 401);
+  eq('令牌错误被拒', (await fetch(base2 + '/api/status', { headers: { 'X-BF-Token': 'wrong' } })).status, 401);
+  eq('令牌正确放行', (await fetch(base2 + '/api/status', { headers: { 'X-BF-Token': 's3cret' } })).status, 200);
+  eq('query 传令牌也认', (await fetch(base2 + '/api/status?token=s3cret')).status, 200);
+
+  // 入口页要把占位符换成真实令牌，前端才带得上
+  const html = await (await fetch(base2 + '/')).text();
+  ok('入口页不再有占位符', !html.includes('__BF_TOKEN__'));
+  ok('入口页带上了令牌', html.includes('s3cret'));
+
+  p2.kill();
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

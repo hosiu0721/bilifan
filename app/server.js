@@ -774,15 +774,66 @@ async function serveStatic(res, urlPath) {
   return send(res, 404, { error: 'not found' });
 }
 
+/**
+ * 只接受本机同源请求。
+ *
+ * HTTP 模式（`node app/server.js`）默认监听 127.0.0.1:7799。「只绑本机」挡不住浏览器：
+ * 用户访问的任何网页都能用 fetch/form 往本机端口发请求，DNS rebinding 还能绕过同源策略。
+ * 这里从两头收：Host 必须是本机（挡 rebinding），带 Origin 的请求也必须来自本机（挡跨站）。
+ *
+ * 注意防线边界：这挡的是「网页」，挡不住本机上的其他进程 —— 那种场景需要 token，
+ * 但 token 会让浏览器直连调试模式失效，取舍见 CHANGELOG。
+ */
+function checkOrigin(req) {
+  const host = String(req.headers.host || '').toLowerCase();
+  if (!/^(127\.0\.0\.1|localhost):\d+$/.test(host)) {
+    return `非法 Host：${host || '(空)'}`;
+  }
+  const origin = req.headers.origin;
+  if (origin) {
+    let o;
+    try {
+      o = new URL(origin);
+    } catch {
+      return `非法 Origin：${origin}`;
+    }
+    if (o.hostname !== '127.0.0.1' && o.hostname !== 'localhost') {
+      return `跨站请求被拒绝：${origin}`;
+    }
+  }
+  return null;
+}
+
+/** POST 必须是 application/json：挡掉 <form> / text/plain 这类「简单请求」 */
+function checkContentType(req) {
+  if (req.method !== 'POST') return null;
+  const ct = String(req.headers['content-type'] || '').toLowerCase();
+  if (!ct.startsWith('application/json')) {
+    return `POST 必须使用 application/json（收到 ${ct || '空'}）`;
+  }
+  return null;
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
   const path = url.pathname;
+
+  const badOrigin = checkOrigin(req);
+  if (badOrigin) {
+    log(`[security] 拒绝 ${req.method} ${path}：${badOrigin}`);
+    return send(res, 403, { error: badOrigin });
+  }
 
   if (path === '/' || path === '/index.html') {
     return serveStatic(res, 'app.html');
   }
 
   if (path.startsWith('/api/')) {
+    const badType = checkContentType(req);
+    if (badType) {
+      log(`[security] 拒绝 ${req.method} ${path}：${badType}`);
+      return send(res, 415, { error: badType });
+    }
     const key = `${req.method} ${path}`;
     const handler = routes[key];
     if (!handler) return send(res, 404, { error: `未知接口 ${key}` });

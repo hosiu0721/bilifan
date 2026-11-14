@@ -224,6 +224,45 @@ try {
   /* ---------------- 服务仍然存活 ---------------- */
   const still = await get('/api/status');
   ok('出错后服务仍可用', still.ok);
+
+  /* ---------------- 只服务本机同源请求（P0-10） ---------------- */
+  const raw = (opts) => fetch(BASE + '/api/status', opts);
+
+  // 正常请求：Node 的 fetch 不带 Origin，Host 是 127.0.0.1:port，应放行
+  eq('正常请求放行', (await (await raw({})).json()).ok, true);
+
+  // 跨站 Origin：模拟恶意网页
+  eq('跨站 Origin 被拒绝', (await raw({ headers: { Origin: 'https://evil.example' } })).status, 403);
+
+  // 非法 Host：模拟 DNS rebinding（域名解析到 127.0.0.1）。
+  // 必须用 http.request —— fetch 的 Host 是 forbidden header，设了也会被忽略，
+  // 那样测出来的是「正常请求」，等于没测
+  const http = await import('node:http');
+  const badHostStatus = await new Promise((resolve) => {
+    const rq = http.request(
+      BASE + '/api/status',
+      { headers: { Host: 'evil.example:7799' } },
+      (r) => {
+        r.resume();
+        resolve(r.statusCode);
+      }
+    );
+    rq.on('error', () => resolve(0));
+    rq.end();
+  });
+  eq('非法 Host 被拒绝', badHostStatus, 403);
+
+  // 表单简单请求：text/plain 的 POST 不能直达接口
+  const formPost = await fetch(BASE + '/api/assignments/prune', {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain' },
+    body: JSON.stringify({}),
+  });
+  eq('非 JSON 的 POST 被拒绝', formPost.status, 415);
+
+  // 本机 Origin 仍然放行（浏览器直连调试模式）
+  const localOrigin = await raw({ headers: { Origin: `http://127.0.0.1:${new URL(BASE).port}` } });
+  eq('本机 Origin 放行', (await localOrigin.json()).ok, true);
 } catch (e) {
   fail++;
   console.error('❌ 异常：', e.message);

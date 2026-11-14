@@ -5,6 +5,29 @@
 - **桌面版** `app/package.json` → 决定 `releases/` 目录名
 - **插件版** `manifest.json` → 影响扩展商店的升级判断，只能增不能减
 
+## 桌面版 0.6.7 — 2026-11-14（插件版无变化）
+
+### P0-10 修复：HTTP 模式零鉴权，任意网页可调用写回接口
+
+`readBody` 直接 `JSON.parse`，不看 `Content-Type`、`Origin`、`Host`。恶意网页用
+`<form>` 或 `text/plain` 的「简单请求」就能把 JSON 送到 `127.0.0.1:7799`，
+DNS rebinding 还能绕过同源策略 —— 以用户已登录的 B 站身份建组、批量移动关注。
+
+**两道校验**（挡「网页」，不含本机进程）：
+
+- `Host` 必须是 `127.0.0.1` / `localhost`（挡 DNS rebinding）
+- 带 `Origin` 的请求也必须来自本机（挡跨站 fetch）
+- POST 必须 `application/json`（挡 form / text/plain 简单请求），否则 415
+
+**范围**：Electron 主线设了 `BF_NO_LISTEN=1` 且走 IPC，**打包桌面版完全不受影响**；
+受影响的只有 `npm run start:node` 和调试用的浏览器直连模式。
+
+**刻意没做 token**：token 会让浏览器直连调试失效，而它挡的是「本机其他进程」——
+已经超出「网页攻击」的威胁模型。取舍写进代码注释了。
+
+**测试踩坑**：`fetch` 的 `Host` 是 forbidden header，设置会被忽略，第一版断言
+实际测的是「正常请求」。改用 `http.request` 才能真发出去。
+
 ## 桌面版 0.6.6 — 2026-11-14（插件版无变化）
 
 ### P0-9 修复：端口被占用时 `ready` 永不 resolve，窗口建不出来

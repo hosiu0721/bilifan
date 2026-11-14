@@ -12,6 +12,7 @@
 
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 
 const require = createRequire(import.meta.url);
@@ -19,6 +20,16 @@ import { SRC_DIR, APP_DIR } from './paths.js';
 
 const PARTITION = 'persist:bilifan';
 const HOME = 'https://www.bilibili.com/';
+
+/** 只认 B 站域名。通道页被导航到别的站点时，往里注入命令层等于把登录态借给那个 origin */
+function isBiliHost(u) {
+  try {
+    const h = new URL(u).hostname.toLowerCase();
+    return h === 'bilibili.com' || h.endsWith('.bilibili.com');
+  } catch {
+    return false;
+  }
+}
 const log = (...a) => console.log('[channel]', ...a);
 
 function stripEsm(src) {
@@ -40,6 +51,7 @@ export class ElectronChannel {
     this.show = show;
     this.win = null;
     this._bundle = null;
+    this.nonce = null; // 注入时生成，调用时必须匹配
     this.mainWindow = null; // 供主进程设置 parent，登录窗口挂在它上面
   }
 
@@ -79,7 +91,11 @@ export class ElectronChannel {
 
   async inject() {
     this._bundle ??= buildBundle();
-    await this.win.webContents.executeJavaScript(this._bundle, true);
+    // 每次注入换一个新 nonce：页面被导航回来会重新注入，旧凭据自动失效。
+    // 主世界脚本能拿到 __bfCall 的引用，但读不到闭包里的这个值，没法伪造调用（P0-11）
+    this.nonce = randomUUID();
+    const code = this._bundle.replaceAll('__BF_NONCE__', this.nonce);
+    await this.win.webContents.executeJavaScript(code, true);
     const ok = await this.win.webContents.executeJavaScript('!!window.__bfReady', true);
     if (!ok) throw new Error('注入失败：页面未挂载命令层');
     return this;
@@ -87,6 +103,18 @@ export class ElectronChannel {
 
   async ensurePage() {
     if (!this.win || this.win.isDestroyed()) return this.launch();
+
+    // 隐藏窗口可能被页面脚本导航走（window.open / location 跳转）。
+    // 那种情况下 __bfReady 不存在，直接 inject() 会把整段命令层注入到那个 origin，
+    // 而窗口还带着 persist:bilifan 的 B 站登录态 —— 必须先校验 URL，不对就重置回首页。
+    const url = this.win.webContents.getURL();
+    if (!isBiliHost(url)) {
+      log(`通道页不在 B 站，重置：${url || '(空)'}`);
+      await this.win.loadURL(HOME);
+      await this.inject();
+      return this;
+    }
+
     const ready = await this.win.webContents.executeJavaScript('!!window.__bfReady', true).catch(() => false);
     if (!ready) await this.inject();
     return this;
@@ -98,7 +126,7 @@ export class ElectronChannel {
     for (let i = 0; i <= retry; i++) {
       try {
         await this.ensurePage();
-        const code = `(async () => window.__bfCall(${JSON.stringify(cmd)}, ${JSON.stringify(args)}))()`;
+        const code = `(async () => window.__bfCall(${JSON.stringify(cmd)}, ${JSON.stringify(args)}, ${JSON.stringify(this.nonce)}))()`;
         const res = await this.win.webContents.executeJavaScript(code, true);
         if (!res) throw Object.assign(new Error('页面无响应'), { code: -993 });
         if (!res.ok) {

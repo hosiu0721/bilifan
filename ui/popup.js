@@ -36,9 +36,12 @@ function readCache() {
 }
 
 (async () => {
+  // B 站昵称允许 < > " ' &，这里是唯一一处把外部字符串塞进 innerHTML 的地方
+  const esc = (s) =>
+    String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const [{ count, ts }, meta] = await Promise.all([readCache(), chrome.storage.local.get('bf_meta').catch(() => ({}))]);
   const lines = [];
-  if (meta?.bf_meta?.me?.uname) lines.push(`账号：<b>${meta.bf_meta.me.uname}</b>`);
+  if (meta?.bf_meta?.me?.uname) lines.push(`账号：<b>${esc(meta.bf_meta.me.uname)}</b>`);
   lines.push(`本地缓存：<b>${count}</b> 个 UP`);
   if (meta?.bf_meta?.fetchedAt) lines.push(`上次抓取：${new Date(meta.bf_meta.fetchedAt).toLocaleString('zh-CN')}`);
   else if (ts) lines.push(`上次抓取：${new Date(ts).toLocaleString('zh-CN')}`);

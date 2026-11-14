@@ -5,6 +5,36 @@
 - **桌面版** `app/package.json` → 决定 `releases/` 目录名
 - **插件版** `manifest.json` → 影响扩展商店的升级判断，只能增不能减
 
+## 桌面版 0.6.10 / 插件版 1.5.6 — 2026-11-14
+
+### P0-11 修复：通道页被导航后会把命令层注入到错误站点
+
+**问题**：`ensurePage()` 只检查 `!!window.__bfReady`，不看当前 URL。隐藏窗口如果被
+页面脚本导航走（`window.open` / `location` 跳转），`__bfReady` 自然不存在，
+于是 `inject()` 把整段命令层（含 `createGroup` / `setGroup`）注入到那个 origin ——
+而窗口还带着 `persist:bilifan` 的 B 站登录态。
+
+**两道加固**：
+
+1. **URL 白名单**：`ensurePage()` 先看 `webContents.getURL()`，不是 `bilibili.com`
+   或其子域就 `loadURL(HOME)` 重置，再注入
+2. **一次性 nonce**：注入时生成 `randomUUID()` 替换 `__BF_NONCE__`，
+   `__bfCall(cmd, args, nonce)` 校验不通过直接返回 `-400`。
+   主世界脚本能拿到 `__bfCall` 的引用，但读不到闭包里的常量，没法伪造写命令
+
+**没做**：换成隔离世界注入。`__bfCall` 目前靠主世界全局变量给主进程调用，
+改隔离世界要把整条调用协议重写（主进程改为直接在隔离世界求值），
+而 nonce 已经挡住「页面里的第三方脚本借登录态发写请求」这个主要威胁。
+
+### P0-12 修复：popup 账号昵称未转义
+
+`账号：<b>${uname}</b>` 直接进 `innerHTML`，而 B 站昵称允许 `< > " ' &`。
+加上 `esc()` 按属性转义。**插件版需要重新加载扩展**（版本 1.5.6）。
+
+**测试**：新增 `tools/test-inpage.mjs` 10 项（用 vm 模拟页面环境，验证错误/缺失/
+正确 nonce 三条路径、占位符未替换时仍拒绝、popup 的 esc 存在且 uname 被包住）。
+去掉 nonce 校验后 3 项变红，已验证。
+
 ## 桌面版 0.6.9 — 2026-11-14（插件版无变化）
 
 ### P0-10 阶段 17：修掉开启令牌后的两个真缺陷 + 方法白名单

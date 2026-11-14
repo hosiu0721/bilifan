@@ -198,7 +198,14 @@
     },
   };
 
-  window.__bfCall = async (cmd, args) => {
+  // 主进程在注入时把占位符换成一次性 nonce。主世界脚本能拿到 __bfCall 的引用，
+  // 但读不到闭包里的这个常量，因此无法伪造写命令（P0-11）
+  const BF_NONCE = '__BF_NONCE__';
+
+  window.__bfCall = async (cmd, args, nonce) => {
+    if (nonce !== BF_NONCE) {
+      return { ok: false, error: { code: -400, message: '调用凭据不匹配' } };
+    }
     const fn = commands[cmd];
     if (!fn) throw new Error('未知指令 ' + cmd);
     try {

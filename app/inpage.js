@@ -204,11 +204,13 @@
 
   window.__bfCall = async (cmd, args, nonce) => {
     if (nonce !== BF_NONCE) {
-      return { ok: false, error: { code: -400, message: '调用凭据不匹配' } };
+      return { ok: false, error: { code: -401, message: '调用凭据不匹配' } };
     }
-    const fn = commands[cmd];
-    if (!fn) throw new Error('未知指令 ' + cmd);
     try {
+      const fn = commands[cmd];
+      // 未知指令也要走返回体，不能裸抛：调用方约定的是 {ok,error}，
+      // 抛出去会变成未处理 rejection
+      if (!fn) throw new Error('未知指令 ' + cmd);
       return { ok: true, data: await fn(args || {}) };
     } catch (e) {
       return { ok: false, error: { code: e && e.code, message: (e && e.message) || String(e) } };

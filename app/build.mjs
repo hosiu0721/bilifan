@@ -22,6 +22,7 @@ const APP_FILES = [
   'login.js',
   'paths.js',
   'account-lock.js',
+  'inject-contract.js',
   'ui',
   'electron',
 ];
@@ -71,6 +72,7 @@ const files = [
   'login.js',
   'paths.js',
   'account-lock.js',
+  'inject-contract.js',
   'package.json',
   'ui/**',
   'electron/**',

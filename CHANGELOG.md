@@ -5,6 +5,44 @@
 - **桌面版** `app/package.json` → 决定 `releases/` 目录名
 - **插件版** `manifest.json` → 影响扩展商店的升级判断，只能增不能减
 
+## 桌面版 0.6.11 — 2026-11-14（插件版无变化）
+
+### N-10 修复：nonce 只改了 Electron 通道，`start:node` 全部命令 -400
+
+`app/channel.js`（Playwright 通道）与 `channel-electron.js` 共用同一份 `inpage.js`，
+但只有后者同步了新契约：
+
+- 注入时不做 `replaceAll('__BF_NONCE__', ...)` → 凭据就是源码里的公开字面量
+- 调用时 `window.__bfCall(c, a)` 不传第三个参数 → 每次 `-400`
+- `-400` 恰好在「不重试」白名单里 → 不重建、直接抛错
+
+官方 `npm run start:node` 走的正是这条通道，抓取 / 写回 / 诊断全废。
+
+**修法**：把契约抽成 `app/inject-contract.js`，两条通道共用
+（`buildBundle` / `prepareBundle` / `callCode` / `isBiliHost`）。
+`prepareBundle` 在占位符不存在时 **fail-fast**，不会带着公开常量注进去。
+nonce 失败改用 **-401**（不在 `-400` 的「不重试」白名单里，会触发重建自愈）。
+Playwright 通道同步补上 URL 白名单。
+
+### N-11 部分修复：注入包不再暴露构造器
+
+`stripEsm(bili-api.js)` 后 `class BiliApi` 是**全局词法绑定**，页面里的另一个
+`<script>` 直接 `new BiliApi({getCookie})` 就能调 `createGroup` / `setUsersGroup`，
+完全绕过 `__bfCall` 和 nonce —— 这是原威胁里最实在的一条。
+
+**修法**：`buildBundle()` 把三段代码整段包进 IIFE，构造器变成函数作用域内的绑定。
+测试用 `vm.runInContext('typeof BiliApi', sandbox)` 验证（不能测 `sandbox.BiliApi`：
+class 不挂 globalThis，但同一 realm 的脚本看得见）。去掉 IIFE 后该项立刻从
+`"undefined"` 变成 `"function"`。
+
+**仍未做（P0-11 不标关闭）**：隔离世界注入。`window.__bfCall` 可被页面脚本替换为
+代理，主进程调用时把 nonce 明文传进去 → 凭据可被截获。真要堵死需要
+`executeJavaScriptInIsolatedWorld` 或 preload + IPC 重写调用协议，且必须实机验证
+（不能在这个环境跑登录态通道）。URL 白名单已收紧到 **https + bilibili.com 域**。
+
+**测试**：`test-inpage.mjs` 10 → **23 项**（跑真实 `buildBundle()` 产物：构造器不可见、
+-401 语义、占位符 fail-fast、URL 七种边界、popup 转义）。去掉 IIFE 后 3 项变红。
+
 ## 桌面版 0.6.10 / 插件版 1.5.6 — 2026-11-14
 
 ### P0-11 修复：通道页被导航后会把命令层注入到错误站点

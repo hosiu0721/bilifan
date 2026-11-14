@@ -13,21 +13,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { SRC_DIR, APP_DIR } from './paths.js';
-
-/** 把 ESM 源码变成可直接 eval 的普通脚本 */
-function stripEsm(src) {
-  return src
-    .replace(/^export\s+default\s+/gm, '')
-    .replace(/^export\s+(?=(const|let|var|function|class|async\s+function))/gm, '')
-    .replace(/^export\s*\{[^}]*\}\s*;?\s*$/gm, '');
-}
-
-function buildBundle() {
-  const biliApi = readFileSync(join(SRC_DIR, 'bili-api.js'), 'utf8');
-  const fetchUp = readFileSync(join(SRC_DIR, 'fetch-up.js'), 'utf8');
-  const inpage = readFileSync(join(APP_DIR, 'inpage.js'), 'utf8');
-  return `${stripEsm(biliApi)}\n${stripEsm(fetchUp)}\n${inpage}`;
-}
+import { buildBundle, prepareBundle, isBiliHost } from './inject-contract.js';
 
 const log = (...a) => console.log('[channel]', ...a);
 
@@ -62,6 +48,7 @@ export class Channel {
     this.ctx = null;
     this.page = null;
     this._bundle = null;
+    this.nonce = null; // 注入时生成，调用时必须匹配
   }
 
   async launch() {
@@ -88,11 +75,14 @@ export class Channel {
 
   /** 注入命令层；页面被导航/刷新后需要重新注入 */
   async inject() {
-    this._bundle ??= buildBundle();
+    this._bundle ??= buildBundle({ srcDir: SRC_DIR, appDir: APP_DIR });
+    // 与 Electron 通道同一份契约：替换占位符、保存凭据；没占位符就 fail-fast
+    const prepared = prepareBundle(this._bundle);
+    this.nonce = prepared.nonce;
     await this.page.evaluate((code) => {
       // eslint-disable-next-line no-eval
       (0, eval)(code);
-    }, this._bundle);
+    }, prepared.code);
     const ok = await this.page.evaluate(() => !!window.__bfReady);
     if (!ok) throw new Error('注入失败：页面未挂载命令层');
     return this;
@@ -103,6 +93,14 @@ export class Channel {
     if (this.page.isClosed()) {
       this.page = await this.ctx.newPage();
       await this.page.goto('https://www.bilibili.com/', { waitUntil: 'domcontentloaded' });
+    }
+    // 页面被导航到非 B 站时不能注入命令层 —— 窗口还带着登录态（与 Electron 通道一致）
+    const url = this.page.url();
+    if (!isBiliHost(url)) {
+      log(`通道页不在 B 站，重置：${url || '(空)'}`);
+      await this.page.goto('https://www.bilibili.com/', { waitUntil: 'domcontentloaded' });
+      await this.inject();
+      return this.page;
     }
     const ready = await this.page.evaluate(() => !!window.__bfReady).catch(() => false);
     if (!ready) await this.inject();
@@ -115,7 +113,7 @@ export class Channel {
     for (let i = 0; i <= retry; i++) {
       try {
         await this.ensurePage();
-        const res = await this.page.evaluate(([c, a]) => window.__bfCall(c, a), [cmd, args]);
+        const res = await this.page.evaluate(([c, a, n]) => window.__bfCall(c, a, n), [cmd, args, this.nonce]);
         if (!res) throw Object.assign(new Error('页面无响应'), { code: -993 });
         if (!res.ok) {
           const err = new Error(res.error?.message || '请求失败');

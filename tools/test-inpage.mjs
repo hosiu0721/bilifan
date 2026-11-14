@@ -1,8 +1,11 @@
-// 自测：注入层的调用凭据（P0-11）与 popup 的转义（P0-12）
+// 自测：注入契约（P0-11 / N-10 / N-11）与 popup 转义（P0-12）
 //
 // inpage.js 是注入到页面里的一段普通脚本，没有模块边界，只能用 vm 模拟最小环境跑。
+// 关键：跑的是 buildBundle() 的真实产物（含 bili-api.js / fetch-up.js），不是单文件。
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
+import { buildBundle, prepareBundle, isBiliHost } from '../app/inject-contract.js';
 
 let pass = 0;
 let fail = 0;
@@ -13,9 +16,13 @@ const eq = (n, a, b) => {
 };
 const ok = (n, c) => eq(n, !!c, true);
 
-/* ---------------- 注入层：一次性 nonce ---------------- */
-const src = readFileSync(new URL('../app/inpage.js', import.meta.url), 'utf8');
-ok('源码里保留了 nonce 占位符', src.includes('__BF_NONCE__'));
+/* ---------------- 注入包：不暴露构造器（N-11） ---------------- */
+const srcDir = fileURLToPath(new URL('../src/', import.meta.url));
+const appDir = fileURLToPath(new URL('../app/', import.meta.url));
+const bundle = buildBundle({ srcDir, appDir });
+
+ok('注入包以 IIFE 包裹', bundle.trim().startsWith('(function'));
+ok('源码里保留了 nonce 占位符', bundle.includes('__BF_NONCE__'));
 
 const sandbox = {
   document: { cookie: 'bili_jct=x; DedeUserID=1' },
@@ -25,39 +32,55 @@ const sandbox = {
   fetch: async () => {
     throw new Error('no network');
   },
-  // 命令层依赖的全局，给空壳就够：这里只验凭据分支，不验真实请求
-  BiliApi: class {
-    constructor() {
-      throw new Error('stub');
-    }
-  },
-  createUpFetcher: () => ({}),
+  window: null,
 };
 sandbox.window = sandbox;
 vm.createContext(sandbox);
-vm.runInContext(src.replaceAll('__BF_NONCE__', 'n0nce'), sandbox);
+vm.runInContext(bundle.replaceAll('__BF_NONCE__', 'n0nce'), sandbox);
 
+// 这两条是 N-11 的核心：原来 stripEsm 后是顶层声明，页面里的另一个 <script>
+// 直接 new BiliApi() 就能发写请求。注意不能用 typeof sandbox.X 测 ——
+// class / const 是全局词法绑定，不挂到 globalThis 上，但同一 realm 的脚本看得见。
+eq('页面脚本访问不到 BiliApi', vm.runInContext('typeof BiliApi', sandbox), 'undefined');
+eq('页面脚本访问不到 createUpFetcher', vm.runInContext('typeof createUpFetcher', sandbox), 'undefined');
 eq('__bfReady 已挂载', sandbox.__bfReady, true);
 
-const bad = await sandbox.__bfCall('groups', {}, 'wrong');
-eq('错误 nonce 被拒', bad.error?.message, '调用凭据不匹配');
-eq('错误 nonce 的错误码', bad.error?.code, -400);
+const bad = await sandbox.__bfCall('__none__', {}, 'wrong');
+eq('错误 nonce 被拒（-401，不进 -400 白名单）', bad.error?.code, -401);
+eq('错误 nonce 的文案', bad.error?.message, '调用凭据不匹配');
 
-const missing = await sandbox.__bfCall('groups', {});
-eq('不带 nonce 也被拒', missing.error?.message, '调用凭据不匹配');
+const missing = await sandbox.__bfCall('__none__', {});
+eq('不带 nonce 也被拒', missing.error?.code, -401);
 
-const good = await sandbox.__bfCall('groups', {}, 'n0nce');
-ok('正确 nonce 能进命令层（错误来自 stub 而非凭据）', good.error?.message !== '调用凭据不匹配');
+const good = await sandbox.__bfCall('__none__', {}, 'n0nce');
+eq('正确 nonce 能进命令层（错误变成未知指令）', good.error?.message, '未知指令 __none__');
 
-// 占位符没被替换时绝不能变成「谁都能调」
-const sandbox2 = { ...sandbox, window: null };
-sandbox2.window = sandbox2;
-vm.createContext(sandbox2);
-vm.runInContext(src, sandbox2);
-const raw = await sandbox2.__bfCall('groups', {}, '__BF_NONCE__');
-ok('忘了替换占位符时仍然拒绝未知凭据', raw.error?.message === '调用凭据不匹配' || raw.ok === false);
+/* ---------------- 占位符缺失必须 fail-fast（N-10） ---------------- */
+{
+  let threw = false;
+  try {
+    prepareBundle('没有占位符的一段代码');
+  } catch (e) {
+    threw = /占位符/.test(e.message);
+  }
+  ok('缺占位符时拒绝注入', threw);
 
-/* ---------------- popup：昵称必须转义 ---------------- */
+  const { code, nonce } = prepareBundle('const N = "__BF_NONCE__";');
+  ok('替换后不再有占位符', !code.includes('__BF_NONCE__'));
+  ok('凭据是随机生成的', typeof nonce === 'string' && nonce.length >= 16);
+  ok('两次生成不同凭据', prepareBundle('__BF_NONCE__').nonce !== nonce);
+}
+
+/* ---------------- URL 白名单（N-11 边界） ---------------- */
+ok('https 主站通过', isBiliHost('https://www.bilibili.com/'));
+ok('https 子域通过', isBiliHost('https://space.bilibili.com/123'));
+ok('裸域通过', isBiliHost('https://bilibili.com/'));
+ok('http 明文被拒', !isBiliHost('http://www.bilibili.com/'));
+ok('他站被拒', !isBiliHost('https://evil.example/'));
+ok('前缀伪装被拒', !isBiliHost('https://bilibili.com.evil.example/'));
+ok('about:blank 被拒', !isBiliHost('about:blank'));
+
+/* ---------------- popup：昵称必须转义（P0-12） ---------------- */
 const popup = readFileSync(new URL('../ui/popup.js', import.meta.url), 'utf8');
 ok('popup 里有 esc 函数', /const esc = \(s\) =>/.test(popup));
 ok('uname 经过 esc', /esc\(meta\.bf_meta\.me\.uname\)/.test(popup));

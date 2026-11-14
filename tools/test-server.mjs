@@ -277,6 +277,10 @@ try {
   // 跨站 GET 不带 Origin，靠 Sec-Fetch-Site 挡（否则 <img> 能触发 GET 副作用）
   eq('Sec-Fetch-Site: cross-site 被拒', (await raw({ headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 403);
   eq('Sec-Fetch-Site: same-origin 放行', (await raw({ headers: { 'Sec-Fetch-Site': 'same-origin' } })).status, 200);
+
+  // 写接口只认 POST：GET 必须 405，而不是落到路由表里 404 或被误加 GET 版本
+  eq('GET 写接口被拒', (await fetch(BASE + '/api/writeback/apply')).status, 405);
+  eq('GET 分类接口被拒', (await fetch(BASE + '/api/categories')).status, 405);
 } catch (e) {
   fail++;
   console.error('❌ 异常：', e.message);
@@ -353,7 +357,51 @@ try {
   ok('入口页不再有占位符', !html.includes('__BF_TOKEN__'));
   ok('入口页带上了令牌', html.includes('s3cret'));
 
+  // 直接访问 /app.html 也必须注入 —— 否则页面 meta 留着占位符、每个接口 401（残留⑦）
+  const htmlDirect = await (await fetch(base2 + '/app.html')).text();
+  ok('直连 /app.html 也带令牌', htmlDirect.includes('s3cret'));
+  ok('直连 /app.html 不再有占位符', !htmlDirect.includes('__BF_TOKEN__'));
+
+  // 写接口方法白名单：带对令牌但用 GET 要 405
+  eq('带令牌的 GET 写接口仍被拒', (await fetch(base2 + '/api/writeback/apply', { headers: { 'X-BF-Token': 's3cret' } })).status, 405);
+
   p2.kill();
+}
+
+/* ---------------- 令牌含特殊字符时不能破坏 HTML（残留⑧） ---------------- */
+{
+  const dir3 = mkdtempSync(join(tmpdir(), 'bf-token2-'));
+  const p3 = spawn(process.execPath, [join(ROOT, 'app', 'server.js')], {
+    env: { ...process.env, BF_PORT: '0', BF_DATA: dir3, BF_TOKEN: 'a"b' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let out3 = '';
+  p3.stdout.on('data', (d) => (out3 += d));
+  p3.stderr.on('data', (d) => (out3 += d));
+  const port3 = await new Promise((resolve) => {
+    const t = setInterval(() => {
+      const m = /http:\/\/127\.0\.0\.1:(\d+)/.exec(out3);
+      if (m) {
+        clearInterval(t);
+        resolve(Number(m[1]));
+      }
+    }, 100);
+    setTimeout(() => {
+      clearInterval(t);
+      resolve(0);
+    }, 10000);
+  });
+
+  if (port3) {
+    const html3 = await (await fetch(`http://127.0.0.1:${port3}/app.html`)).text();
+    ok('引号被转义成 &quot;', html3.includes('content="a&quot;b"'));
+    ok('没有拼出残缺属性', !html3.includes('content="a"b"'));
+    // 转义后浏览器读到的仍是原值，接口应该认得
+    eq('转义后的令牌仍可用', (await fetch(`http://127.0.0.1:${port3}/api/status?token=a%22b`)).status, 200);
+  } else {
+    ok('令牌含特殊字符的服务已启动', false);
+  }
+  p3.kill();
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

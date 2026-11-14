@@ -557,7 +557,6 @@ const routes = {
 
   'GET /api/groups': async () => {
     await ensureChannel();
-    await ensureChannel();
     const ch = await getChannel();
     return { groups: await ch.call('groups') };
   },
@@ -772,7 +771,14 @@ async function serveStatic(res, urlPath, injectToken = '') {
       if (existsSync(file)) {
         // 只有入口页需要注入令牌：同源脚本能读到，跨站脚本读不到（无 CORS 头）
         if (injectToken && file.endsWith('app.html')) {
-          const html = (await readFile(file, 'utf8')).replaceAll('__BF_TOKEN__', injectToken);
+          // 令牌必须按 HTML 属性转义：含引号时直接拼会生成 content="a"b"，
+          // 浏览器只取到 a，前端带错令牌 → 整页 401
+          const safe = String(injectToken)
+            .replace(/&/g, '&amp;')
+            .replace(/"/g, '&quot;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
+          const html = (await readFile(file, 'utf8')).replaceAll('__BF_TOKEN__', safe);
           return send(res, 200, html, 'text/html; charset=utf-8');
         }
         const body = await readFile(file);
@@ -856,6 +862,36 @@ function checkContentType(req) {
   return null;
 }
 
+/**
+ * 有副作用的接口显式声明为「只接受 POST」。
+ * 现在它们本来就只注册了 POST 路由，GET 会 404 —— 这一层是防止以后有人
+ * 顺手加个 GET 版本（比如为了调试），让 `<img src>` 就能触发建组 / 移动关注。
+ */
+const WRITE_PATHS = new Set([
+  '/api/assignment',
+  '/api/assignments/prune',
+  '/api/categories',
+  '/api/crawl/start',
+  '/api/crawl/stop',
+  '/api/writeback/apply',
+  '/api/writeback/undo',
+  '/api/import',
+  '/api/data/refetch',
+  '/api/tids/fill',
+  '/api/tids/stop',
+  '/api/followings/sync',
+  '/api/channel/start',
+  '/api/candidates/apply',
+  '/api/login',
+]);
+
+function checkWriteMethod(req, path) {
+  if (WRITE_PATHS.has(path) && req.method !== 'POST') {
+    return `${path} 只接受 POST（收到 ${req.method}）`;
+  }
+  return null;
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
   const path = url.pathname;
@@ -875,6 +911,11 @@ const server = http.createServer(async (req, res) => {
     if (badToken) {
       log(`[security] 拒绝 ${req.method} ${path}：${badToken}`);
       return send(res, 401, { error: badToken });
+    }
+    const badMethod = checkWriteMethod(req, path);
+    if (badMethod) {
+      log(`[security] 拒绝 ${req.method} ${path}：${badMethod}`);
+      return send(res, 405, { error: badMethod });
     }
     const badType = checkContentType(req);
     if (badType) {
@@ -897,7 +938,9 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  return serveStatic(res, path);
+  // 静态兜底也要传令牌：app.html 是目录里的公开文件，直接访问 /app.html
+  // 时如果不注入，页面 meta 会留着占位符、所有接口 401（阶段 16 残留⑦）
+  return serveStatic(res, path, API_TOKEN);
 });
 
 export const ready = new Promise((resolve, reject) => {

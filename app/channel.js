@@ -13,8 +13,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { SRC_DIR, APP_DIR } from './paths.js';
-import { buildBundle, prepareBundle, isBiliHost } from './inject-contract.js';
-import { canReplay } from '../src/retry-policy.js';
+import { buildBundle, prepareBundle, isBiliHost, loadRetryPolicy } from './inject-contract.js';
 
 const log = (...a) => console.log('[channel]', ...a);
 
@@ -110,6 +109,7 @@ export class Channel {
 
   /** 与插件版 helper 完全一致的调用契约：返回 data 或抛 {code,message} */
   async call(cmd, args = {}, { retry = 1 } = {}) {
+    const { canReplay } = await loadRetryPolicy(SRC_DIR);
     let lastErr;
     for (let i = 0; i <= retry; i++) {
       try {

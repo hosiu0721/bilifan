@@ -17,8 +17,7 @@ import { join } from 'node:path';
 
 const require = createRequire(import.meta.url);
 import { SRC_DIR, APP_DIR } from './paths.js';
-import { buildBundle, prepareBundle, callCode, isBiliHost } from './inject-contract.js';
-import { canReplay } from '../src/retry-policy.js';
+import { buildBundle, prepareBundle, callCode, isBiliHost, loadRetryPolicy } from './inject-contract.js';
 
 const PARTITION = 'persist:bilifan';
 const HOME = 'https://www.bilibili.com/';
@@ -107,6 +106,7 @@ export class ElectronChannel {
 
   /** 与插件 helper 完全一致的契约 */
   async call(cmd, args = {}, { retry = 1 } = {}) {
+    const { canReplay } = await loadRetryPolicy(SRC_DIR);
     let lastErr;
     for (let i = 0; i <= retry; i++) {
       try {

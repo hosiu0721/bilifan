@@ -5,6 +5,38 @@
 - **桌面版** `app/package.json` → 决定 `releases/` 目录名
 - **插件版** `manifest.json` → 影响扩展商店的升级判断，只能增不能减
 
+## 桌面版 0.6.13 — 2026-11-16（插件版无变化）
+
+### N-13 修复：0.6.12 双击后直接弹「启动失败」，完全无法使用
+
+`channel.js` / `channel-electron.js` 为了复用 `canReplay`，写了静态
+`import { canReplay } from '../src/retry-policy.js'`。
+
+打包后 app 的文件被摊平到 `app.asar/` 根下，`..` 解析成 `resources/src/` ——
+那里只有 `app.asar` 一个文件。而 `server.js` 顶层
+`import { createChannel } from './channel.js'`，于是 `boot()` 直接抛
+`ERR_MODULE_NOT_FOUND`，走 `dialog.showErrorBox('启动失败')`，进程退出。
+
+**官方 `启动.bat` 默认启动的就是它。**
+
+修法：
+
+- `inject-contract.js` 新增 `loadRetryPolicy(srcDir)`，用
+  `pathToFileURL(join(SRC_DIR, 'retry-policy.js'))` 动态加载（与 `server.js`
+  的 `loadSrc` 同一套路），两条通道都在 `call()` 开头 await 一次
+- `validate.mjs` 加护栏：`app/*.js` 出现静态 `from '../src/'` 直接判红
+
+**实机验证**（同机、同参数、同数据目录，均 `env -u ELECTRON_RUN_AS_NODE`）：
+
+| 版本 | 结果 |
+|---|---|
+| 0.6.12 | `ERR_MODULE_NOT_FOUND ... resources\src\retry-policy.js`，日志 `启动失败`，弹窗退出 |
+| 0.6.13 | `exit=0`，`SMOKE_RESULT`，账号「轻暇泣露」，1522 个 UP |
+
+**踩坑记录**：本机全局设了 `ELECTRON_RUN_AS_NODE=1`，直接跑打包 exe 会以 Node 模式
+启动、报 `bad option: --smoke` 并立刻退出（exit 9），**日志一行不写**。
+一开始被这个假象误导，以为 0.6.12 能正常启动。
+
 ## 桌面版 0.6.12 — 2026-11-16（插件版无变化）
 
 ### N-12 修复：通道层写命令可被重放

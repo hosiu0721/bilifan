@@ -10,7 +10,23 @@
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
+
+let retryPolicyMod = null;
+
+/**
+ * 动态加载共享模块。
+ *
+ * 为什么不能用静态 `import '../src/retry-policy.js'`：打包后 app 的文件被摊平到
+ * `app.asar/` 根下，`..` 会解析成 `resources/src/`，那里什么都不存在 ——
+ * server.js 顶层 import channel.js，于是启动直接 ERR_MODULE_NOT_FOUND（N-13）。
+ * SRC_DIR 是绝对路径（指向 asar 内的 src/），走 file URL 才能正确解析。
+ */
+export async function loadRetryPolicy(srcDir) {
+  retryPolicyMod ??= await import(pathToFileURL(join(srcDir, 'retry-policy.js')).href);
+  return retryPolicyMod;
+}
 
 /**
  * nonce 不匹配用独立错误码。

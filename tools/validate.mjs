@@ -1,5 +1,5 @@
 // 静态校验：manifest 完整性 + DOM 引用一致性 + HTML 结构
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -96,6 +96,20 @@ ok('分组上限降级为软提示', /overSoftLimit:/.test(planSrc));
 ok('CSRF 缺失会拦截', /csrf/.test(read('src/bili-api.js')));
 ok('未登录会拦截', /isLogin/.test(read('src/bili-api.js')));
 ok('无硬编码密钥', !/SESSDATA\s*=\s*['"][A-Za-z0-9%]/.test(wb + read('src/helper.js')));
+
+/* ---------- 打包路径护栏 ---------- */
+// app/ 的文件打包后摊平在 app.asar 根下，静态 import '../src/xxx.js' 会解析到
+// resources/src/（不存在）—— server.js 顶层 import channel.js，于是启动即崩（N-13）。
+// 共享模块必须走 pathToFileURL(join(SRC_DIR, ...)) 动态加载。
+{
+  const bad = [];
+  for (const f of readdirSync(join(ROOT, 'app'))) {
+    if (!f.endsWith('.js')) continue;
+    const src = readFileSync(join(ROOT, 'app', f), 'utf8');
+    if (/^\s*import[^;]*from\s+['"]\.\.\/src\//m.test(src)) bad.push(f);
+  }
+  ok('app/ 没有静态 ../src/ 导入', bad.length === 0, bad.join(', '));
+}
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 if (fail) process.exit(1);

@@ -5,6 +5,31 @@
 - **桌面版** `app/package.json` → 决定 `releases/` 目录名
 - **插件版** `manifest.json` → 影响扩展商店的升级判断，只能增不能减
 
+## 桌面版 0.6.14 — 2026-11-16（插件版无变化）
+
+### 护栏递归化 + 打包后探针（防同类问题第三次复发）
+
+**护栏递归**：`validate.mjs` 原来只扫 `app/*.js` 顶层，且只认 `import ... from '../src/'`。
+现在递归扫 `app/` 全目录（含 `electron/`、`ui/`），先剥注释再匹配任何 `'../src/'`
+字面量 —— 静态 import、副作用 import、`export ... from`、`createRequire(...)('../src/')`
+四种写法都覆盖（各塞一次测试文件，全部命中）。
+
+**打包后探针**：新增 `tools/probe-package.mjs`，用打包 exe 的 Node 模式
+`import('app.asar/server.js')` 并等 `ready` resolve。不开窗口、不依赖环境变量、60 秒超时。
+已接进 `build.mjs` —— 探针失败则打包直接失败，不会产出「看起来成功」的坏包。
+
+**鉴别力用真实产物验证**：
+
+| 包 | 探针结果 |
+|---|---|
+| 0.6.12（坏） | exit 1，`ERR_MODULE_NOT_FOUND ... resources\src\retry-policy.js` |
+| 0.6.13（好） | exit 0，`PROBE_OK` |
+| 0.6.14 | 打包时自动跑 → `✅ 打包产物模块图完整` |
+
+**为什么不拿 `--smoke` 当探针**：它要开窗口、要 `env -u ELECTRON_RUN_AS_NODE`，
+而且「日志里有 SMOKE_RESULT」可能读到上一次运行的残留 —— N-13 排查时正是被这个坑过。
+探针必须看的是**进程退出码**，不是日志内容。
+
 ## 桌面版 0.6.13 — 2026-11-16（插件版无变化）
 
 ### N-13 修复：0.6.12 双击后直接弹「启动失败」，完全无法使用

@@ -2,6 +2,7 @@
 import { packager } from '@electron/packager';
 import { readFileSync, writeFileSync, mkdirSync, cpSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const APP = dirname(fileURLToPath(import.meta.url));
@@ -119,3 +120,15 @@ try {
 }
 
 console.log(`[build] 输出：${out.join(', ')}`);
+
+// 探针：用真实 exe 的 Node 模式 import asar 里的 server.js。
+// 只验模块图（N-13 这类路径解析错会在这里立刻暴露），不开窗口、不依赖环境变量。
+const target = join(DIST, 'BiliFollowing-win32-x64');
+console.log('[build] 探针检查模块图…');
+const probe = spawnSync(process.execPath, [join(ROOT, 'tools', 'probe-package.mjs'), target], {
+  stdio: 'inherit',
+});
+if (probe.status !== 0) {
+  console.error('[build] 探针失败：这个包启动会崩，不要发出去');
+  process.exit(1);
+}

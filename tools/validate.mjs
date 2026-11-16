@@ -98,17 +98,32 @@ ok('未登录会拦截', /isLogin/.test(read('src/bili-api.js')));
 ok('无硬编码密钥', !/SESSDATA\s*=\s*['"][A-Za-z0-9%]/.test(wb + read('src/helper.js')));
 
 /* ---------- 打包路径护栏 ---------- */
-// app/ 的文件打包后摊平在 app.asar 根下，静态 import '../src/xxx.js' 会解析到
+// app/ 的文件打包后摊平在 app.asar 根下，任何指向 ../src/ 的相对路径都会解析到
 // resources/src/（不存在）—— server.js 顶层 import channel.js，于是启动即崩（N-13）。
 // 共享模块必须走 pathToFileURL(join(SRC_DIR, ...)) 动态加载。
+//
+// 递归扫全目录，四种写法都算：
+//   import x from '../src/a.js' / import '../src/a.js' / export ... from '../src/a.js'
+//   createRequire(import.meta.url)('../src/a.js')
+// 只判字面量：paths.js 用 join(__dirname, '..', 'src') 拼路径，不含 '../src/'，不会误伤。
 {
   const bad = [];
-  for (const f of readdirSync(join(ROOT, 'app'))) {
-    if (!f.endsWith('.js')) continue;
-    const src = readFileSync(join(ROOT, 'app', f), 'utf8');
-    if (/^\s*import[^;]*from\s+['"]\.\.\/src\//m.test(src)) bad.push(f);
-  }
-  ok('app/ 没有静态 ../src/ 导入', bad.length === 0, bad.join(', '));
+  // 先剥注释：源码里可能写着「不要用 import '../src/x.js'」这类说明，不该算违规
+  const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  const scan = (file, rel) => {
+    if (/['"]\.\.\/src\//.test(stripComments(readFileSync(file, 'utf8')))) bad.push(rel);
+  };
+  const walk = (dir, rel = '') => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (e.name === 'node_modules' || e.name.startsWith('.')) continue;
+      const child = join(dir, e.name);
+      const childRel = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) walk(child, childRel);
+      else if (e.name.endsWith('.js')) scan(child, childRel);
+    }
+  };
+  walk(join(ROOT, 'app'));
+  ok('app/ 没有指向 ../src/ 的模块路径', bad.length === 0, bad.join(', '));
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

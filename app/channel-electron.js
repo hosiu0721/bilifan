@@ -18,6 +18,7 @@ import { join } from 'node:path';
 const require = createRequire(import.meta.url);
 import { SRC_DIR, APP_DIR } from './paths.js';
 import { buildBundle, prepareBundle, callCode, isBiliHost } from './inject-contract.js';
+import { canReplay } from '../src/retry-policy.js';
 
 const PARTITION = 'persist:bilifan';
 const HOME = 'https://www.bilibili.com/';
@@ -121,7 +122,9 @@ export class ElectronChannel {
         return res.data;
       } catch (e) {
         lastErr = e;
-        if ([-101, -111, -400, -404].includes(e.code)) throw e;
+        // 统一判据：写命令任何错误码都不重放，风控/未登录也不重试。
+        // 原来这里是手写白名单，页面代理返回 -401 就能诱导重建、把写命令重发一遍（N-12）
+        if (!canReplay(cmd, e.code)) throw e;
         if (i < retry) {
           log(`调用失败，重建页面后重试：${cmd} · ${e.message}`);
           await this.hardReset();

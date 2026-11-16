@@ -1,0 +1,102 @@
+// 自测：通道层的重试判据（N-12）
+//
+// 这一层原来自己写了一份「不重试白名单」，和 retry-policy.js 各管各的。
+// 页面代理返回 -401 就能诱导 hardReset → 把写命令重发一遍（报告实测 addUsers 发 2 次）。
+// 现在统一走 canReplay(cmd, code)，这里锁住行为，别让白名单再长回来。
+import { Channel } from '../app/channel.js';
+
+let pass = 0;
+let fail = 0;
+const eq = (n, a, b) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  ok ? pass++ : fail++;
+  console.log(`${ok ? '✅' : '❌'} ${n}${ok ? '' : `\n   期望 ${JSON.stringify(b)}\n   实际 ${JSON.stringify(a)}`}`);
+};
+
+/** 假 page：evaluate 无参 = __bfReady 检查；带 [cmd,args,nonce] = 真实调用 */
+function mkPage(handler) {
+  const calls = [];
+  return {
+    calls,
+    url: () => 'https://www.bilibili.com/',
+    isClosed: () => false,
+    goto: async () => {},
+    evaluate: async (_fn, arg) => {
+      if (arg === undefined) return true;
+      calls.push(arg);
+      return handler(arg, calls.length);
+    },
+  };
+}
+
+function mkChannel(handler) {
+  const ch = new Channel({});
+  ch.ctx = {}; // 跳过 launch，不真的开浏览器
+  ch.nonce = 'n0nce';
+  ch.page = mkPage(handler);
+  ch.hardReset = async () => {}; // 真实现会重启 Edge
+  return ch;
+}
+
+/* 写命令：任何错误码都不重放 */
+{
+  const ch = mkChannel(async () => ({ ok: false, error: { code: -401, message: '调用凭据不匹配' } }));
+  let err = null;
+  try {
+    await ch.call('createGroup', { name: 'x' });
+  } catch (e) {
+    err = e;
+  }
+  eq('写命令遇 -401 只调一次', ch.page.calls.length, 1);
+  eq('错误码原样透传', err?.code, -401);
+}
+
+{
+  const ch = mkChannel(async () => ({ ok: false, error: { code: -993, message: '页面无响应' } }));
+  let err = null;
+  try {
+    await ch.call('setGroup', { fids: [1], tagid: 111 });
+  } catch (e) {
+    err = e;
+  }
+  eq('写命令遇超时也不重放', ch.page.calls.length, 1);
+  eq('超时错误透传', err?.code, -993);
+}
+
+/* 读命令：超时可重试（canReplay 为 true） */
+{
+  let n = 0;
+  const ch = mkChannel(async () => {
+    n += 1;
+    if (n === 1) return { ok: false, error: { code: -993, message: '页面无响应' } };
+    return { ok: true, data: ['a'] };
+  });
+  const data = await ch.call('groups', {});
+  eq('读命令遇超时会重试', ch.page.calls.length, 2);
+  eq('重试后拿到结果', data, ['a']);
+}
+
+/* 读命令：风控 / 未登录不重试 */
+{
+  for (const code of [-412, -101, -400, -995]) {
+    const ch = mkChannel(async () => ({ ok: false, error: { code, message: 'x' } }));
+    try {
+      await ch.call('groups', {});
+    } catch {}
+    eq(`读命令遇 ${code} 不重试`, ch.page.calls.length, 1);
+  }
+}
+
+/* nonce 必须传给 __bfCall */
+{
+  let captured = null;
+  const ch = mkChannel(async (arg) => {
+    captured = arg;
+    return { ok: true, data: null };
+  });
+  await ch.call('groups', { a: 1 });
+  eq('调用参数是 [cmd, args, nonce]', captured, ['groups', { a: 1 }, 'n0nce']);
+}
+
+console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
+if (fail) process.exit(1);

@@ -12,7 +12,14 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-/** nonce 不匹配用独立错误码：-400 在两条通道的不重试白名单里，会让页面永远不重建 */
+/**
+ * nonce 不匹配用独立错误码。
+ * -400 是「参数错误」，两条通道都把它当不重试 —— 拿它表示凭据问题会让页面永远不重建；
+ * -401 不在不重试名单里，重建后会重新注入、生成新凭据，能自愈。
+ *
+ * 注意：inpage.js 是注入到页面里的普通脚本，不能 import，那边硬编码了 -401。
+ * tools/test-inpage.mjs 有一条断言锁住两处一致，改这里要同步改那边。
+ */
 export const NONCE_MISMATCH = -401;
 
 /** 去掉 ESM 语法，让三段代码能拼成一段普通脚本 */

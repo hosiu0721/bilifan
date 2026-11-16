@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
-import { buildBundle, prepareBundle, isBiliHost } from '../app/inject-contract.js';
+import { buildBundle, prepareBundle, isBiliHost, NONCE_MISMATCH } from '../app/inject-contract.js';
 
 let pass = 0;
 let fail = 0;
@@ -48,6 +48,7 @@ eq('__bfReady 已挂载', sandbox.__bfReady, true);
 const bad = await sandbox.__bfCall('__none__', {}, 'wrong');
 eq('错误 nonce 被拒（-401，不进 -400 白名单）', bad.error?.code, -401);
 eq('错误 nonce 的文案', bad.error?.message, '调用凭据不匹配');
+ok('inpage 硬编码的码与常量一致', bundle.includes(`code: ${NONCE_MISMATCH}, message: '调用凭据不匹配'`));
 
 const missing = await sandbox.__bfCall('__none__', {});
 eq('不带 nonce 也被拒', missing.error?.code, -401);

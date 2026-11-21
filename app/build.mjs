@@ -116,10 +116,28 @@ try {
 } catch (e) {
   console.error('[build] 打包失败：' + e.message);
   console.error('[build] 如果是 EBUSY/EPERM，请先关闭正在运行的程序。');
+  // 半成品目录会让 启动.bat 选中它（N-14 残留②）
+  discardDist(`打包异常：${e.message}`);
   process.exit(1);
 }
 
 console.log(`[build] 输出：${out.join(', ')}`);
+
+/** 丢弃半成品：先改名成 .FAILED（启动.bat 会跳过），再尝试删除 */
+function discardDist(reason) {
+  const failed = `${DIST}.FAILED`;
+  try {
+    renameSync(DIST, failed);
+    try {
+      rmSync(failed, { recursive: true, force: true });
+      console.error(`[build] ${reason}，已删除：${DIST}`);
+    } catch {
+      console.error(`[build] ${reason}，已改名为 ${failed}（请手动清理）`);
+    }
+  } catch (e) {
+    console.error(`[build] ${reason}，且无法清理 ${DIST}（${e.message}），请手动删除`);
+  }
+}
 
 // 探针：用真实 exe 的 Node 模式 import asar 里的 server.js + channel-electron.js。
 // 只验模块图（N-13 这类路径解析错会在这里立刻暴露），不开窗口、不依赖环境变量。
@@ -130,21 +148,6 @@ const probe = spawnSync(process.execPath, [join(ROOT, 'tools', 'probe-package.mj
   stdio: 'inherit',
 });
 if (probe.status !== 0) {
-  console.error('[build] 探针失败：这个包启动会崩，不要发出去');
-  // 不清掉的话，启动.bat 按目录时间取最新，会选中这个坏包（N-14）。
-  // 先改名再删：打包刚结束时文件常被占用，rename 比 rm 可靠，
-  // 而 .FAILED 后缀会让启动.bat 立刻跳过它。
-  const failed = `${DIST}.FAILED`;
-  try {
-    renameSync(DIST, failed);
-    try {
-      rmSync(failed, { recursive: true, force: true });
-      console.error(`[build] 已删除坏包：${DIST}`);
-    } catch {
-      console.error(`[build] 坏包已改名为 ${failed}，请手动清理（启动.bat 会跳过它）`);
-    }
-  } catch (e) {
-    console.error(`[build] 无法清理 ${DIST}（${e.message}），启动.bat 仍可能选中它，请手动删除`);
-  }
+  discardDist('探针失败：这个包启动会崩，不要发出去');
   process.exit(1);
 }

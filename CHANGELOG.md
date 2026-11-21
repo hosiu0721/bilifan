@@ -5,6 +5,56 @@
 - **桌面版** `app/package.json` → 决定 `releases/` 目录名
 - **插件版** `manifest.json` → 影响扩展商店的升级判断，只能增不能减
 
+## 桌面版 0.6.20 — 2026-11-22（插件版无变化）
+
+### N-19：护栏状态机在正则字面量后误判成「字符串」
+
+`stripComments` 遇到正则里的引号（`/['"]/g`）就进入字符串状态，之后整个文件都被
+当成字符串 → 注释没剥、后续注释里提到 `../src/` 直接误报。
+
+修法：单/双引号字符串**不能跨行**，走到 `\n` 还没闭合就复位（模板字符串可以跨行，不复位）。
+
+验证：`const re = /['"]/g;` + 下一行注释提到 `'../src/x.js'` —— 修复前误报，修复后 38/0。
+
+### N-15 剩余 A/B：探针只证明模块图能加载，不证明初始化
+
+**A：入口文件纳入检查**。`electron/main.js` / `preload.cjs` / `ui/*` 依赖 Electron
+运行时，import 会直接崩，现在改成检查它们**确实在 asar 里**（打包漏文件同样是启动即死）。
+
+> 第一次写漏了 `ui/workbench.js` —— 那是**插件版**的文件，桌面版只有
+> `app.html` / `app.js` / `workbench.css`。探针自己抓到了这个错误。
+
+**B：真的起一次服务**。原来设 `BF_NO_LISTEN=1`，`ready` 立即 resolve，等于没验证
+store / crawler 初始化。现在设 `BF_PORT=0`（系统分配），`ready` resolve 出**真实端口**
+才算通过，跑完 `shutdown()`。
+
+### N-15 剩余 C：大小写漏检
+
+Windows 文件系统大小写不敏感，`'../SRC/x.js'` 和 `x.JS` 一样能解析。
+正则加 `i` 标志，扩展名判断加 `toLowerCase()`。
+
+### N-18：探针启动方式的三处硬伤
+
+- **① npm 脚本不清 `ELECTRON_RUN_AS_NODE`**：本机全局设了它，`npm run probe:channel`
+  会被当成 node 跑、报 `bad option`。新增 `tools/probe-channel-run.mjs` 包装，
+  自己清环境变量。实测：`ELECTRON_RUN_AS_NODE=1` 下 `npm run probe:channel` 正常
+- **② `test-channel` 用 `shell: true` + `.cmd`**：仓库路径含空格必红。改走包装脚本，
+  spawn `node` + `dist/electron.exe` 绝对路径，不需要 shell
+- **③ `package-lock.json` 版本还停在 `0.1.0`**：同步到 `0.6.20`
+
+### N-14 残留 ②③：另两条会产生「坏包被选中」的路径
+
+- **② packager 自己抛异常**（`build.mjs` 的 catch）也走 `discardDist`，
+  不再留半成品目录
+- **③ `启动.bat` 除了跳过 `.FAILED`，还要求目录里真的有
+  `BiliFollowing-win32-x64\BiliFollowing.exe`** —— 打包中途崩掉的空壳目录同样跳过
+
+验证：建一个空的 `releases/zzz-empty`（最新、无 exe），启动脚本选出的是
+`0.6.20-202611211644`。
+
+**测试**：全量 14 个 + validate 38 全绿；0.6.20 打包探针通过（真的 listen），
+GUI 实跑 exit 0。
+
 ## 桌面版 0.6.19 — 2026-11-21（插件版无变化）
 
 ### N-15 修复：护栏与探针的覆盖边界

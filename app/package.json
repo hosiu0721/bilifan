@@ -3,7 +3,7 @@
   "productName": "B站关注整理器",
   "private": true,
   "type": "module",
-  "version": "0.6.19",
+  "version": "0.6.20",
   "description": "按视频标题与标签给已关注 UP 分类，可写回关注分组",
   "main": "electron/main.js",
   "scripts": {
@@ -13,7 +13,7 @@
     "login": "node login.js",
     "login:node": "node login.js",
     "build": "node build.mjs",
-    "probe:channel": "electron ../tools/probe-channel.mjs"
+    "probe:channel": "node ../tools/probe-channel-run.mjs"
   },
   "dependencies": {},
   "devDependencies": {

@@ -3,7 +3,7 @@ setlocal enabledelayedexpansion
 set "REL=%~dp0releases"
 set "NEWEST="
 if exist "%REL%" for /f "delims=" %%D in ('dir /b /ad /o-d "%REL%" 2^>nul') do (
-  if not defined NEWEST if not "%%~xD"==".FAILED" set "NEWEST=%%D"
+  if not defined NEWEST if not "%%~xD"==".FAILED" if exist "%REL%\%%D\BiliFollowing-win32-x64\BiliFollowing.exe" set "NEWEST=%%D"
 )
 if defined NEWEST (
   set "EXE=%REL%\!NEWEST!\BiliFollowing-win32-x64\BiliFollowing.exe"

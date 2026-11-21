@@ -138,6 +138,10 @@ ok('无硬编码密钥', !/SESSDATA\s*=\s*['"][A-Za-z0-9%]/.test(wb + read('src/
         }
         if ((state === 'single' && c === "'") || (state === 'double' && c === '"') || (state === 'tpl' && c === '`')) {
           state = null;
+        } else if (c === '\n' && state !== 'tpl') {
+          // 单/双引号字符串不能跨行：走到换行还没闭合，说明前面把正则或注释里的引号
+          // 当成了字符串开头（N-19）。模板字符串可以跨行，不复位。
+          state = null;
         }
         continue;
       }
@@ -172,7 +176,7 @@ ok('无硬编码密钥', !/SESSDATA\s*=\s*['"][A-Za-z0-9%]/.test(wb + read('src/
       const childRel = rel ? `${rel}/${e.name}` : e.name;
       if (e.isDirectory()) walk(child, childRel);
       // 正斜杠和反斜杠都算，且允许转义后的双反斜杠（源码里写 '..\\src\\x.js' 时是两个）
-      else if (EXT.has(extname(e.name)) && /\.\.[\\/]+src\b/.test(stripComments(readFileSync(child, 'utf8')))) {
+      else if (EXT.has(extname(e.name).toLowerCase()) && /\.\.[\\/]+src\b/i.test(stripComments(readFileSync(child, 'utf8')))) {
         bad.push(childRel);
       }
     }

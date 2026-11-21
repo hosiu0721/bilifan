@@ -109,16 +109,12 @@ function mkChannel(handler) {
 /* Electron 通道必须真的走隔离世界（N-16）
    这里 spawn 一次真实 Electron：把 evalInWorld 改回 executeJavaScript 会红。 */
 {
-  const bin = process.platform === 'win32' ? 'electron.cmd' : 'electron';
-  const env = { ...process.env };
-  delete env.ELECTRON_RUN_AS_NODE; // 本机全局设了，不清会被当成 node 跑
-
-  const r = spawnSync(join(ROOT, 'app', 'node_modules', '.bin', bin), ['../tools/probe-channel.mjs'], {
+  // 走包装脚本：它负责清 ELECTRON_RUN_AS_NODE、拼 dist 里的真实 exe 路径，
+  // 不经过 .bin 的 .cmd shim，也就不需要 shell（路径含空格时 shell 会断，N-18②）
+  const r = spawnSync(process.execPath, [join(ROOT, 'tools', 'probe-channel-run.mjs')], {
     cwd: join(ROOT, 'app'),
-    env,
     encoding: 'utf8',
     timeout: 90000,
-    shell: process.platform === 'win32', // .cmd 需要 shell
   });
 
   const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;

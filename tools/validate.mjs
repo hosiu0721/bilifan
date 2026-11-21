@@ -1,6 +1,6 @@
 // 静态校验：manifest 完整性 + DOM 引用一致性 + HTML 结构
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { join, dirname, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -107,19 +107,74 @@ ok('无硬编码密钥', !/SESSDATA\s*=\s*['"][A-Za-z0-9%]/.test(wb + read('src/
 //   createRequire(import.meta.url)('../src/a.js')
 // 只判字面量：paths.js 用 join(__dirname, '..', 'src') 拼路径，不含 '../src/'，不会误伤。
 {
-  const bad = [];
-  // 先剥注释：源码里可能写着「不要用 import '../src/x.js'」这类说明，不该算违规
-  const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-  const scan = (file, rel) => {
-    if (/['"]\.\.\/src\//.test(stripComments(readFileSync(file, 'utf8')))) bad.push(rel);
+  // 状态机剥注释：块注释、整行注释、**行尾注释**都剥掉，字符串内容保留
+  // （路径就在字符串里，不能连它一起丢）
+  const stripComments = (src) => {
+    let out = '';
+    let state = null;
+    for (let i = 0; i < src.length; i++) {
+      const c = src[i];
+      const d = src[i + 1];
+      if (state === 'line') {
+        if (c === '\n') {
+          state = null;
+          out += c;
+        }
+        continue;
+      }
+      if (state === 'block') {
+        if (c === '*' && d === '/') {
+          state = null;
+          i++;
+        }
+        continue;
+      }
+      if (state) {
+        out += c;
+        if (c === '\\') {
+          out += d ?? '';
+          i++;
+          continue;
+        }
+        if ((state === 'single' && c === "'") || (state === 'double' && c === '"') || (state === 'tpl' && c === '`')) {
+          state = null;
+        }
+        continue;
+      }
+      if (c === '/' && d === '/') {
+        state = 'line';
+        i++;
+        continue;
+      }
+      if (c === '/' && d === '*') {
+        state = 'block';
+        i++;
+        continue;
+      }
+      if (c === "'") {
+        state = 'single';
+      } else if (c === '"') {
+        state = 'double';
+      } else if (c === '`') {
+        state = 'tpl';
+      }
+      out += c;
+    }
+    return out;
   };
+
+  const EXT = new Set(['.js', '.mjs', '.cjs']);
+  const bad = [];
   const walk = (dir, rel = '') => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
       if (e.name === 'node_modules' || e.name.startsWith('.')) continue;
       const child = join(dir, e.name);
       const childRel = rel ? `${rel}/${e.name}` : e.name;
       if (e.isDirectory()) walk(child, childRel);
-      else if (e.name.endsWith('.js')) scan(child, childRel);
+      // 正斜杠和反斜杠都算，且允许转义后的双反斜杠（源码里写 '..\\src\\x.js' 时是两个）
+      else if (EXT.has(extname(e.name)) && /\.\.[\\/]+src\b/.test(stripComments(readFileSync(child, 'utf8')))) {
+        bad.push(childRel);
+      }
     }
   };
   walk(join(ROOT, 'app'));

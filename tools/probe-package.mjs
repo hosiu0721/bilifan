@@ -7,7 +7,7 @@
 //
 // 用法：node tools/probe-package.mjs releases/0.6.13-202611161201/BiliFollowing-win32-x64
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -22,6 +22,12 @@ if (!existsSync(exe) || !existsSync(asar)) {
 }
 
 const dataDir = mkdtempSync(join(tmpdir(), 'bf-probe-'));
+// 探针是短命进程，退出时把临时数据目录清掉，别在 %TEMP% 里积一堆空目录（N-15）
+process.on('exit', () => {
+  try {
+    rmSync(dataDir, { recursive: true, force: true });
+  } catch {}
+});
 const serverUrl = pathToFileURL(join(asar, 'server.js')).href;
 // server.js 只在 createChannel() 里动态 import channel-electron.js，BF_NO_LISTEN=1 下
 // ready 立即 resolve、走不到那条路径。这里单独 import 一次，把它的模块图也纳进探针（N-16）

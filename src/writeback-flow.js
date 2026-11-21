@@ -54,7 +54,7 @@ async function attempt(fn, { retry, retryDelayMs, sleep, onRetry }) {
  * @param {typeof chunk} [deps.chunkFn]
  * @param {number} [deps.delayMs]
  * @param {number} [deps.createDelayMs]
- * @param {number} [deps.retry]
+ * @param {number} [deps.retry] 已废弃：写命令一律不重放，这个值不再参与决策
  *
  * @returns {Promise<{ok:boolean, moved:number, undo:Array<{fid:number,tagid:number}>, lines:string[], groups:Array, completedRows:number, totalRows:number, error?:{message:string,code?:number}}>}
  */
@@ -68,7 +68,6 @@ export async function runWriteback(rows, deps) {
     chunkFn = chunk,
     delayMs = DEFAULTS.delayMs,
     createDelayMs = DEFAULTS.createDelayMs,
-    retry = DEFAULTS.retry,
     retryDelayMs = DEFAULTS.retryDelayMs,
   } = deps ?? {};
 
@@ -118,7 +117,10 @@ export async function runWriteback(rows, deps) {
       for (let i = 0; i < batches.length; i++) {
         const batch = batches[i];
         await attempt(() => setGroup(batch, tagid), {
-          retry,
+          // 不重放：setGroup 虽然幂等（移两次结果一样），但每个重发都是一次真实的
+          // 账号写操作 —— 触发风控的代价比一次中断高得多。中断后重跑写回会跳过
+          // 已经移好的 UP，代价更低。
+          retry: 0,
           retryDelayMs,
           sleep,
           onRetry: (e, n) =>
@@ -232,7 +234,6 @@ export async function runUndo(undo = [], deps = {}) {
     setGroup,
     sleep = async () => {},
     onLog = () => {},
-    retry = DEFAULTS.retry,
     retryDelayMs = DEFAULTS.retryDelayMs,
     delayMs = DEFAULTS.delayMs,
     chunkFn = chunk,
@@ -311,7 +312,8 @@ export async function runUndo(undo = [], deps = {}) {
       for (let i = 0; i < batches.length; i++) {
         const batch = batches[i];
         await attempt(() => setGroup(batch.map((x) => x.fid), tagid), {
-          retry,
+          // 同上：撤销同样不重放写命令
+          retry: 0,
           retryDelayMs,
           sleep,
           onRetry: (e, n) => say(`· 移回分组 ${tagid} 第 ${i + 1} 批失败，重试 ${n}（${e.message}）`, 'info'),

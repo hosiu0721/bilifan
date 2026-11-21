@@ -94,14 +94,13 @@ const ROW = (category, target, fids) => ({ category, target, fids });
   eq('没有为跳过行发请求', h.calls.filter((c) => c[0] === 'move')[0][2], [2]);
 }
 
-/* 4. 单批失败后重试一次成功 */
+/* 4. 单批失败即中断（写命令不重放） */
 {
   const h = harness({ failOnBatch: 1, failTimes: 1 });
   const r = await runWriteback([ROW('游戏', 111, [1, 2])], h.deps);
-  ok('重试后仍然成功', r.ok);
-  eq('实际调用了两次 setGroup', h.calls.filter((c) => c[0] === 'move').length, 2);
-  ok('日志里记了重试', r.lines.some((l) => l.includes('重试 1')));
-  eq('重试前有等待', h.sleeps.some((ms) => ms === DEFAULTS.retryDelayMs), true);
+  eq('失败即中断', r.ok, false);
+  eq('只发了一次 setGroup', h.calls.filter((c) => c[0] === 'move').length, 1);
+  eq('没有重试等待', h.sleeps.some((ms) => ms === DEFAULTS.retryDelayMs), false);
 }
 
 /* 5. 重试仍失败 → 中断并报进度 */
@@ -191,22 +190,20 @@ const ROW = (category, target, fids) => ({ category, target, fids });
 }
 
 {
-  // 失败重试一次后成功
+  // 撤销也不重放：风控一次就中断，不在同一个错误上连撞
   let n = 0;
   const r = await runUndo([{ fid: 1, tagid: 111 }], {
     setGroup: async () => {
       n += 1;
-      if (n === 1) {
-        const e = new Error('风控');
-        e.code = -412;
-        throw e;
-      }
+      const e = new Error('风控');
+      e.code = -412;
+      throw e;
     },
     sleep: async () => {},
     retry: 1,
   });
-  eq('重试后成功', r.ok, true);
-  eq('实际调用两次', n, 2);
+  eq('风控一次就中断', r.ok, false);
+  eq('只调了一次', n, 1);
 }
 
 {
@@ -405,6 +402,39 @@ const ROW = (category, target, fids) => ({ category, target, fids });
   eq('中断返回失败', r.ok, false);
   eq('中断阶段标记为 create', r.error?.stage, 'create');
   eq('没有产生撤销记录', r.undo.length, 0);
+}
+
+/* ---------------- 共享层：写命令不重放（N-12 残留） ---------------- */
+{
+  let moves = 0;
+  const r = await runWriteback([ROW('游戏', 111, [1, 2])], {
+    createGroup: async () => ({ tagid: 111 }),
+    setGroup: async () => {
+      moves += 1;
+      throw new Error('移人失败');
+    },
+    getOrigTag: () => 0,
+    sleep: async () => {},
+    retry: 1, // 即使上层允许重试，写命令也只该发一次
+    retryDelayMs: 0,
+  });
+  eq('写回移人只调一次', moves, 1);
+  eq('写回中断返回失败', r.ok, false);
+}
+
+{
+  let moves = 0;
+  const r = await runUndo([{ fid: 1, tagid: 111 }], {
+    setGroup: async () => {
+      moves += 1;
+      throw new Error('撤销失败');
+    },
+    sleep: async () => {},
+    retry: 1,
+    retryDelayMs: 0,
+  });
+  eq('撤销移人只调一次', moves, 1);
+  eq('撤销返回失败', r.ok, false);
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

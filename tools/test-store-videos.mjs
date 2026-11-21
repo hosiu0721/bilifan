@@ -1,6 +1,6 @@
 // 自测：视频外置（schemaVersion 3）
 // 验收标准来自 docs/技术方案.md 的 P0 一节，这里逐条锁死。
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, statSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, statSync, mkdirSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { Store, SCHEMA_VERSION, summarizeVideos } from '../app/store.js';
@@ -151,7 +151,7 @@ const mkVideo = (i, extra = {}) => ({
   eq('分类保留', s.getCategories(), [{ name: '游戏', keywords: ['游戏'] }]);
   eq('归属保留', s.getAssignments()[200], ['游戏']);
   eq('抓取状态保留', s.getUp(201).emptyKind, 'no-upload');
-  ok('迁移前留了备份', existsSync(`${file}.pre-v${SCHEMA_VERSION}.bak`));
+  ok('迁移前留了备份（带时间戳）', readdirSync(d).some((f) => f.startsWith(`${'db.json'}.pre-v${SCHEMA_VERSION}-`) && f.endsWith('.bak')));
 
   // 落盘后再开：不该重迁
   const s2 = new Store(file);
@@ -311,6 +311,58 @@ const mkVideo = (i, extra = {}) => ({
   eq('主库也更新成 3 个', JSON.parse(readFileSync(file, 'utf8')).ups['500'].videoCount, 3);
 
   clearTimeout(s._timer);
+}
+
+/* ---------------- 加载与迁移的失败路径（P1-1 / P1-2） ---------------- */
+{
+  // P1-1：读文件失败（这里用目录触发 EISDIR）不能当成「文件损坏」改名重开
+  const dir = mkdtempSync(join(tmpdir(), 'bf-p11-'));
+  const fake = join(dir, 'as-dir');
+  mkdirSync(fake);
+  let err = null;
+  try {
+    new Store(fake);
+  } catch (e) {
+    err = e;
+  }
+  ok('P1-1 读失败会抛出而不是静默重开', /读取数据文件失败/.test(err?.message ?? ''));
+  ok('P1-1 原路径还在（没被改名成 .broken）', existsSync(fake));
+}
+
+{
+  // P1-2：迁移中途失败时，内存必须保持旧格式，版本号不前进
+  const dir = mkdtempSync(join(tmpdir(), 'bf-p12-'));
+  const file = join(dir, 'db.json');
+  writeFileSync(
+    file,
+    // v1：v1→v2 会把 assignments 从 string 改成数组（成功），v2→v3 落盘失败
+    JSON.stringify({
+      version: 1,
+      assignments: { 7: '游戏' },
+      ups: { 7: { mid: 7, uname: 'a', videos: [{ bvid: 'BV1', title: 't' }] } },
+    })
+  );
+  // 迁移在构造里就跑完了，必须在那之前让落盘步骤失败
+  const orig = Store.prototype.writeVideos;
+  Store.prototype.writeVideos = () => {
+    throw new Error('磁盘满');
+  };
+  let st;
+  try {
+    st = new Store(file);
+  } finally {
+    Store.prototype.writeVideos = orig;
+  }
+
+  ok('P1-2 记录了迁移失败', /迁移 v2 → v3 失败/.test(st.migrateError ?? ''));
+  // 关键：v1→v2 那一步已经在副本上跑过了，不能污染内存里的原件
+  eq('P1-2 前一步迁移没有污染内存', st.data.assignments?.[7], '游戏');
+  ok('P1-2 内存仍是旧格式（videos 还在）', Array.isArray(st.data.ups?.[7]?.videos));
+  eq('P1-2 版本号没有前进', st.data.schemaVersion, 1);
+  ok(
+    'P1-2 迁移前备份名带时间戳',
+    readdirSync(dir).some((f) => /\.pre-v\d+-\d{14}\.bak$/.test(f))
+  );
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

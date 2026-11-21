@@ -202,61 +202,77 @@ export class Store {
   /* ---------------- 读写 ---------------- */
 
   load() {
+    if (!existsSync(this.file)) return this;
+
+    // 读文件失败（被占用 / 权限 / 杀软扫描）**不是**数据损坏。
+    // 原来这类错误也会被当成损坏、把文件改名搬走，随后任意 touch() 把空库写回（P1-1）。
+    let raw;
     try {
-      if (!existsSync(this.file)) return this;
-      const raw = readFileSync(this.file, 'utf8');
-      const parsed = JSON.parse(raw);
-      this.data = { ...EMPTY(), ...parsed };
-      if (!this.data.ups || typeof this.data.ups !== 'object') this.data.ups = {};
-      if (!this.data.assignments || typeof this.data.assignments !== 'object') this.data.assignments = {};
-
-      // 逐级迁移到当前格式；老文件没有版本号按 v1 处理。
-      // 注意：必须从"原始文件"里取版本号 —— this.data 已经被 EMPTY() 的默认值填成当前版本了。
-      const from = Number(parsed.schemaVersion ?? parsed.version) || 1;
-      if (from < SCHEMA_VERSION) {
-        // 迁移会删字段（v2→v3 要把 videos 搬出去），失败就不可逆，先留一份原件。
-        // 固定文件名覆盖写，避免反复失败时堆一堆备份。
-        const preBak = `${this.file}.pre-v${SCHEMA_VERSION}.bak`;
-        try {
-          copyFileSync(this.file, preBak);
-        } catch (e) {
-          console.warn(`[store] 迁移前备份失败（继续迁移）：${e.message}`);
-        }
-
-        let ok = true;
-        for (let v = from; v < SCHEMA_VERSION; v++) {
-          const fn = MIGRATIONS[v - 1];
-          if (!fn) continue;
-          try {
-            fn(this.data, this);
-          } catch (e) {
-            // 链式迁移，前一步没成功不能往后走。
-            // 这里不能 throw 到外层 —— 外层会把 db.json 当"损坏"改名重开，1522 个 UP 就全没了。
-            ok = false;
-            this.migrateError = `数据迁移 v${v} → v${v + 1} 失败：${e.message}`;
-            console.error(`[store] ${this.migrateError}`);
-            break;
-          }
-        }
-
-        if (ok) {
-          this.data.schemaVersion = SCHEMA_VERSION;
-          this.migrated = true;
-          console.log(`[store] 数据已从 v${from} 迁移到 v${SCHEMA_VERSION}（原始文件备份在 ${preBak}）`);
-        } else {
-          // 保持旧版本号，下次启动重试。迁移本身是幂等的（已拆出去的会被跳过），不会重复搬。
-          this.data.schemaVersion = from;
-        }
-      }
+      raw = readFileSync(this.file, 'utf8');
     } catch (e) {
-      // 文件损坏不能让程序起不来：备份后重开
+      throw new Error(`读取数据文件失败（${e.code || e.message}）：${this.file}。文件未被改动。`);
+    }
+
+    // 只有 JSON 语法错误才算「文件损坏」，其余异常照抛，交给上层报错
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (e) {
+      if (!(e instanceof SyntaxError)) throw e;
       const bak = `${this.file}.broken-${Date.now()}`;
       try {
         renameSync(this.file, bak);
       } catch {}
-      console.warn(`[store] 数据文件损坏，已备份到 ${bak}：${e.message}`);
+      console.warn(`[store] 数据文件不是合法 JSON，已备份到 ${bak}：${e.message}`);
       this.data = EMPTY();
+      return this;
     }
+
+    this.data = { ...EMPTY(), ...parsed };
+    if (!this.data.ups || typeof this.data.ups !== 'object') this.data.ups = {};
+    if (!this.data.assignments || typeof this.data.assignments !== 'object') this.data.assignments = {};
+
+    // 逐级迁移到当前格式；老文件没有版本号按 v1 处理。
+    // 注意：必须从"原始文件"里取版本号 —— this.data 已经被 EMPTY() 的默认值填成当前版本了。
+    const from = Number(parsed.schemaVersion ?? parsed.version) || 1;
+    if (from >= SCHEMA_VERSION) return this;
+
+    // 迁移会删字段（v2→v3 要把 videos 搬出去），失败就不可逆，先留一份原件。
+    // 名字带时间戳：固定名会被上一次的中间态覆盖，等于没有备份（P1-2）。
+    const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+    const preBak = `${this.file}.pre-v${SCHEMA_VERSION}-${stamp}.bak`;
+    try {
+      copyFileSync(this.file, preBak);
+    } catch (e) {
+      console.warn(`[store] 迁移前备份失败（继续迁移）：${e.message}`);
+    }
+
+    // 在**副本**上迁移：中途失败时内存里还是原件，不会出现「新格式数据 + 旧版本号」，
+    // 也就不怕运行中某次 touch() 把这个中间态写回磁盘（P1-2）
+    const draft = structuredClone(this.data);
+    for (let v = from; v < SCHEMA_VERSION; v++) {
+      const fn = MIGRATIONS[v - 1];
+      if (!fn) continue;
+      try {
+        fn(draft, this);
+      } catch (e) {
+        // 链式迁移，前一步没成功不能往后走。
+        // 不 throw 到上层 —— 那会被当成文件损坏、1522 个 UP 全没。
+        // 丢弃 draft，保持旧格式 + 旧版本号，下次启动重试。
+        this.migrateError = `数据迁移 v${v} → v${v + 1} 失败：${e.message}`;
+        console.error(`[store] ${this.migrateError}`);
+        // 版本号必须显式回填：老文件只有 version 字段，展开后 this.data.schemaVersion
+        // 拿的是 EMPTY() 的当前版本 —— 不回填就会以「v1 数据 + v4 版本号」落盘，
+        // 下次启动直接跳过迁移，数据永远停在半迁移态
+        this.data.schemaVersion = from;
+        return this;
+      }
+    }
+
+    this.data = draft;
+    this.data.schemaVersion = SCHEMA_VERSION;
+    this.migrated = true;
+    console.log(`[store] 数据已从 v${from} 迁移到 v${SCHEMA_VERSION}（原始文件备份在 ${preBak}）`);
     return this;
   }
 

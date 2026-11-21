@@ -21,25 +21,13 @@ export const DEFAULTS = {
 };
 
 /**
- * 带重试的调用
- * @param {Function} fn
- * @param {{retry:number, retryDelayMs:number, sleep:Function, onRetry?:Function}} opts
+ * 直接调用一次，失败就抛。
+ *
+ * 这里原来是个带重试的 attempt()，但写回和撤销全是写命令 —— 一律不重放，
+ * 三处调用传的都是 retry: 0，重试分支和 onRetry/retryDelayMs 从来没执行过。
+ * 改成显式的一次性调用，让「不重放」成为结构保证，而不是靠调用方记得传 0（N-17）。
  */
-async function attempt(fn, { retry, retryDelayMs, sleep, onRetry }) {
-  let lastErr;
-  for (let i = 0; i <= retry; i++) {
-    try {
-      return await fn();
-    } catch (e) {
-      lastErr = e;
-      if (i < retry) {
-        onRetry?.(e, i + 1);
-        await sleep(retryDelayMs);
-      }
-    }
-  }
-  throw lastErr;
-}
+const callOnce = (fn) => fn();
 
 /**
  * 执行写回
@@ -68,7 +56,6 @@ export async function runWriteback(rows, deps) {
     chunkFn = chunk,
     delayMs = DEFAULTS.delayMs,
     createDelayMs = DEFAULTS.createDelayMs,
-    retryDelayMs = DEFAULTS.retryDelayMs,
   } = deps ?? {};
 
   if (!Array.isArray(rows) || !rows.length) throw new Error('没有可执行的写回行');
@@ -100,12 +87,7 @@ export async function runWriteback(rows, deps) {
         stage = 'create';
         // 建组不重试：失败就中断。重试可能建出第二个同名分组（B 站不禁止重名），
         // 而重跑写回时 createGroup 会先按名字复用已建的组，成本比重复建组低得多。
-        const created = await attempt(() => createGroup(row.category), {
-          retry: 0,
-          retryDelayMs,
-          sleep,
-          onRetry: (e, n) => say(`· 建组「${row.category}」失败，重试 ${n}（${e.message}）`, 'info'),
-        });
+        const created = await callOnce(() => createGroup(row.category));
         tagid = created?.tagid;
         if (tagid == null) throw new Error(`新建分组「${row.category}」没有返回 tagid`);
         say(`新建分组「${row.category}」(${tagid})`);
@@ -116,16 +98,10 @@ export async function runWriteback(rows, deps) {
       const batches = chunkFn(row.fids ?? []);
       for (let i = 0; i < batches.length; i++) {
         const batch = batches[i];
-        await attempt(() => setGroup(batch, tagid), {
-          // 不重放：setGroup 虽然幂等（移两次结果一样），但每个重发都是一次真实的
-          // 账号写操作 —— 触发风控的代价比一次中断高得多。中断后重跑写回会跳过
-          // 已经移好的 UP，代价更低。
-          retry: 0,
-          retryDelayMs,
-          sleep,
-          onRetry: (e, n) =>
-            say(`· 「${row.category}」第 ${i + 1} 批失败，重试 ${n}（${e.message}）`, 'info'),
-        });
+        // 不重放：setGroup 虽然幂等（移两次结果一样），但每个重发都是一次真实的
+        // 账号写操作 —— 触发风控的代价比一次中断高得多。中断后重跑写回会跳过
+        // 已经移好的 UP，代价更低。
+        await callOnce(() => setGroup(batch, tagid));
 
         for (const fid of batch) undo.push({ fid, tagid: getOrigTag(fid) ?? 0 });
         moved += batch.length;
@@ -227,14 +203,13 @@ export function countUndoable(undo = []) {
  * 调用方要靠它裁剪持久化的日志，否则中断后再点一次会把已成功的批次重发一遍。
  *
  * @param {Array<{fid:number, tagid:number}>} undo
- * @param {object} deps { setGroup, sleep, onLog, retry, retryDelayMs, delayMs, chunkFn }
+ * @param {object} deps { setGroup, sleep, onLog, delayMs, chunkFn }
  */
 export async function runUndo(undo = [], deps = {}) {
   const {
     setGroup,
     sleep = async () => {},
     onLog = () => {},
-    retryDelayMs = DEFAULTS.retryDelayMs,
     delayMs = DEFAULTS.delayMs,
     chunkFn = chunk,
   } = deps;
@@ -311,13 +286,8 @@ export async function runUndo(undo = [], deps = {}) {
       const batches = chunkFn(items);
       for (let i = 0; i < batches.length; i++) {
         const batch = batches[i];
-        await attempt(() => setGroup(batch.map((x) => x.fid), tagid), {
-          // 同上：撤销同样不重放写命令
-          retry: 0,
-          retryDelayMs,
-          sleep,
-          onRetry: (e, n) => say(`· 移回分组 ${tagid} 第 ${i + 1} 批失败，重试 ${n}（${e.message}）`, 'info'),
-        });
+        // 同上：撤销同样不重放写命令
+        await callOnce(() => setGroup(batch.map((x) => x.fid), tagid));
         for (const x of batch) {
           done.push({ fid: x.fid, tagid: x.tagid });
           consumed.add(x.idx);

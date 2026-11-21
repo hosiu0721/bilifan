@@ -241,6 +241,8 @@ const routes = {
     crawl: crawler.snapshot(),
     channel: channelState,
     categories: store.getCategories(),
+    // 迁移失败的会话里视频列表是空的，UI 要能提示「别写回」（P1-1 残留⑤）
+    migrateError: store.migrateError ?? null,
   }),
 
   'POST /api/channel/start': async () => {

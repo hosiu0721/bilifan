@@ -145,6 +145,14 @@ function renderAccount() {
 function renderStats() {
   const s = state.status?.stats;
   if (!s) return;
+  // 迁移失败的会话里所有 UP 都显示「0 个视频」，用户会以为是没抓到，然后照常点写回。
+  // 这里在数据通道卡片里挂一条红色提示，别让它静默（P1-1 残留⑤）。
+  const warn = $('#migrateWarn');
+  if (warn) {
+    const err = state.status?.migrateError;
+    warn.hidden = !err;
+    warn.textContent = err ? `数据迁移失败：${err}。视频列表暂不可用，请勿写回。` : '';
+  }
   $('#cacheStat').innerHTML = `<span class="kv">已收录 <b>${s.ups}</b> 个 UP · 有视频 <b>${s.withVideos}</b></span>`;
   const at = s.followingsAt ? Math.round((Date.now() - s.followingsAt) / 60000) : 0;
   const ago = !s.followingsAt ? '未拉取' : at < 60 ? `${Math.max(1, at)} 分钟前` : `${Math.round(at / 60)} 小时前`;

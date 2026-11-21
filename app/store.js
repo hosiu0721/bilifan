@@ -24,8 +24,8 @@
  * 外置后主库只随 UP 数增长，写盘与视频数无关；单个分片损坏也只丢一个 UP，不会全崩。
  */
 
-import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync, copyFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync, copyFileSync, readdirSync, rmSync } from 'node:fs';
+import { dirname, join, basename } from 'node:path';
 
 /**
  * 数据格式版本。每次改动 db.json 的结构就 +1，并在 MIGRATIONS 里补一条。
@@ -65,6 +65,26 @@ export function summarizeVideos(videos) {
  * 每条只处理 version → version+1，返回是否改过数据。
  * 第二个参数是 store 实例，迁移需要写文件时用（v2 → v3 要把视频拆出主库）。
  */
+/** 本地时间戳：UTC 会比本地早 8 小时，备份文件名对不上（P1-2 残留⑥） */
+function localStamp() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
+/** 只留最近 keep 份迁移前备份：长期迁移失败不会把磁盘吃满 */
+function pruneBackups(file, keep) {
+  try {
+    const dir = dirname(file);
+    const base = basename(file);
+    const olds = readdirSync(dir)
+      .filter((f) => f.startsWith(`${base}.pre-v`) && f.endsWith('.bak'))
+      .sort()
+      .reverse();
+    for (const f of olds.slice(keep)) rmSync(join(dir, f), { force: true });
+  } catch {}
+}
+
 const MIGRATIONS = [
   // v1 → v2：assignments 从 string 升级成 string[]（多分类）
   (data) => {
@@ -202,30 +222,35 @@ export class Store {
   /* ---------------- 读写 ---------------- */
 
   load() {
-    if (!existsSync(this.file)) return this;
-
-    // 读文件失败（被占用 / 权限 / 杀软扫描）**不是**数据损坏。
-    // 原来这类错误也会被当成损坏、把文件改名搬走，随后任意 touch() 把空库写回（P1-1）。
+    // 先读，不预检：existsSync 对 EACCES/EPERM 也返回 false，会把「读不了」当成「新库」，
+    // 紧接着空库被 touch() 写回，原文件就被盖掉了（P1-1 残留②）
     let raw;
-    try {
-      raw = readFileSync(this.file, 'utf8');
-    } catch (e) {
-      throw new Error(`读取数据文件失败（${e.code || e.message}）：${this.file}。文件未被改动。`);
+    for (let i = 0; ; i++) {
+      try {
+        raw = readFileSync(this.file, 'utf8');
+        break;
+      } catch (e) {
+        if (e.code === 'ENOENT') return this; // 真的没有这个文件 = 新库
+        // 杀软/索引器占用通常只有一瞬间，同步方法里没法等 200ms，立刻重试一次（P1-1 残留④）
+        if (i >= 1) {
+          throw new Error(`读取数据文件失败（${e.code || e.message}）：${this.file}。文件未被改动。`);
+        }
+      }
     }
 
-    // 只有 JSON 语法错误才算「文件损坏」，其余异常照抛，交给上层报错
     let parsed;
     try {
       parsed = JSON.parse(raw);
     } catch (e) {
       if (!(e instanceof SyntaxError)) throw e;
-      const bak = `${this.file}.broken-${Date.now()}`;
-      try {
-        renameSync(this.file, bak);
-      } catch {}
-      console.warn(`[store] 数据文件不是合法 JSON，已备份到 ${bak}：${e.message}`);
-      this.data = EMPTY();
-      return this;
+      return this._corrupt(`不是合法 JSON：${e.message}`);
+    }
+
+    // 合法 JSON 但不是对象（null / 数组 / 数字）也算损坏：否则 parsed.schemaVersion 会抛
+    // TypeError 逃出 load()，桌面版直接「启动失败」，比当损坏重开更糟（P1-1 残留③）
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      const kind = parsed === null ? 'null' : Array.isArray(parsed) ? 'array' : typeof parsed;
+      return this._corrupt(`内容不是对象（${kind}）`);
     }
 
     this.data = { ...EMPTY(), ...parsed };
@@ -238,11 +263,11 @@ export class Store {
     if (from >= SCHEMA_VERSION) return this;
 
     // 迁移会删字段（v2→v3 要把 videos 搬出去），失败就不可逆，先留一份原件。
-    // 名字带时间戳：固定名会被上一次的中间态覆盖，等于没有备份（P1-2）。
-    const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
-    const preBak = `${this.file}.pre-v${SCHEMA_VERSION}-${stamp}.bak`;
+    // 名字带本地时间戳（UTC 会比本地早 8 小时），只保留最近 3 份（P1-2 残留⑥）
+    const preBak = `${this.file}.pre-v${SCHEMA_VERSION}-${localStamp()}.bak`;
     try {
       copyFileSync(this.file, preBak);
+      pruneBackups(this.file, 3);
     } catch (e) {
       console.warn(`[store] 迁移前备份失败（继续迁移）：${e.message}`);
     }
@@ -273,6 +298,24 @@ export class Store {
     this.data.schemaVersion = SCHEMA_VERSION;
     this.migrated = true;
     console.log(`[store] 数据已从 v${from} 迁移到 v${SCHEMA_VERSION}（原始文件备份在 ${preBak}）`);
+    return this;
+  }
+
+  /**
+   * 备份后重开空库。
+   * 备份失败就抛 —— 绝不能「日志说已备份、其实没备份」还继续把空库写回（P1-1 残留①）。
+   */
+  _corrupt(reason) {
+    const bak = `${this.file}.broken-${Date.now()}`;
+    try {
+      renameSync(this.file, bak);
+    } catch (e) {
+      throw new Error(
+        `数据文件损坏（${reason}），但无法备份到 ${bak}（${e.message}）。文件保持原样，请手动处理。`
+      );
+    }
+    console.warn(`[store] 数据文件${reason}，已备份到 ${bak}`);
+    this.data = EMPTY();
     return this;
   }
 

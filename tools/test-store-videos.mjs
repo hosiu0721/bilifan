@@ -365,5 +365,29 @@ const mkVideo = (i, extra = {}) => ({
   );
 }
 
+/* ---------------- P1-1 / P1-2 残留 ---------------- */
+{
+  // ③ 合法 JSON 但不是对象：当损坏重开，不能让 TypeError 逃出去
+  const dir = mkdtempSync(join(tmpdir(), 'bf-p13-'));
+  const file = join(dir, 'db.json');
+  writeFileSync(file, 'null');
+  const st = new Store(file);
+  eq('null 被当成损坏，重开空库', st.data.schemaVersion, SCHEMA_VERSION);
+  eq('null 的 up 列表为空', Object.keys(st.data.ups).length, 0);
+  ok('null 留有 .broken 备份', readdirSync(dir).some((f) => f.includes('.broken-')));
+}
+
+{
+  // ⑥ 迁移前备份只留最近 3 份（含本次新建的）
+  const dir = mkdtempSync(join(tmpdir(), 'bf-p16-'));
+  const file = join(dir, 'db.json');
+  for (let i = 1; i <= 5; i++) writeFileSync(join(dir, `db.json.pre-v${SCHEMA_VERSION}-2020010100000${i}.bak`), '{}');
+  writeFileSync(file, JSON.stringify({ schemaVersion: 1, assignments: {}, ups: {} }));
+  new Store(file);
+  const baks = readdirSync(dir).filter((f) => f.includes('.pre-v') && f.endsWith('.bak'));
+  eq('迁移前备份最多 3 份', baks.length, 3);
+  ok('最新一份是本次的（本地时间戳）', baks.some((f) => /-2026\d{10}\.bak$/.test(f) || /-2\d{13}\.bak$/.test(f)));
+}
+
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 if (fail) process.exit(1);

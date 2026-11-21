@@ -455,3 +455,15 @@ button.pill.err { background: #fdecec; color: var(--danger); }
  * 这类规则覆盖 —— 属性设了却依然可见（清理提示条就踩过这个坑）。
  */
 [hidden] { display: none !important; }
+
+/* 数据迁移失败提示：此时视频列表是空的，必须挡住「照常写回」 */
+.warn-bar {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border: 1px solid #f2c2bc;
+  border-radius: 6px;
+  background: #fdecea;
+  color: #a12a1f;
+  font-size: 12.5px;
+  line-height: 1.5;
+}

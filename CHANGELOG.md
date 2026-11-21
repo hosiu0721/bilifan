@@ -5,6 +5,37 @@
 - **桌面版** `app/package.json` → 决定 `releases/` 目录名
 - **插件版** `manifest.json` → 影响扩展商店的升级判断，只能增不能减
 
+## 桌面版 0.6.15 — 2026-11-21（插件版无变化）
+
+### N-11 修复：隔离世界注入（Electron 通道）
+
+`__bfCall` 和整段命令层原来注入在页面**主世界**。页面脚本可以：
+
+- 直接 `window.__bfCall(...)` 发写命令
+- 把 `__bfCall` 换成代理，截获主进程传进去的 nonce，随后伪造任意写命令
+
+改成 `webContents.executeJavaScriptInIsolatedWorld(WORLD_ID, [{ code }])`：命令层和
+`__bfCall` 都活在隔离世界，页面脚本**看不到、也替换不了**。`evalInWorld()` 在不支持
+该 API 的 Electron 上直接 fail-fast，不静默降级回主世界。
+
+**实机验证**（真实 Electron + `persist:bilifan` 登录态）：
+
+```
+PROBE_WORLD=function  MAIN=undefined  READY=true
+PROBE_GROUPS [{"tagid":-10,"name":"特别关注","count":22},{"tagid":0,"name":"默认分组","count":422},...]
+PROBE_OK
+```
+
+- 隔离世界里 `__bfCall` 是 `function`，**主世界是 `undefined`**
+- 带登录态读到了真实分组列表 → 证明隔离世界里的 `document.cookie` 与 `fetch` 都正常
+
+**Playwright 通道（`start:node`）仍是主世界**：`page.evaluate` 只能跑主世界，隔离要上
+CDP 的 `Runtime.evaluate` + 独立 `executionContextId`，页面导航后 context 失效还得自己
+重建。它只在调试/脚本场景使用，已在 `channel.js` 注释里写明这是已知限制。
+
+新增 `tools/probe-channel.mjs`：默认用 `about:blank` 验隔离机制（不依赖网络），
+`--net` 才发真实请求。
+
 ## 桌面版 0.6.14 — 2026-11-16（插件版无变化）
 
 ### 护栏递归化 + 打包后探针（防同类问题第三次复发）

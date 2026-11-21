@@ -73,7 +73,16 @@ export class Channel {
     return this;
   }
 
-  /** 注入命令层；页面被导航/刷新后需要重新注入 */
+  /**
+   * 注入命令层；页面被导航/刷新后需要重新注入。
+   *
+   * 注意这里是**主世界**，和 Electron 通道不同：Playwright 的 page.evaluate 只能跑在
+   * 主世界，要做隔离得走 CDP 的 Runtime.evaluate + 独立 executionContextId，
+   * 页面导航后 context 会失效、要自己重建。代价和风险都不小，暂时保持现状。
+   *
+   * 也就是说：`start:node` 这条通道里，页面脚本理论上能 hook window.__bfCall
+   * 截获 nonce。桌面版（Electron 通道）已经隔离，不受这条影响。
+   */
   async inject() {
     this._bundle ??= buildBundle({ srcDir: SRC_DIR, appDir: APP_DIR });
     // 与 Electron 通道同一份契约：替换占位符、保存凭据；没占位符就 fail-fast

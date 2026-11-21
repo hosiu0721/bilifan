@@ -22,6 +22,21 @@ import { buildBundle, prepareBundle, callCode, isBiliHost, loadRetryPolicy } fro
 const PARTITION = 'persist:bilifan';
 const HOME = 'https://www.bilibili.com/';
 
+/**
+ * 隔离世界 ID。命令层和 __bfCall 都活在这里 —— 页面脚本看不到、也替换不了，
+ * 主进程调用时传的 nonce 不会被代理截获（N-11）。
+ * 同一 worldId 的执行上下文在同一文档内持久，导航后会被清空、由 ensurePage 重新注入。
+ */
+const WORLD_ID = 999;
+
+/** 在隔离世界求值；不支持就 fail-fast，绝不静默降级回主世界 */
+function evalInWorld(wc, code) {
+  if (typeof wc.executeJavaScriptInIsolatedWorld !== 'function') {
+    throw new Error('当前 Electron 不支持隔离世界注入，拒绝降级到主世界');
+  }
+  return wc.executeJavaScriptInIsolatedWorld(WORLD_ID, [{ code }], true);
+}
+
 const log = (...a) => console.log('[channel]', ...a);
 
 function stripEsm(src) {
@@ -79,8 +94,8 @@ export class ElectronChannel {
     // 与 Playwright 通道同一份契约：替换占位符、保存凭据；没占位符就 fail-fast
     const prepared = prepareBundle(this._bundle);
     this.nonce = prepared.nonce;
-    await this.win.webContents.executeJavaScript(prepared.code, true);
-    const ok = await this.win.webContents.executeJavaScript('!!window.__bfReady', true);
+    await evalInWorld(this.win.webContents, prepared.code);
+    const ok = await evalInWorld(this.win.webContents, '!!window.__bfReady');
     if (!ok) throw new Error('注入失败：页面未挂载命令层');
     return this;
   }
@@ -99,7 +114,7 @@ export class ElectronChannel {
       return this;
     }
 
-    const ready = await this.win.webContents.executeJavaScript('!!window.__bfReady', true).catch(() => false);
+    const ready = await evalInWorld(this.win.webContents, '!!window.__bfReady').catch(() => false);
     if (!ready) await this.inject();
     return this;
   }
@@ -112,7 +127,7 @@ export class ElectronChannel {
       try {
         await this.ensurePage();
         const code = `(async () => ${callCode(cmd, args, this.nonce)})()`;
-        const res = await this.win.webContents.executeJavaScript(code, true);
+        const res = await evalInWorld(this.win.webContents, code);
         if (!res) throw Object.assign(new Error('页面无响应'), { code: -993 });
         if (!res.ok) {
           const err = new Error(res.error?.message || '请求失败');

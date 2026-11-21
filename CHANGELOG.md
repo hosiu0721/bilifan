@@ -38,7 +38,33 @@ PROBE_FAIL ERR_MODULE_NOT_FOUND ... app.asar\channel-electron.js
 - `app/package.json` 加 `npm run probe:channel`（本机全局设了
   `ELECTRON_RUN_AS_NODE`，直接跑会被当成 node，见 `tools/probe-channel.mjs` 注释）
 
-**测试**：`test-channel` 11 → **12 项**。
+### N-14 修复：探针失败仍把坏包留在 `releases/`，`启动.bat` 会选中它
+
+`build.mjs` 探针失败只 `process.exit(1)`，产物目录已经产出；`启动.bat` 按
+`dir /o-d` 取最新目录，于是**下次双击启动的就是那个坏包**。
+
+修法两层：
+
+1. 探针失败 → 先把产物目录改名成 `<name>.FAILED`，再尝试删除。**先改名再删**
+   是因为打包刚结束时文件常被占用（实测 `rmSync` 就失败了），而 `rename` 可靠，
+   且 `.FAILED` 后缀能让启动脚本立刻跳过
+2. `启动.bat` 的目录选择加一条 `if not "%%~xD"==".FAILED"`，跳过历史遗留的失败包
+
+**实测**（故意把探针改成永远失败）：
+
+```
+[build] 探针失败：这个包启动会崩，不要发出去
+[build] 坏包已改名为 ...\0.6.18-202611211611.FAILED
+```
+
+`releases/` 里最新目录是 `.FAILED`，但启动脚本选出来的是 `0.6.18-202611211557`
+（上一个好包）。`~xD` 的行为也单独验过：`0.6.6-202611131745` → `.6-202611131745`，
+`zzz-test.FAILED` → `.FAILED`，不会误判。
+
+**测试**：`test-channel` 11 → **12 项**。全量 14 个 + validate 38 全绿；
+正常打包路径复验通过（0.6.18-202611211613），GUI 实跑 exit 0。
+
+## 桌面版 0.6.17 — 2026-11-21（插件版无变化）
 
 ## 桌面版 0.6.17 — 2026-11-21（插件版无变化）
 

@@ -1,6 +1,6 @@
 // 构建可分发桌面程序：把 app/ 与共享 src/ 组装进一个包，再交给 electron-packager
 import { packager } from '@electron/packager';
-import { readFileSync, writeFileSync, mkdirSync, cpSync, rmSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, cpSync, rmSync, renameSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -131,5 +131,20 @@ const probe = spawnSync(process.execPath, [join(ROOT, 'tools', 'probe-package.mj
 });
 if (probe.status !== 0) {
   console.error('[build] 探针失败：这个包启动会崩，不要发出去');
+  // 不清掉的话，启动.bat 按目录时间取最新，会选中这个坏包（N-14）。
+  // 先改名再删：打包刚结束时文件常被占用，rename 比 rm 可靠，
+  // 而 .FAILED 后缀会让启动.bat 立刻跳过它。
+  const failed = `${DIST}.FAILED`;
+  try {
+    renameSync(DIST, failed);
+    try {
+      rmSync(failed, { recursive: true, force: true });
+      console.error(`[build] 已删除坏包：${DIST}`);
+    } catch {
+      console.error(`[build] 坏包已改名为 ${failed}，请手动清理（启动.bat 会跳过它）`);
+    }
+  } catch (e) {
+    console.error(`[build] 无法清理 ${DIST}（${e.message}），启动.bat 仍可能选中它，请手动删除`);
+  }
   process.exit(1);
 }

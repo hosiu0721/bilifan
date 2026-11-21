@@ -19,7 +19,7 @@
 **tagid=-10（特别关注）**：抓取与写回都照常参与（独立属性，可与普通分组并存）。曾在 `planAll` 排除 → 11 个 UP 永远没数据；`buildActions` 的 `excludeSpecial` 默认 false。撤销时 -10 不算可撤销。
 
 ## 数据格式 / store
-`db.json` 有 `schemaVersion`（当前 **4**），改结构 +1 并在 `app/store.js` 的 `MIGRATIONS` 补一条；版本号必须从 `parsed` 读（`{...EMPTY(), ...parsed}` 会填掉）。**迁移失败不能当文件损坏**（外层 catch 会改名 `.broken-*` 重开空库）：只有 JSON 解析失败才走损坏流程；迁移失败保留旧版本号 + `migrateError` 下次重试，迁移前备份。版本号两条线独立：`app/package.json` / `manifest.json`，只增不减。
+`db.json` 有 `schemaVersion`（当前 **4**），改结构 +1 并在 `app/store.js` 的 `MIGRATIONS` 补一条；版本号必须从 `parsed` 读（`{...EMPTY(), ...parsed}` 会填掉）。**load() 分三类失败（0.6.17 `e3176ec`）**：① 读文件 I/O 错误（EBUSY/EACCES/EIO）直接抛，文件不动；② 只有 `JSON.parse` 的 `SyntaxError` 走损坏流程（改名 `.broken-<ts>` + 空库）；③ 迁移失败 —— 在 `structuredClone` 副本上跑，失败丢副本 + 显式回填 `schemaVersion = from` + `migrateError` 下次重试，备份名 `.pre-v<当前>-<UTC 14 位时间戳>.bak`（每次失败一份，不覆盖）。**已知残留**：损坏流程 `renameSync` 失败仍被吞（实测随后 touch+flush 把 2 个 UP 的空库盖回原文件、无备份）；`existsSync` 预检把 EACCES 当不存在；`db.json` 是合法 JSON `null` 时抛 TypeError 让应用起不来；`migrateError` 不进 UI（迁移失败会话里 UI 显示全部 0 视频）。版本号两条线独立：`app/package.json` / `manifest.json`，只增不减。
 
 **视频外置（v3/v4）**：主库只存 `videoCount`/`taggedCount`/`missingTname`/`hasPubdate`/`latestAt`，五个值由 `summarizeVideos()` 在 store 内算；视频在 `data/videos/<mid>.json`。主库绝不存 `videos`（`u.videos?.length` 一律是 bug，读 `videoCount`）。`flush()` **先写分片再写主库**，分片失败不写主库、不清 `_dirty`。分片读不到但 `videoCount>0` → 清零 + `videosMissing` + `status='fail'`。`followings.list` 已从主库移除，导出走 `followingsForExport()`。
 
@@ -45,13 +45,13 @@
 ## 版本管理 / 协作
 git（2026-11-03 起）；提交格式 `类型: 简述`；只跟踪源码（`node_modules/ releases/ dist/ build/ data/ *.zip` 忽略）；发布产物在 `releases/<版本>-<时间戳>/`；双线版本号独立（桌面 **0.6.15** / 插件 **1.5.6**，只增不减）。**有另一条线并行改同一批文件**，改动前先 `git status`，别用 `checkout --ours/--theirs` 粗暴覆盖。
 
-## 审查进展（2026-11-21 23:28）
-`docs/代码审查报告-2026-11-12.md`（1632 行）= 62 项原问题 + 复核新增 N-1~N-17 + 25 个复核阶段，是唯一状态源。
-- **已关闭（11 项）**：P0-1~P0-7 / P0-9 / P0-10 / P0-12 / **P0-11（范围收敛式）** / N-1 / N-3~N-13（N-13 = 0.6.13 动态导入；残留①② 由 0.6.14 `fb5bba1` 的护栏递归化 + `tools/probe-package.mjs` 打包后探针关闭）。**P0-6 残留②（共享层重放）也由 0.6.16 `9726213` 关闭**：建组/写回移人/撤销移人全部 `retry: 0`，`deps.retry` 被忽略（实测旧版「失败→重试成功」2 次 / `retry:5` 6 次 → 新版均 1 次），三层重放路径（扩展 `callHelper` / 桌面两条 `call()` / 共享层 `attempt`）已全部关闭。
+## 审查进展（2026-11-21 23:45）
+`docs/代码审查报告-2026-11-12.md`（1673 行）= 62 项原问题 + 复核新增 N-1~N-17 + 26 个复核阶段，是唯一状态源。
+- **已关闭（11 项）**：P0-1~P0-7 / P0-9 / P0-10 / P0-12 / **P0-11（范围收敛式）** / N-1 / N-3~N-13（N-13 = 0.6.13 动态导入；残留①② 由 0.6.14 `fb5bba1` 的护栏递归化 + `tools/probe-package.mjs` 打包后探针关闭）。**P0-6 残留②（共享层重放）也由 0.6.16 `9726213` 关闭**：建组/写回移人/撤销移人全部 `retry: 0`，`deps.retry` 被忽略（实测旧版「失败→重试成功」2 次 / `retry:5` 6 次 → 新版均 1 次），三层重放路径（扩展 `callHelper` / 桌面两条 `call()` / 共享层 `attempt`）已全部关闭。**P1-1 / P1-2 / N-17 由 0.6.17 `e3176ec` 关闭**：I/O 错误直接抛、迁移在 `structuredClone` 副本上、`attempt` → `callOnce`（详见「数据格式 / store」）。
 - **N-11 / P0-11 已按用户 2026-11-21「行,先标记吧」关闭（范围收敛式）**：0.6.15 `108a299` 把 **Electron 通道**改成 `executeJavaScriptInIsolatedWorld(999)`（生产配置 `sandbox:true`/`contextIsolation:true` 实测隔离成立，主世界看不到也替换不了 `__bfCall`，eval hook 0 次，cookie/fetch/crypto.subtle 与导航重注入正常，asar 内副本可运行）；**Playwright `start:node` 主世界与 `isBiliHost` 放行子域/端口/userinfo 按「风险接受」保留**。接受前提：自用 + 专用 profile、不装第三方扩展、任务结束重载通道页、写回可追溯/可撤销；分发或接敏感数据时重开。
-- **新增未修（不阻断发布）**：**N-14** 探针失败只 exit 1、不清 `DIST`，坏包仍是最新 `releases/` 目录且会被 `启动.bat` 选中；**N-15** 打包探针只覆盖 `server.js`（不含 `electron/main.js`/preload/ui，`BF_NO_LISTEN` 下 ready 立即 resolve），护栏漏 `.mjs`/`.cjs`/反斜杠/拼接、行尾注释误报、临时目录不清理；**N-16** 隔离世界无自动化回归（`probe-channel.mjs` 手工脚本，未接 `build.mjs`/npm；打包探针不加载 `channel-electron.js`；窗口缺 `sandbox:true`；`--net` 只验 groups；`WORLD_ID` 重复硬编码；注释 `--mode=net` 与代码 `--net` 不符）；N-13 残留③ `loadRetryPolicy` 零单测；**N-17** `retry` 机制死代码（`DEFAULTS.retry` 零引用、`attempt` 重试分支与 `onRetry`/`retryDelayMs` 永不执行、`runUndo` JSDoc 与测试标题「重试仍失败」未同步；建议改一次性 `callOnce`，让「写命令不重放」成为结构保证）。
-- **用户决定**：N-2 无需修复；P0-10 残留 ①⑤⑨ 选择性不修；P0-8「🕒 暂时完成，最后再做」；**N-11/P0-11 风险接受式关闭**。剩 50 项原问题未复核。
-- **待办优先级**：P1-1/P1-2（load 与迁移失败路径）→ N-16（隔离世界回归 + 打包探针加载 `channel-electron.js`）→ N-14/N-15 → N-17（删 retry 死代码）→ P0-10 残留⑩ + `ElectronChannel` 零覆盖。Q-1 待实机抓包。
+- **新增未修（不阻断发布）**：**N-14** 探针失败只 exit 1、不清 `DIST`，坏包仍是最新 `releases/` 目录且会被 `启动.bat` 选中；**N-15** 打包探针只覆盖 `server.js`（不含 `electron/main.js`/preload/ui，`BF_NO_LISTEN` 下 ready 立即 resolve），护栏漏 `.mjs`/`.cjs`/反斜杠/拼接、行尾注释误报、临时目录不清理；**N-16** 隔离世界无自动化回归（`probe-channel.mjs` 手工脚本，未接 `build.mjs`/npm；打包探针不加载 `channel-electron.js`；窗口缺 `sandbox:true`；`--net` 只验 groups；`WORLD_ID` 重复硬编码；注释 `--mode=net` 与代码 `--net` 不符）；N-13 残留③ `loadRetryPolicy` 零单测。
+- **用户决定**：N-2 无需修复；P0-10 残留 ①⑤⑨ 选择性不修；P0-8「🕒 暂时完成，最后再做」；**N-11/P0-11 风险接受式关闭**。剩 **48** 项原问题未复核（P1-1 / P1-2 已复核关闭）。
+- **待办优先级**：N-16（隔离世界回归 + 打包探针加载 `channel-electron.js`）→ N-14（探针失败清 `DIST`）→ N-15（护栏 `.mjs`/`.cjs`/拼接 + 探针覆盖 GUI 入口 + 临时目录）→ P1-1/P1-2 残留（`renameSync` 失败要抛、`existsSync` 预检、`null` 入库、`migrateError` 进 UI、备份上限）→ P0-10 残留⑩ + `ElectronChannel` 零覆盖。Q-1 待实机抓包。
 - **方法纪律**：审查任务只改报告与工作日志，源码零改动；提交说明不可信，必须按真实调用链/失败注入复现；**测试全绿不等于产物可用**（N-13 就是 17 脚本全绿但打包版启动即崩）；探针/护栏要拿坏包与等价写法做鉴别力验证，不能只看基线的绿；**隔离世界探针必须用生产窗口配置（`sandbox:true`/`contextIsolation:true`）**，否则测的是另一套环境。
 
 详细历史与决策依据见 `docs/技术方案.md`、`docs/decisions-writeback-extraction.md` 及 `.workbuddy/memory/2026-11-*.md`。

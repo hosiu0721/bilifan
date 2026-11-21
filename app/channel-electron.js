@@ -27,7 +27,7 @@ const HOME = 'https://www.bilibili.com/';
  * 主进程调用时传的 nonce 不会被代理截获（N-11）。
  * 同一 worldId 的执行上下文在同一文档内持久，导航后会被清空、由 ensurePage 重新注入。
  */
-const WORLD_ID = 999;
+export const WORLD_ID = 999;
 
 /** 在隔离世界求值；不支持就 fail-fast，绝不静默降级回主世界 */
 function evalInWorld(wc, code) {

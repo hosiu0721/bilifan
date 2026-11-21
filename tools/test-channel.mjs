@@ -3,15 +3,23 @@
 // 这一层原来自己写了一份「不重试白名单」，和 retry-policy.js 各管各的。
 // 页面代理返回 -401 就能诱导 hardReset → 把写命令重发一遍（报告实测 addUsers 发 2 次）。
 // 现在统一走 canReplay(cmd, code)，这里锁住行为，别让白名单再长回来。
+import { spawnSync } from 'node:child_process';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Channel } from '../app/channel.js';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 let pass = 0;
 let fail = 0;
 const eq = (n, a, b) => {
-  const ok = JSON.stringify(a) === JSON.stringify(b);
-  ok ? pass++ : fail++;
-  console.log(`${ok ? '✅' : '❌'} ${n}${ok ? '' : `\n   期望 ${JSON.stringify(b)}\n   实际 ${JSON.stringify(a)}`}`);
+  const match = JSON.stringify(a) === JSON.stringify(b);
+  match ? pass++ : fail++;
+  console.log(
+    `${match ? '✅' : '❌'} ${n}${match ? '' : `\n   期望 ${JSON.stringify(b)}\n   实际 ${JSON.stringify(a)}`}`
+  );
 };
+const ok = (n, c) => eq(n, !!c, true);
 
 /** 假 page：evaluate 无参 = __bfReady 检查；带 [cmd,args,nonce] = 真实调用 */
 function mkPage(handler) {
@@ -96,6 +104,34 @@ function mkChannel(handler) {
   });
   await ch.call('groups', { a: 1 });
   eq('调用参数是 [cmd, args, nonce]', captured, ['groups', { a: 1 }, 'n0nce']);
+}
+
+/* Electron 通道必须真的走隔离世界（N-16）
+   这里 spawn 一次真实 Electron：把 evalInWorld 改回 executeJavaScript 会红。 */
+{
+  const bin = process.platform === 'win32' ? 'electron.cmd' : 'electron';
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE; // 本机全局设了，不清会被当成 node 跑
+
+  const r = spawnSync(join(ROOT, 'app', 'node_modules', '.bin', bin), ['../tools/probe-channel.mjs'], {
+    cwd: join(ROOT, 'app'),
+    env,
+    encoding: 'utf8',
+    timeout: 90000,
+    shell: process.platform === 'win32', // .cmd 需要 shell
+  });
+
+  const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+  ok('Electron 通道把命令层关在隔离世界', out.includes('PROBE_OK'));
+  if (!out.includes('PROBE_OK')) {
+    const detail = out
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => /PROBE_|Error|ERR_/.test(l))
+      .slice(0, 5)
+      .join('\n   ');
+    console.log(`   ${detail || out.slice(0, 300)}`);
+  }
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

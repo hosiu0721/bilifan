@@ -5,6 +5,41 @@
 - **桌面版** `app/package.json` → 决定 `releases/` 目录名
 - **插件版** `manifest.json` → 影响扩展商店的升级判断，只能增不能减
 
+## 桌面版 0.6.18 — 2026-11-21（插件版无变化）
+
+### N-16 修复：隔离世界没有自动化回归，打包探针也没覆盖 `channel-electron.js`
+
+**问题一：探针不覆盖 `channel-electron.js`**
+
+`server.js` 只在 `createChannel()` 里**动态** import 它，而探针设了 `BF_NO_LISTEN=1`、
+`ready` 立即 resolve，永远走不到那条路径 —— 所以它坏了探针也照样绿。
+
+修法：探针第二步单独 `import('app.asar/channel-electron.js')`。
+
+**验证是真覆盖**：把 0.6.17 的 asar 解包、往 `channel-electron.js` 末尾塞一行
+`import bad from '../src/__nope__.js'`、重新打包，探针立刻红：
+
+```
+PROBE_FAIL ERR_MODULE_NOT_FOUND ... app.asar\channel-electron.js
+```
+
+**问题二：隔离世界只有手工探针**
+
+把 `evalInWorld` 改回 `executeJavaScript`，15 个测试全绿。现在 `test-channel.mjs`
+会 spawn 一次真实 Electron 跑 `probe-channel.mjs`，只认 `PROBE_OK`（隔离世界有
+`__bfCall`、主世界没有、`__bfReady` 挂上）。改回主世界 → 该项变红，已验证。
+
+**顺带修的几处**：
+
+- 探针窗口改用 `ch._newWindow({ show: false })`，生产配置（`sandbox: true` /
+  `contextIsolation` / `partition`）才算数。实测这套配置下隔离世界照常工作
+- `WORLD_ID` 从 `channel-electron.js` 导出，探针不再复制一份常量
+- 注释里的 `--mode=net` 改成实际认的 `--net`
+- `app/package.json` 加 `npm run probe:channel`（本机全局设了
+  `ELECTRON_RUN_AS_NODE`，直接跑会被当成 node，见 `tools/probe-channel.mjs` 注释）
+
+**测试**：`test-channel` 11 → **12 项**。
+
 ## 桌面版 0.6.17 — 2026-11-21（插件版无变化）
 
 ### P1-1 修复：读文件失败被当成「数据损坏」，会把好文件搬走再写回空库

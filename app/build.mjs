@@ -121,8 +121,9 @@ try {
 
 console.log(`[build] 输出：${out.join(', ')}`);
 
-// 探针：用真实 exe 的 Node 模式 import asar 里的 server.js。
+// 探针：用真实 exe 的 Node 模式 import asar 里的 server.js + channel-electron.js。
 // 只验模块图（N-13 这类路径解析错会在这里立刻暴露），不开窗口、不依赖环境变量。
+// channel-electron.js 要单独 import：server.js 只在 createChannel() 里动态引入它（N-16）。
 const target = join(DIST, 'BiliFollowing-win32-x64');
 console.log('[build] 探针检查模块图…');
 const probe = spawnSync(process.execPath, [join(ROOT, 'tools', 'probe-package.mjs'), target], {

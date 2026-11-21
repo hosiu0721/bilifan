@@ -23,6 +23,9 @@ if (!existsSync(exe) || !existsSync(asar)) {
 
 const dataDir = mkdtempSync(join(tmpdir(), 'bf-probe-'));
 const serverUrl = pathToFileURL(join(asar, 'server.js')).href;
+// server.js 只在 createChannel() 里动态 import channel-electron.js，BF_NO_LISTEN=1 下
+// ready 立即 resolve、走不到那条路径。这里单独 import 一次，把它的模块图也纳进探针（N-16）
+const channelUrl = pathToFileURL(join(asar, 'channel-electron.js')).href;
 
 // BF_NO_LISTEN=1：不起 HTTP，只加载模块图；ready 会立刻 resolve 0
 const script = `
@@ -30,7 +33,8 @@ process.env.BF_NO_LISTEN = '1';
 process.env.BF_DATA = ${JSON.stringify(dataDir)};
 import(${JSON.stringify(serverUrl)})
   .then((m) => m.ready)
-  .then((port) => console.log('PROBE_OK', port))
+  .then(() => import(${JSON.stringify(channelUrl)}))
+  .then(() => console.log('PROBE_OK'))
   .catch((e) => {
     console.error('PROBE_FAIL', e.code || '', e.message);
     process.exitCode = 1;

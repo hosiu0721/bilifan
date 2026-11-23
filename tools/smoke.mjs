@@ -3,11 +3,40 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
+import { existsSync } from 'node:fs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, '..');
-const require = createRequire(join('C:/Users/Administrator/.workbuddy/binaries/node/workspace', 'x.js'));
-const { JSDOM, VirtualConsole } = require('jsdom');
+
+// jsdom 不在 app/package.json 的依赖里（历史遗留：当初只装在开发机上）。
+// 依次尝试：仓库内 node_modules → 环境变量 JSDOM_DIR → 旧开发机全局路径。
+// 全都找不到就明确报错退出，别带着 undefined 跑到下游再崩。
+function loadJsdom() {
+  const LEGACY = 'C:/Users/Administrator/.workbuddy/binaries/node/workspace';
+  const candidates = [
+    { req: createRequire(join(ROOT, 'app', 'package.json')), hint: '仓库内 node_modules' },
+    process.env.JSDOM_DIR
+      ? { req: createRequire(join(process.env.JSDOM_DIR, 'x.js')), hint: `JSDOM_DIR=${process.env.JSDOM_DIR}` }
+      : null,
+    existsSync(join(LEGACY, 'node_modules', 'jsdom'))
+      ? { req: createRequire(join(LEGACY, 'x.js')), hint: '旧开发机全局路径' }
+      : null,
+  ].filter(Boolean);
+  const tried = [];
+  for (const { req, hint } of candidates) {
+    try {
+      const m = req('jsdom');
+      return { JSDOM: m.JSDOM, VirtualConsole: m.VirtualConsole };
+    } catch (e) {
+      tried.push(`${hint} → ${e.code || e.message}`);
+    }
+  }
+  console.error('❌ 找不到 jsdom，smoke 无法运行。试过：\n  ' + tried.join('\n  '));
+  console.error('   装一个即可：npm --prefix app i -D jsdom（或设 JSDOM_DIR 指向含 jsdom 的目录）');
+  process.exit(2);
+}
+
+const { JSDOM, VirtualConsole } = loadJsdom();
 
 let pass = 0, fail = 0;
 const eq = (n, a, b) => { const ok = JSON.stringify(a) === JSON.stringify(b); ok ? pass++ : fail++; console.log(`${ok ? '✅' : '❌'} ${n}${ok ? '' : `\n   期望 ${JSON.stringify(b)}\n   实际 ${JSON.stringify(a)}`}`); };

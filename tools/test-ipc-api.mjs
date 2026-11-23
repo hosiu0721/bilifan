@@ -36,7 +36,9 @@ process.env.BF_NO_LISTEN = '1';
 process.env.BF_DATA = dataDir;
 process.env.BF_PORT = '0';
 
-const { handleApi, buildPostOnlyPaths, resolveFollowingsCache } = await import(pathToFileURL(join(ROOT, 'app', 'server.js')).href);
+const { handleApi, buildPostOnlyPaths, resolveFollowingsCache, validateCrawlParams, validateWritebackRows } = await import(
+  pathToFileURL(join(ROOT, 'app', 'server.js')).href
+);
 
 let pass = 0;
 let fail = 0;
@@ -245,6 +247,58 @@ await handleApi('/api/categories', {
   eq('P1-3 重建列表为空时不命中缓存', resolveFollowingsCache(cached, { list: [] }, { force: false, now }), null);
   eq('P1-3 rebuilt 为 null 时不命中缓存', resolveFollowingsCache(cached, null, { force: false, now }), null);
   eq('P1-3 force=true 强制不命中缓存', resolveFollowingsCache(cached, { list: [{ mid: 1 }] }, { force: true, now }), null);
+}
+
+/* P1-14：写回/抓取/归属入参校验 */
+{
+  const expectErr = async (label, fn, re) => {
+    let msg = '';
+    try {
+      await fn();
+    } catch (e) {
+      msg = e?.message ?? String(e);
+    }
+    ok(label, !!msg && (!re || re.test(msg)));
+  };
+
+  await expectErr('P1-14 assignment 拒绝非数字 mid', () => handleApi('/api/assignment', { mid: 'abc', categories: ['游戏'] }), /mid/);
+  await expectErr('P1-14 assignment 拒绝 0 / 负 mid', () => handleApi('/api/assignment', { mid: 0, categories: ['游戏'] }), /mid/);
+  await expectErr('P1-14 assignment 拒绝非字符串分类', () => handleApi('/api/assignment', { mid: 1, categories: [123] }), /categories/);
+
+  await expectErr('P1-14 crawl/start 拒绝 concurrency=0', () => handleApi('/api/crawl/start', { concurrency: 0 }), /concurrency/);
+  await expectErr('P1-14 crawl/start 拒绝非法 mode', () => handleApi('/api/crawl/start', { mode: 'turbo' }), /mode/);
+  await expectErr('P1-14 crawl/start 拒绝非法 scope', () => handleApi('/api/crawl/start', { scope: 'unknown' }), /scope/);
+  await expectErr('P1-14 crawl/start 拒绝 recentN+hotN=0', () => handleApi('/api/crawl/start', { recentN: 0, hotN: 0 }), /recentN/);
+  await expectErr('P1-14 crawl/start 拒绝负数 gapMs', () => handleApi('/api/crawl/start', { gapMs: -10 }), /gapMs/);
+  await expectErr('P1-14 crawl/start 拒绝 ttlHours=-2', () => handleApi('/api/crawl/start', { ttlHours: -2 }), /ttlHours/);
+  eq('P1-14 crawl 放行强制重抓哨兵 ttlHours=-1', validateCrawlParams({ ttlHours: -1 }).ttlHours, -1);
+
+  await expectErr('P1-14 data/refetch 拒绝非法 mid', () => handleApi('/api/data/refetch', { mid: 'bad' }), /mid/);
+  await expectErr('P1-14 tids/fill 拒绝负数 gapMs', () => handleApi('/api/tids/fill', { gapMs: -1 }), /gapMs/);
+
+  await expectErr(
+    'P1-14 writeback/apply 拒绝畸形 fids',
+    () => handleApi('/api/writeback/apply', { rows: [{ category: '游戏', target: 'new', fids: ['bad'] }] }),
+    /fids/
+  );
+  await expectErr(
+    'P1-14 writeback/apply 拒绝非法 target',
+    () => handleApi('/api/writeback/apply', { rows: [{ category: '游戏', target: 'abc', fids: [1] }] }),
+    /target/
+  );
+  await expectErr(
+    'P1-14 writeback/apply 拒绝跨行重复 fid',
+    () =>
+      handleApi('/api/writeback/apply', {
+        rows: [
+          { category: '游戏', target: 'new', fids: [1, 2] },
+          { category: '音乐', target: 'new', fids: [2, 3] },
+        ],
+      }),
+    /重复/
+  );
+  const norm = validateWritebackRows([{ category: '游戏', target: 'new', fids: ['1', 2], count: 999 }]);
+  eq('P1-14 validateWritebackRows 规范化 fids 与 count', [norm[0].fids, norm[0].count], [[1, 2], 2]);
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

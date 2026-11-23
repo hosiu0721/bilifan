@@ -248,6 +248,106 @@ function readBody(req) {
   });
 }
 
+/* ---------------- 入参校验（P1-14） ---------------- */
+
+const VALID_MODES = new Set(['lite', 'standard', 'full']);
+const VALID_SCOPES = new Set(['auto', 'all', 'new', 'retry', 'fill']);
+
+export function parsePositiveInt(v, name) {
+  if (typeof v === 'boolean' || v === null || v === undefined || String(v).trim() === '') {
+    throw new Error(`参数 ${name} 必须为正整数`);
+  }
+  const n = Number(v);
+  if (!Number.isSafeInteger(n) || n <= 0) {
+    throw new Error(`参数 ${name} 非法：${v}`);
+  }
+  return n;
+}
+
+function parseIntInRange(v, name, min, max, fallback) {
+  if (v === undefined || v === null || v === '') return fallback;
+  if (typeof v === 'boolean') throw new Error(`参数 ${name} 非法：${v}`);
+  const n = Number(v);
+  if (!Number.isSafeInteger(n) || n < min || n > max) {
+    throw new Error(`参数 ${name} 超出范围（允许 ${min}~${max}，收到 ${v}）`);
+  }
+  return n;
+}
+
+function parseNumInRange(v, name, min, max, fallback, { allowMinusOne = false } = {}) {
+  if (v === undefined || v === null || v === '') return fallback;
+  if (typeof v === 'boolean') throw new Error(`参数 ${name} 非法：${v}`);
+  const n = Number(v);
+  if (!Number.isFinite(n) || !((allowMinusOne && n === -1) || (n >= min && n <= max))) {
+    throw new Error(`参数 ${name} 超出范围（允许 ${allowMinusOne ? '-1 或 ' : ''}${min}~${max}，收到 ${v}）`);
+  }
+  return n;
+}
+
+export function validateCrawlParams({
+  limit = 0,
+  ttlHours = 0,
+  mode = 'standard',
+  concurrency = 2,
+  withTname = false,
+  withInfo = false,
+  recentN = 5,
+  hotN = 5,
+  tagLimit,
+  gapMs,
+  scope = 'auto',
+} = {}) {
+  if (!VALID_MODES.has(mode)) throw new Error(`参数 mode 非法：${mode}`);
+  if (!VALID_SCOPES.has(scope)) throw new Error(`参数 scope 非法：${scope}`);
+  const out = {
+    limit: parseIntInRange(limit, 'limit', 0, 100000, 0),
+    ttlHours: parseNumInRange(ttlHours, 'ttlHours', 0, 8760, 0, { allowMinusOne: true }),
+    mode,
+    concurrency: parseIntInRange(concurrency, 'concurrency', 1, 10, 2),
+    withTname: !!withTname,
+    withInfo: !!withInfo,
+    recentN: parseIntInRange(recentN, 'recentN', 0, 50, 5),
+    hotN: parseIntInRange(hotN, 'hotN', 0, 50, 5),
+    tagLimit: tagLimit === undefined || tagLimit === null || tagLimit === '' ? undefined : parseIntInRange(tagLimit, 'tagLimit', 0, 100, undefined),
+    gapMs: gapMs === undefined || gapMs === null || gapMs === '' ? undefined : parseNumInRange(gapMs, 'gapMs', 0, 60000, undefined),
+    scope,
+  };
+  if (out.recentN + out.hotN <= 0) throw new Error('参数 recentN 与 hotN 不能同时为 0');
+  return out;
+}
+
+export function validateWritebackRows(rows) {
+  if (!Array.isArray(rows) || !rows.length) throw new Error('没有可执行的写回行');
+  const seenFids = new Set();
+  const normalized = [];
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    if (!r || typeof r !== 'object' || Array.isArray(r)) {
+      throw new Error(`写回行[${i}] 格式非法`);
+    }
+    const category = typeof r.category === 'string' ? r.category.trim() : '';
+    if (!category) throw new Error(`写回行[${i}] 缺少分类名`);
+    const skip = !!r.skip;
+    if (skip) {
+      normalized.push({ ...r, category, skip: true, fids: [], count: 0 });
+      continue;
+    }
+    const target = r.target === 'new' ? 'new' : String(parsePositiveInt(r.target, `rows[${i}].target`));
+    if (!Array.isArray(r.fids)) throw new Error(`写回行「${category}」的 fids 必须是数组`);
+    const fids = [];
+    for (let j = 0; j < r.fids.length; j++) {
+      const fid = parsePositiveInt(r.fids[j], `rows[${i}].fids[${j}]`);
+      if (seenFids.has(fid)) {
+        throw new Error(`写回行包含重复的 UP（mid=${fid}），拒绝执行`);
+      }
+      seenFids.add(fid);
+      fids.push(fid);
+    }
+    normalized.push({ ...r, category, skip: false, target, fids, count: fids.length });
+  }
+  return normalized;
+}
+
 const routes = {
   'GET /api/status': async () => ({
     account: store.getAccount(),
@@ -265,17 +365,31 @@ const routes = {
   },
 
   'POST /api/followings/sync': async ({ force = true, ttlHours = 24 } = {}) => {
-    const r = await syncFollowings({ force, ttlHours });
+    const ttl = parseNumInRange(ttlHours, 'ttlHours', 0, 8760, 24);
+    const r = await syncFollowings({ force: !!force, ttlHours: ttl });
     return { count: r.list.length, pages: r.pages, cached: !!r.cached, stats: store.stats() };
   },
 
-  'POST /api/crawl/start': async ({ limit = 0, ttlHours = 0, mode = 'standard', concurrency = 2, withTname = false, withInfo = false, recentN = 5, hotN = 5, tagLimit, gapMs, scope = 'auto' } = {}) => {
+  'POST /api/crawl/start': async (params = {}) => {
+    const p = validateCrawlParams(params);
     if (crawler.state.running) throw new Error('已有抓取任务在跑');
     await ensureChannel();
     // 关注列表为空时先同步，否则没有可抓的对象
-    if (!store.listUps().length) await syncFollowings({ force: false, ttlHours, ensure: false });
+    if (!store.listUps().length) await syncFollowings({ force: false, ttlHours: p.ttlHours === -1 ? 0 : p.ttlHours, ensure: false });
     crawler
-      .run({ maxUps: limit, ttlHours, mode, concurrency, withTname, withInfo, recentN, hotN, tagLimit, gapMs, scope })
+      .run({
+        maxUps: p.limit,
+        ttlHours: p.ttlHours,
+        mode: p.mode,
+        concurrency: p.concurrency,
+        withTname: p.withTname,
+        withInfo: p.withInfo,
+        recentN: p.recentN,
+        hotN: p.hotN,
+        tagLimit: p.tagLimit,
+        gapMs: p.gapMs,
+        scope: p.scope,
+      })
       .catch((e) => log('抓取异常', e.message));
     return { crawl: crawler.snapshot() };
   },
@@ -371,11 +485,11 @@ const routes = {
 
   /** 单个 UP 重新抓取 */
   'POST /api/data/refetch': async ({ mid, mode = 'standard', tagLimit, withTname = false, recentN = 5, hotN = 5 } = {}) => {
-    const id = Number(mid);
-    if (!id) throw new Error('缺少 mid');
+    const id = parsePositiveInt(mid, 'mid');
+    const p = validateCrawlParams({ mode, tagLimit, withTname, recentN, hotN });
     await ensureChannel();
     const ch = await getChannel();
-    const target = normalizeTarget({ mode, recentN, hotN, withTname, tagLimit });
+    const target = normalizeTarget({ mode: p.mode, recentN: p.recentN, hotN: p.hotN, withTname: p.withTname, tagLimit: p.tagLimit });
     const started = Date.now();
     const r = await ch.call(
       'upVideos',
@@ -401,17 +515,18 @@ const routes = {
    * 只补还没有的，可以反复点 —— 天然续跑；中断过的下次从头筛一遍就接上了。
    */
   'POST /api/tids/fill': async ({ limit = 0, gapMs = 800 } = {}) => {
+    const lim = parseIntInRange(limit, 'limit', 0, 100000, 0);
+    const gap = parseNumInRange(gapMs, 'gapMs', 0, 60000, 800);
     if (tidsState.running) throw new Error('补分区任务已经在跑');
     await ensureChannel();
     const ch = await getChannel();
-    const todo = store.upsMissingTids({ limit: Number(limit) || 0 });
+    const todo = store.upsMissingTids({ limit: lim });
     if (!todo.length) return { total: 0 };
 
     Object.assign(tidsState, {
       running: true, total: todo.length, done: 0, ok: 0, fail: 0,
       error: '', stopped: false, startedAt: Date.now(),
     });
-    const gap = Math.max(0, Number(gapMs) || 0);
 
     (async () => {
       let streak = 0;
@@ -564,10 +679,14 @@ const routes = {
   'GET /api/results': async ({ threshold = 0.3, multi = true, goneMode = 'group' } = {}) =>
     buildResults({ threshold: Number(threshold), multi: multi !== 'false', goneMode }),
 
-  'POST /api/assignment': async ({ mid, category, categories }) => {
-    const list = Array.isArray(categories) ? categories : category == null ? [] : [category];
-    store.setAssignments(Number(mid), list);
-    return { ok: true, categories: store.getAssignments()[String(Number(mid))] ?? [] };
+  'POST /api/assignment': async ({ mid, category, categories } = {}) => {
+    const id = parsePositiveInt(mid, 'mid');
+    const rawList = Array.isArray(categories) ? categories : category == null ? [] : [category];
+    if (!rawList.every((c) => typeof c === 'string')) {
+      throw new Error('参数 categories 元素必须为字符串');
+    }
+    store.setAssignments(id, rawList);
+    return { ok: true, categories: store.getAssignments()[String(id)] ?? [] };
   },
 
   'GET /api/groups': async () => {
@@ -587,9 +706,17 @@ const routes = {
     const primaryOf = new Map(built.results.map((r) => [Number(r.mid), r.primary]));
     const plan = buildWritePlan(built.groups, groups, null, { primaryOf });
     // 特别关注和普通分组可以并存，会被一起写回，这里如实告诉用户有多少
-    const specialSet = new Set(store.listUps().filter((u) => u.special).map((u) => u.mid));
-    const hit = new Set();
-    for (const row of plan.rows) for (const mid of row.fids ?? []) if (specialSet.has(mid)) hit.add(mid);
+    const specialSet = new Set(store.listUps().filter((u) => u.special).map((u) => Number(u.mid)));
+    const allSpecialInRows = new Set();
+    const activeSpecial = new Set();
+    for (const row of plan.rows) {
+      for (const mid of row.fids ?? []) {
+        const id = Number(mid);
+        if (!specialSet.has(id)) continue;
+        allSpecialInRows.add(id);
+        if (!row.skip) activeSpecial.add(id);
+      }
+    }
     // 有可撤销记录时一并告诉前端，抽屉里才会出现「撤销上次写回」
     // 可撤销数用 countUndoable 算：-10（特别关注）和非法项不算，
     // 否则按钮写「撤销 5 个」实际只移回 3 个（N-4）
@@ -598,21 +725,22 @@ const routes = {
       groups,
       plan,
       maxGroups: MAX_GROUPS,
-      specialCount: hit.size,
+      specialCount: activeSpecial.size,
+      specialMids: [...allSpecialInRows],
       undoCount: undoable.undoable,
       undoSpecial: undoable.special,
     };
   },
 
-  'POST /api/writeback/apply': async ({ rows }) => {
-    if (!Array.isArray(rows) || !rows.length) throw new Error('没有可执行的写回行');
+  'POST /api/writeback/apply': async ({ rows } = {}) => {
+    const validRows = validateWritebackRows(rows);
     // 和撤销互斥：两者都调 setGroup，交错执行会把同一个 UP 移错组（N-9）
     accountLock.acquire('writeback');
     try {
       await ensureChannel();
       const ch = await getChannel();
       const groups = await ch.call('groups');
-      const plan = finalize(rows, groups);
+      const plan = finalize(validRows, groups);
       // 分组数上限不再预检拦截：B站并没有公开固定数字（资料里有 10/15/16），
       // 拿它当门槛会把本来能建的分组误判成"会失败"。真超了 tag/create 会报错，
       // runWriteback 会中断并保留撤销记录。

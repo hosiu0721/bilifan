@@ -159,6 +159,97 @@ try {
   ok('刷新后归属仍在（已落库）', two.categories.includes('音乐'));
   ok('标记为手动', two.manual === true);
 
+  /* ---------- 用例 4：写回抽屉预览联动 / 特别关注文案 / 失败后按钮恢复（P1-8 / P1-9 / P1-11） ---------- */
+  // 先跑一次分类让 state.results 非空
+  await page.evaluate(() => document.querySelector('#btnClassify').click());
+  await page.waitForFunction(() => document.querySelectorAll('.up-card').length > 0, { timeout: 30000 });
+
+  await page.route('**/api/writeback/plan', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        ok: true,
+        data: {
+          groups: [{ tagid: 10, name: '旧组', count: 5 }],
+          plan: {
+            rows: [
+              { category: '游戏', count: 2, fids: [1, 2], target: 'new', skip: false, invalid: false },
+              { category: '音乐', count: 2, fids: [3, 4], target: 'new', skip: false, invalid: false },
+            ],
+            willCreate: ['游戏', '音乐'],
+            afterCount: 3,
+            overSoftLimit: false,
+            invalidNames: [],
+            moveCount: 4,
+            canRun: true,
+          },
+          maxGroups: 16,
+          specialCount: 1,
+          specialMids: [1],
+          undoCount: 0,
+          undoSpecial: 0,
+        },
+      }),
+    });
+  });
+
+  await page.route('**/api/writeback/apply', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ ok: false, error: { code: -1, message: '已有撤销任务在执行' } }),
+    });
+  });
+
+  await page.click('#btnWriteback');
+  await page.waitForSelector('#wbConfirm', { timeout: 10000 });
+
+  const initialDrawerText = await page.textContent('#drawerBody');
+  ok('P1-9 抽屉不再写「特别关注（-10）自动跳过」', !initialDrawerText.includes('特别关注（-10）自动跳过'));
+  ok('P1-9 抽屉提示与实际一致（会一并写回）', initialDrawerText.includes('特别关注（-10）会一并写回'));
+  ok('P1-8 初始预览：新建 2 个 → 完成后共 3 个', initialDrawerText.includes('本次新建 2 个 → 完成后共 3 个'));
+  ok('P1-8 初始预览：移动 4 个 UP（含 1 个特别关注）', initialDrawerText.includes('本次移动 4 个 UP（含 1 个特别关注'));
+
+  // 把第 1 行（游戏，含特别关注 mid=1）改成 skip：数字与特别关注提示必须重算
+  await page.selectOption('#drawerBody select[data-idx="0"]', 'skip');
+  const afterSkipText = await page.textContent('#drawerBody');
+  ok('P1-8 跳过一行后重算：新建 1 个 → 完成后共 2 个', afterSkipText.includes('本次新建 1 个 → 完成后共 2 个'));
+  ok('P1-8 跳过一行后重算：移动 2 个 UP 且不再含特别关注', afterSkipText.includes('本次移动 2 个 UP') && !afterSkipText.includes('含 1 个特别关注'));
+
+  // 把第 1 行改成移入已有分组 tagid=10：新建仍 1 个，移动恢复 4 个
+  await page.selectOption('#drawerBody select[data-idx="0"]', '10');
+  const afterExistingText = await page.textContent('#drawerBody');
+  ok('P1-8 改移已有分组：新建仍 1 个、移动恢复 4 个', afterExistingText.includes('本次新建 1 个 → 完成后共 2 个') && afterExistingText.includes('本次移动 4 个 UP（含 1 个特别关注'));
+
+  // 全部跳过 → 确认框必须禁用
+  await page.selectOption('#drawerBody select[data-idx="0"]', 'skip');
+  await page.selectOption('#drawerBody select[data-idx="1"]', 'skip');
+  eq('P1-8 全部跳过时确认框禁用', await page.$eval('#wbConfirm', (el) => el.disabled), true);
+
+  // 恢复第 2 行 → 勾选确认并执行写回（模拟互斥拒绝）
+  await page.selectOption('#drawerBody select[data-idx="1"]', 'new');
+  eq('P1-8 恢复可执行行后确认框可用', await page.$eval('#wbConfirm', (el) => el.disabled), false);
+  await page.check('#wbConfirm');
+  eq('勾选确认后执行按钮可用', await page.$eval('#wbRun', (el) => el.disabled), false);
+  await page.click('#wbRun');
+  await page.waitForFunction(() => (document.querySelector('#wbLog')?.textContent || '').includes('已有撤销任务在执行'), { timeout: 10000 });
+
+  eq('P1-11 失败后确认框已复位（未勾选）', await page.$eval('#wbConfirm', (el) => el.checked), false);
+  eq('P1-11 失败后确认框可再次勾选（不卡死）', await page.$eval('#wbConfirm', (el) => el.disabled), false);
+  eq('P1-11 失败后执行按钮先禁用防误触', await page.$eval('#wbRun', (el) => el.disabled), true);
+  await page.check('#wbConfirm');
+  eq('P1-11 重新勾选确认后执行按钮恢复可用', await page.$eval('#wbRun', (el) => el.disabled), false);
+
+  // 重渲染抽屉时日志不能翻倍
+  const logCountBefore = await page.$$eval('#wbLog > div', (els) => els.length);
+  await page.selectOption('#drawerBody select[data-idx="0"]', '10');
+  const logCountAfter = await page.$$eval('#wbLog > div', (els) => els.length);
+  eq('抽屉重渲染时写回日志不翻倍', logCountAfter, logCountBefore);
+
+  await page.unroute('**/api/writeback/plan');
+  await page.unroute('**/api/writeback/apply');
+
   ok('全程无 JS 报错', pageErrors.length === 0);
   if (pageErrors.length) console.log('   报错：' + pageErrors.slice(0, 3).join(' | '));
 } finally {

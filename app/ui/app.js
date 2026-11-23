@@ -994,15 +994,52 @@ function closeDrawer() {
   $('#scrim').classList.remove('on');
 }
 
-function wbLog(msg, cls = '') {
-  state.wbLines.push({ msg, cls });
-  const box = $('#wbLog');
+function appendWbLine(box, { msg, cls = '' }) {
   if (!box) return;
   const line = document.createElement('div');
   if (cls) line.className = cls;
   line.textContent = msg;
   box.appendChild(line);
   box.scrollTop = box.scrollHeight;
+}
+
+function wbLog(msg, cls = '') {
+  const entry = { msg, cls };
+  state.wbLines.push(entry);
+  appendWbLine($('#wbLog'), entry);
+}
+
+/** 用户调整抽屉下拉后重算汇总字段，与 src/plan.js:finalize 保持一致（P1-8） */
+function finalizeDrawerPlan(rows, existing, maxGroups) {
+  const existingNames = new Set((existing ?? []).map((g) => g.name));
+  const active = rows.filter((r) => !r.skip);
+  const willCreate = active
+    .filter((r) => r.target === 'new' && !existingNames.has(r.category))
+    .map((r) => r.category);
+  const afterCount = (existing ?? []).length + willCreate.length;
+  for (const r of rows) {
+    r.invalid = !r.skip && r.target === 'new' && String(r.category ?? '').length > MAX_NAME_LEN;
+  }
+  const invalidNames = rows.filter((r) => r.invalid).map((r) => r.category);
+  return {
+    rows,
+    willCreate,
+    afterCount,
+    overSoftLimit: afterCount > maxGroups,
+    invalidNames,
+    moveCount: active.reduce((n, r) => n + (Number(r.count) || 0), 0),
+    canRun: active.length > 0 && invalidNames.length === 0,
+  };
+}
+
+function countSpecialInActiveRows(rows, specialMids) {
+  if (!specialMids || !specialMids.size) return 0;
+  const hit = new Set();
+  for (const r of rows ?? []) {
+    if (r.skip) continue;
+    for (const mid of r.fids ?? []) if (specialMids.has(Number(mid))) hit.add(Number(mid));
+  }
+  return hit.size;
 }
 
 async function openWriteback() {
@@ -1012,9 +1049,10 @@ async function openWriteback() {
   $('#drawerBody').innerHTML = '<p class="muted">正在读取现有分组…</p>';
   $('#drawerFoot').innerHTML = '';
   try {
-    const { groups, plan, maxGroups, specialCount, undoCount, undoSpecial } = await api('/api/writeback/plan', {});
+    const { groups, plan, maxGroups, specialCount, specialMids, undoCount, undoSpecial } = await api('/api/writeback/plan', {});
     state.writePlan = plan;
-    state.specialInPlan = specialCount || 0;
+    state.specialMids = Array.isArray(specialMids) ? new Set(specialMids.map(Number)) : null;
+    state.specialInPlan = state.specialMids ? countSpecialInActiveRows(plan.rows, state.specialMids) : specialCount || 0;
     state.wbUndoCount = undoCount || 0;
     state.wbUndoSpecial = undoSpecial || 0;
     renderDrawer(groups, plan, maxGroups);
@@ -1046,14 +1084,14 @@ function renderDrawer(existing, plan, maxGroups) {
       <b>写回会真的修改你 B 站的关注分组。</b><br>
       · 一个 UP 只能属于一个分组，写入即「移动」，会覆盖原分组<br>
       · 组名 ≤ ${MAX_NAME_LEN} 字；分组数量有上限但数字随账号变化（经验值 ${maxGroups} 个，超了建组会被拒）<br>
-      · 每批 10 个、间隔 1.5s；特别关注（-10）自动跳过
+      · 每批 10 个、间隔 1.5s；特别关注（-10）会一并写回（和普通分组并存，但撤销时无法自动恢复）
     </div>
     ${plan.overSoftLimit ? `<div class="notice warn">分组数会变成 <b>${plan.afterCount}</b> 个，超过经验值 ${maxGroups} 个 —— 仍可执行，但新建分组可能被 B 站拒绝。真被拒会在建组处中断，已完成的可以撤销。</div>` : ''}
     ${state.wbUndoSpecial ? `<div class="notice warn">上次写回有 <b>${state.wbUndoSpecial}</b> 个 UP 原本在「特别关注」，撤销无法自动恢复，需要你手动处理。</div>` : ''}
     ${plan.invalidNames.length ? `<div class="notice danger">组名超长：${plan.invalidNames.map(esc).join('、')}</div>` : ''}
     <div class="plan-line">现有 <b>${existing.length}</b> 个分组：${existing.map((g) => esc(g.name)).join('、') || '仅默认'}</div>
     <div class="plan-line">本次新建 <b>${plan.willCreate.length}</b> 个 → 完成后共 <b>${plan.afterCount}</b> 个</div>
-    <div class="plan-line">本次移动 <b>${plan.moveCount}</b> 个 UP${state.specialInPlan ? "(含 " + state.specialInPlan + " 个特别关注，会一并写回)" : ""}</div>
+    <div class="plan-line">本次移动 <b>${plan.moveCount}</b> 个 UP${state.specialInPlan ? `（含 ${state.specialInPlan} 个特别关注，会一并写回）` : ''}</div>
     <div class="divider"></div>
     ${rows}
     <label class="check" style="margin-top:14px">
@@ -1062,7 +1100,8 @@ function renderDrawer(existing, plan, maxGroups) {
     </label>
     <div id="wbLog" class="muted" style="margin-top:12px;font-size:12px;line-height:1.9"></div>`;
 
-  state.wbLines.forEach((l) => wbLog(l.msg, l.cls));
+  const logBox = $('#wbLog');
+  state.wbLines.forEach((l) => appendWbLine(logBox, l));
 
   $('#drawerFoot').innerHTML = `
     ${state.wbUndoCount ? `<button class="btn ghost" id="wbUndo">撤销上次写回（${state.wbUndoCount} 个）</button>` : ''}
@@ -1078,7 +1117,12 @@ function renderDrawer(existing, plan, maxGroups) {
       const val = e.target.value;
       plan.rows[idx].skip = val === 'skip';
       plan.rows[idx].target = val;
-      renderDrawer(existing, plan, maxGroups);
+      const nextPlan = finalizeDrawerPlan(plan.rows, existing, maxGroups);
+      state.writePlan = nextPlan;
+      if (state.specialMids) {
+        state.specialInPlan = countSpecialInActiveRows(nextPlan.rows, state.specialMids);
+      }
+      renderDrawer(existing, nextPlan, maxGroups);
     });
   });
   $('#wbCancel').addEventListener('click', closeDrawer);
@@ -1111,7 +1155,10 @@ function refreshUndoButton(n) {
 }
 
 async function runWriteback() {
-  $('#wbRun').disabled = true;
+  const runBtn = $('#wbRun');
+  const confirmBox = $('#wbConfirm');
+  if (runBtn) runBtn.disabled = true;
+  if (confirmBox) confirmBox.disabled = true;
   try {
     wbLog('开始执行…');
     const r = await api('/api/writeback/apply', { rows: state.writePlan.rows });
@@ -1128,6 +1175,16 @@ async function runWriteback() {
   } catch (e) {
     wbLog(`× 中断：${e.message}`, 'err');
     toast(e.message, 'err');
+  } finally {
+    // 无论成功、中断、互斥拒绝还是网络异常，都复位确认框并恢复交互，不让按钮永久卡死（P1-11 / N-9 残留①）
+    const cb = $('#wbConfirm');
+    const btn = $('#wbRun');
+    const blocked = !state.writePlan || state.writePlan.invalidNames.length > 0 || !state.writePlan.canRun;
+    if (cb) {
+      cb.checked = false;
+      cb.disabled = blocked;
+    }
+    if (btn) btn.disabled = true;
   }
 }
 

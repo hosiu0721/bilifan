@@ -281,6 +281,37 @@ try {
   // 写接口只认 POST：GET 必须 405，而不是落到路由表里 404 或被误加 GET 版本
   eq('GET 写接口被拒', (await fetch(BASE + '/api/writeback/apply')).status, 405);
   eq('GET 分类接口被拒', (await fetch(BASE + '/api/categories')).status, 405);
+
+/* ---------------- P1-3：关注列表缓存必须能命中 ---------------- */
+{
+  // 预置数据里 followings 只有 total、没有 list（v4 之后主库就是这样）。
+  // 判断条件读 list?.length 会永远 false → 重拉 31 页；这里用超时兜住那种情况。
+  let r = null;
+  let timedOut = false;
+  try {
+    const res = await fetch(BASE + '/api/followings/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ force: false }),
+      signal: AbortSignal.timeout(5000),
+    });
+    const text = await res.text();
+    if (!res.ok || !text.trim().startsWith('{')) {
+      console.log('   status=' + res.status + ' body=' + text.slice(0, 200));
+      timedOut = true;
+    } else {
+      r = JSON.parse(text);
+    }
+  } catch (e) {
+    console.log('   fetch 失败：' + e.message);
+    timedOut = true;
+  }
+  ok('P1-3 有 total 时不重拉（5s 内返回）', !timedOut);
+  if (timedOut) console.log('   server 输出：' + serverOut.slice(-500).replace(/\n/g, ' | '));
+  eq('P1-3 命中缓存', r?.data?.cached, true);
+  // 前面的导入测试已经加了一个 UP，这里只要求「从 ups 重建出来了」而不是固定 3
+  ok('P1-3 list 从 ups 重建', (r?.data?.count ?? 0) >= 3);
+}
 } catch (e) {
   fail++;
   console.error('❌ 异常：', e.message);

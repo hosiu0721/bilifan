@@ -5,6 +5,45 @@
 - **桌面版** `app/package.json` → 决定 `releases/` 目录名
 - **插件版** `manifest.json` → 影响扩展商店的升级判断，只能增不能减
 
+## 桌面版 0.6.22 — 2026-11-23（插件版无变化）
+
+### A 批四条：缓存、合并、孤儿分片、备份排序
+
+**① P1-3 关注列表缓存永不命中**
+
+v4 把 `followings.list` 剥掉了、只留 `total`，但缓存判断还在读 `cached.list?.length`
+→ 永远 false → 每次都重拉 31 页关注（约 13s，还多一次被风控的机会）。
+
+改成 `cached.total > 0`，`list` 用 `followingsForExport()` 从 ups 重建。
+
+**② P1-4 `origTag: 0` 被 `||` 当空值吞掉**
+
+0 是「默认分组」，`cur.origTag || inc.origTag` 会让导入合并时的对方值覆盖它，
+手动归属就丢了。改成 `??`（只有 `null/undefined` 才取对方）。
+
+**③ 损坏重开后视频分片变孤儿**
+
+`_corrupt` 只改名 `db.json`，`videos/` 原样留着。重开后 `ups` 是空的，但
+`getVideos(mid)` 仍能读到旧分片 —— 重抓同一个 UP 会拿旧视频做分类。
+现在 `videos/` 一起改名成 `videos.broken-<ts>/`。
+
+**④ 备份清理按整串排序**
+
+`.sort()` 让 `pre-v10-*` 排在 `pre-v9-*` 前面 → 升到 v10 时删掉的恰好是**最新**的备份。
+改成解析 `pre-v(\d+)-(\d+)` 按「版本降序 + 时间降序」比数字。
+
+**测试**：`test-server` 84 → **87**，`test-portable` 65 → **66**，
+`test-store-videos` 92 → **97**。
+
+鉴别力（都实测过）：
+
+| 撤销修复 | 变红项 |
+|---|---|
+| `total > 0` 改回 `list?.length` | 「P1-3 命中缓存」 |
+| `??` 改回 `\|\|` | 「origTag 0 不被对方覆盖」：期望 0，实际 5 |
+
+0.6.22 打包探针通过（真的 listen），GUI 实跑 exit 0。
+
 ## 桌面版 0.6.21 — 2026-11-22（插件版无变化）
 
 ### P1-1 / P1-2 六条残留

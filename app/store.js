@@ -77,10 +77,19 @@ function pruneBackups(file, keep) {
   try {
     const dir = dirname(file);
     const base = basename(file);
+    // 按「版本号 + 时间戳」分别比数字。直接比整串的话 pre-v10-* 会排在 pre-v9-* 前面，
+    // 升到 v10 时删掉的恰好是**最新**的备份（P1-2 残留⑥）
+    const key = (f) => {
+      const m = /\.pre-v(\d+)-(\d+)\.bak$/.exec(f);
+      return m ? [Number(m[1]), Number(m[2])] : [0, 0];
+    };
     const olds = readdirSync(dir)
       .filter((f) => f.startsWith(`${base}.pre-v`) && f.endsWith('.bak'))
-      .sort()
-      .reverse();
+      .sort((a, b) => {
+        const [va, ta] = key(a);
+        const [vb, tb] = key(b);
+        return vb - va || tb - ta; // 版本降序，同版本按时间降序
+      });
     for (const f of olds.slice(keep)) rmSync(join(dir, f), { force: true });
   } catch {}
 }
@@ -313,6 +322,14 @@ export class Store {
       throw new Error(
         `数据文件损坏（${reason}），但无法备份到 ${bak}（${e.message}）。文件保持原样，请手动处理。`
       );
+    }
+    // 主库改名了，videos/ 还留着的话：重开后 ups 是空的，但 getVideos(mid) 仍能读到旧分片，
+    // 重抓同一个 UP 会拿旧视频做分类（脏数据）。一起挪走。
+    const vidBak = `${this.videosDir}.broken-${Date.now()}`;
+    try {
+      if (existsSync(this.videosDir)) renameSync(this.videosDir, vidBak);
+    } catch (e) {
+      console.warn(`[store] 视频分片目录备份失败（${e.message}），重开后可手动删除 ${this.videosDir}`);
     }
     console.warn(`[store] 数据文件${reason}，已备份到 ${bak}`);
     this.data = EMPTY();

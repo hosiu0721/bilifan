@@ -161,7 +161,7 @@ export function mergeBundle(current = {}, bundle = {}, opts = {}) {
 
     if (takeIncoming) {
       const before = cur.videos?.length ?? 0;
-      curUps[inc.mid] = { ...cur, ...inc, special: inc.special || cur.special, origTag: cur.origTag || inc.origTag };
+      curUps[inc.mid] = { ...cur, ...inc, special: inc.special || cur.special, origTag: cur.origTag ?? inc.origTag };
       stats.updatedUps += 1;
       stats.addedVideos += Math.max(0, inc.videos.length - before);
     } else {

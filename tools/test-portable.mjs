@@ -213,5 +213,17 @@ eq('正常包通过', validateBundle({ schema: SCHEMA, ups: [] }).ok, true);
   eq('二次导入不重复视频', second.data.ups[1].videos.length, 1);
 }
 
+/* ---------------- P1-4：origTag 0 不能被 || 吞 ---------------- */
+{
+  const cur = {
+    ups: { 9: { mid: 9, uname: 'a', videos: [{ bvid: 'B1' }], videoCount: 1, origTag: 0, fetchedAt: 100 } },
+  };
+  const { data } = mergeBundle(cur, {
+    ups: [{ mid: 9, uname: 'a', videos: [{ bvid: 'B2' }], videoCount: 1, origTag: 5, fetchedAt: 999 }],
+  });
+  // 0 = 默认分组，用 || 会当成空值被对方覆盖，手动归属就丢了
+  eq('origTag 0 不被对方覆盖', data.ups[9].origTag, 0);
+}
+
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 if (fail) process.exit(1);

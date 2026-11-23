@@ -389,5 +389,35 @@ const mkVideo = (i, extra = {}) => ({
   ok('最新一份是本次的（本地时间戳）', baks.some((f) => /-2026\d{10}\.bak$/.test(f) || /-2\d{13}\.bak$/.test(f)));
 }
 
+{
+  // 损坏重开后视频分片不能变孤儿：videos/ 必须一起挪走
+  const dir = mkdtempSync(join(tmpdir(), 'bf-orphan-'));
+  const file = join(dir, 'db.json');
+  writeFileSync(file, '{ 这不是 JSON');
+  mkdirSync(join(dir, 'videos'));
+  writeFileSync(join(dir, 'videos', '1.json'), '[{"bvid":"BVold"}]');
+
+  const st = new Store(file);
+  ok('损坏后 videos/ 被挪走', !existsSync(join(dir, 'videos')));
+  ok('留下 videos.broken-* 备份', readdirSync(dir).some((f) => f.startsWith('videos.broken-')));
+  eq('新库确实是空的', Object.keys(st.data.ups).length, 0);
+}
+
+{
+  // 备份清理要按「版本号 + 时间」比数字：整串排序会让 pre-v10 排在 pre-v9 前面被先删
+  const dir = mkdtempSync(join(tmpdir(), 'bf-prune-'));
+  const file = join(dir, 'db.json');
+  writeFileSync(join(dir, 'db.json.pre-v9-20200101000000.bak'), '{}');
+  writeFileSync(join(dir, 'db.json.pre-v10-20240101000000.bak'), '{}');
+  writeFileSync(join(dir, 'db.json.pre-v10-20250101000000.bak'), '{}');
+  writeFileSync(file, JSON.stringify({ schemaVersion: 1, assignments: {}, ups: {} }));
+
+  new Store(file); // 触发迁移 → 生成本次备份 + 清理到 3 份
+
+  const baks = readdirSync(dir).filter((f) => f.endsWith('.bak'));
+  eq('备份只留 3 份', baks.length, 3);
+  eq('两份 v10 都留着（没被 v9 挤掉）', baks.filter((f) => f.includes('.pre-v10-')).length, 2);
+}
+
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 if (fail) process.exit(1);

@@ -106,8 +106,12 @@ async function ensureChannel() {
 
 async function syncFollowings({ force = false, ttlHours = 24 } = {}) {
   const cached = store.getFollowings();
-  if (!force && cached && Date.now() - cached.ts < ttlHours * 3600e3 && cached.list?.length) {
-    return { list: cached.list, total: cached.total, pages: cached.pages ?? 0, cached: true };
+  // list 已经被 v4 剥掉了（只留 total），判 list?.length 永远不会命中，
+  // 每次启动都白拉 31 页关注（约 13s，还多一次被风控的机会）。
+  // 有 total 就说明拉过；list 用 followingsForExport() 从 ups 重建（P1-3）。
+  if (!force && cached && Date.now() - cached.ts < ttlHours * 3600e3 && cached.total > 0) {
+    const rebuilt = store.followingsForExport();
+    return { list: rebuilt?.list ?? [], total: cached.total, pages: cached.pages ?? 0, cached: true };
   }
 
   const ch = await getChannel();

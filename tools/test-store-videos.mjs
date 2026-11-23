@@ -404,7 +404,9 @@ const mkVideo = (i, extra = {}) => ({
 }
 
 {
-  // 备份清理要按「版本号 + 时间」比数字：整串排序会让 pre-v10 排在 pre-v9 前面被先删
+  // N-20：备份清理必须以「时间戳降序为主，版本号降序为辅」：
+  // 目录里已有 pre-v9-2020 与两份 pre-v10-2024/2025，迁移新建 pre-v4-2026...bak 后，
+  // 必须保留刚建的 pre-v4-2026 与两份 pre-v10，删掉最旧的 pre-v9-2020（不能按版本号把新备份删掉）
   const dir = mkdtempSync(join(tmpdir(), 'bf-prune-'));
   const file = join(dir, 'db.json');
   writeFileSync(join(dir, 'db.json.pre-v9-20200101000000.bak'), '{}');
@@ -412,11 +414,31 @@ const mkVideo = (i, extra = {}) => ({
   writeFileSync(join(dir, 'db.json.pre-v10-20250101000000.bak'), '{}');
   writeFileSync(file, JSON.stringify({ schemaVersion: 1, assignments: {}, ups: {} }));
 
-  new Store(file); // 触发迁移 → 生成本次备份 + 清理到 3 份
+  new Store(file); // 触发迁移 → 生成本次 pre-v4-2026...bak + 清理到 3 份
 
   const baks = readdirSync(dir).filter((f) => f.endsWith('.bak'));
   eq('备份只留 3 份', baks.length, 3);
-  eq('两份 v10 都留着（没被 v9 挤掉）', baks.filter((f) => f.includes('.pre-v10-')).length, 2);
+  ok('N-20 刚建的 pre-v4 新备份必须保留', baks.some((f) => f.includes(`.pre-v${SCHEMA_VERSION}-`)));
+  eq('两份较新的 v10 都留着', baks.filter((f) => f.includes('.pre-v10-')).length, 2);
+  ok('最旧的 2020 v9 备份被删掉', !baks.some((f) => f.includes('.pre-v9-2020')));
+}
+
+{
+  // N-20 同时间戳下按版本号数字降序（pre-v10 胜过 pre-v9，而非字典序）
+  const dir = mkdtempSync(join(tmpdir(), 'bf-prune-tie-'));
+  const file = join(dir, 'db.json');
+  writeFileSync(join(dir, 'db.json.pre-v9-20250101000000.bak'), '{}');
+  writeFileSync(join(dir, 'db.json.pre-v10-20250101000000.bak'), '{}');
+  writeFileSync(join(dir, 'db.json.pre-v11-20250101000000.bak'), '{}');
+  writeFileSync(file, JSON.stringify({ schemaVersion: 1, assignments: {}, ups: {} }));
+
+  new Store(file);
+
+  const baks = readdirSync(dir).filter((f) => f.endsWith('.bak'));
+  eq('同时间戳场景备份留 3 份', baks.length, 3);
+  ok('同时间戳场景刚建的新备份保留', baks.some((f) => f.includes(`.pre-v${SCHEMA_VERSION}-`)));
+  ok('同时间戳场景 v11 与 v10 保留', baks.some((f) => f.includes('.pre-v11-')) && baks.some((f) => f.includes('.pre-v10-')));
+  ok('同时间戳场景 v9 被淘汰', !baks.some((f) => f.includes('.pre-v9-')));
 }
 
 {

@@ -92,7 +92,7 @@ const r = spawnSync(exe, ['-e', script], {
 
 const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
 
-if (out.includes('PROBE_OK')) {
+if (r.status === 0 && out.includes('PROBE_OK')) {
   console.log('✅ 模块图完整，服务真的起来了（store / crawler 初始化通过）');
   process.exit(0);
 }

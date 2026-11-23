@@ -33,18 +33,22 @@ const electronVersion = JSON.parse(readFileSync(join(APP, 'node_modules/electron
 
 console.log(`[build] Electron ${electronVersion} · v${pkg.version}`);
 
-/* 0. 顺手回收历史上遗留且已解锁的 *.FAILED 目录，避免只增不减（N-14 残留④） */
-function pruneFailedReleases() {
-  const parent = dirname(DIST);
-  if (!existsSync(parent)) return;
+/* 0. 顺手回收 releases/ 下历史上遗留且已解锁的本项目 *.FAILED 目录，避免只增不减（N-14 残留④ / N-22）
+ *    固定只扫 ROOT/releases 且按 <semver>-<12位时间戳>*.FAILED 精确匹配，绝不扫任意 dirname(BF_OUT)。 */
+const RELEASE_FAILED_RE = /^\d+\.\d+\.\d+-\d{12}(?:-\d+)?\.FAILED$/;
+function pruneFailedReleases(releasesDir = join(ROOT, 'releases')) {
+  if (!existsSync(releasesDir)) return 0;
+  let removed = 0;
   try {
-    for (const e of readdirSync(parent, { withFileTypes: true })) {
-      if (!e.isDirectory() || !e.name.endsWith('.FAILED')) continue;
+    for (const e of readdirSync(releasesDir, { withFileTypes: true })) {
+      if (!e.isDirectory() || !RELEASE_FAILED_RE.test(e.name)) continue;
       try {
-        rmSync(join(parent, e.name), { recursive: true, force: true });
+        rmSync(join(releasesDir, e.name), { recursive: true, force: true });
+        removed += 1;
       } catch {}
     }
   } catch {}
+  return removed;
 }
 pruneFailedReleases();
 

@@ -77,8 +77,8 @@ function pruneBackups(file, keep) {
   try {
     const dir = dirname(file);
     const base = basename(file);
-    // 按「版本号 + 时间戳」分别比数字。直接比整串的话 pre-v10-* 会排在 pre-v9-* 前面，
-    // 升到 v10 时删掉的恰好是**最新**的备份（P1-2 残留⑥）
+    // 按「时间戳降序为主，版本号降序为辅」比数字：
+    // 既避免 pre-v10 字典序排在 pre-v9 前面，又避免存在更高版本旧备份时把刚建的新备份立刻删掉（N-20）
     const key = (f) => {
       const m = /\.pre-v(\d+)-(\d+)\.bak$/.exec(f);
       return m ? [Number(m[1]), Number(m[2])] : [0, 0];
@@ -88,7 +88,7 @@ function pruneBackups(file, keep) {
       .sort((a, b) => {
         const [va, ta] = key(a);
         const [vb, tb] = key(b);
-        return vb - va || tb - ta; // 版本降序，同版本按时间降序
+        return tb - ta || vb - va; // 时间降序为主，同时间戳再按版本降序
       });
     for (const f of olds.slice(keep)) rmSync(join(dir, f), { force: true });
   } catch {}

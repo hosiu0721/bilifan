@@ -36,7 +36,7 @@ process.env.BF_NO_LISTEN = '1';
 process.env.BF_DATA = dataDir;
 process.env.BF_PORT = '0';
 
-const { handleApi } = await import(pathToFileURL(join(ROOT, 'app', 'server.js')).href);
+const { handleApi, buildPostOnlyPaths, resolveFollowingsCache } = await import(pathToFileURL(join(ROOT, 'app', 'server.js')).href);
 
 let pass = 0;
 let fail = 0;
@@ -217,6 +217,34 @@ await handleApi('/api/categories', {
 {
   const st = await handleApi('/api/status');
   eq('status 读到 UP 数', st.stats.ups, 3);
+}
+
+/* N-21：POST 路由护栏遇到误加同名 GET 时必须 fail-fast，不能自我解除 */
+{
+  const good = buildPostOnlyPaths({ 'GET /api/status': () => {}, 'POST /api/writeback/apply': () => {} });
+  eq('N-21 正常 POST 路由进入保护集合', good.has('/api/writeback/apply'), true);
+  eq('N-21 纯 GET 路由不进 POST 集合', good.has('/api/status'), false);
+
+  let err = '';
+  try {
+    buildPostOnlyPaths({
+      'POST /api/writeback/apply': () => {},
+      'GET /api/writeback/apply': () => {},
+    });
+  } catch (e) {
+    err = e.message;
+  }
+  ok('N-21 同路径同时存在 GET 与 POST 时抛错拦截', /路由配置冲突/.test(err) && err.includes('/api/writeback/apply'));
+}
+
+/* P1-3 空 ups 边界：total > 0 但重建 list 为空（如全员 removed）不能虚假命中缓存 */
+{
+  const now = Date.now();
+  const cached = { total: 50, pages: 1, ts: now };
+  eq('P1-3 重建列表非空时命中缓存', resolveFollowingsCache(cached, { list: [{ mid: 1 }] }, { force: false, now })?.cached, true);
+  eq('P1-3 重建列表为空时不命中缓存', resolveFollowingsCache(cached, { list: [] }, { force: false, now }), null);
+  eq('P1-3 rebuilt 为 null 时不命中缓存', resolveFollowingsCache(cached, null, { force: false, now }), null);
+  eq('P1-3 force=true 强制不命中缓存', resolveFollowingsCache(cached, { list: [{ mid: 1 }] }, { force: true, now }), null);
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

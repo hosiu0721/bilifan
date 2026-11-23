@@ -104,15 +104,24 @@ async function ensureChannel() {
 
 /* ---------------- 关注列表 ---------------- */
 
+/**
+ * 判断关注列表缓存是否可用（导出供单测直接验证，P1-3 空 ups 边界）。
+ * 除了 total > 0，还必须能从 ups 重建出非空列表：全员 removed 或 ups 为空时不能虚假命中返回空列表。
+ */
+export function resolveFollowingsCache(cached, rebuilt, { force = false, ttlHours = 24, now = Date.now() } = {}) {
+  if (force || !cached || now - cached.ts >= ttlHours * 3600e3 || !(cached.total > 0)) return null;
+  const list = rebuilt?.list ?? [];
+  if (!list.length) return null;
+  return { list, total: cached.total, pages: cached.pages ?? 0, cached: true };
+}
+
 async function syncFollowings({ force = false, ttlHours = 24, ensure = true } = {}) {
   const cached = store.getFollowings();
   // list 已经被 v4 剥掉了（只留 total），判 list?.length 永远不会命中，
   // 每次启动都白拉 31 页关注（约 13s，还多一次被风控的机会）。
-  // 有 total 就说明拉过；list 用 followingsForExport() 从 ups 重建（P1-3）。
-  if (!force && cached && Date.now() - cached.ts < ttlHours * 3600e3 && cached.total > 0) {
-    const rebuilt = store.followingsForExport();
-    return { list: rebuilt?.list ?? [], total: cached.total, pages: cached.pages ?? 0, cached: true };
-  }
+  // 有 total 且能从 ups 重建出非空列表才算命中缓存（P1-3）。
+  const hit = resolveFollowingsCache(cached, store.followingsForExport(), { force, ttlHours });
+  if (hit) return hit;
 
   if (ensure) await ensureChannel();
   const ch = await getChannel();
@@ -869,16 +878,26 @@ function checkContentType(req) {
 }
 
 /**
- * 所有仅注册了 POST 的接口一律拒绝非 POST 请求（405），直接从 routes 推导，
- * 避免手工白名单漏掉新路由（曾漏掉 /api/categories/from-groups 等，P0-10 残留⑩）。
- * 防止以后有人顺手加个 GET 版本，让 `<img src>` 就能触发建组 / 移动关注 / 改库。
+ * 从 routes 推导全部 POST 路由并强制检查不存在同路径 GET + POST 重叠（P0-10 残留⑩ / N-21）。
+ * 不能用 `!(GET p in routes)` 过滤：否则一旦将来误加 `'GET /api/writeback/apply'`，
+ * 该路径会被自动移出保护集合，护栏在唯一需要生效的时刻自我解除。
  */
-const POST_ONLY_PATHS = new Set(
-  Object.keys(routes)
-    .filter((k) => k.startsWith('POST '))
-    .map((k) => k.slice(5))
-    .filter((p) => !(`GET ${p}` in routes))
-);
+export function buildPostOnlyPaths(routeMap) {
+  const postPaths = new Set();
+  const overlaps = [];
+  for (const key of Object.keys(routeMap)) {
+    if (!key.startsWith('POST ')) continue;
+    const p = key.slice(5);
+    postPaths.add(p);
+    if (`GET ${p}` in routeMap) overlaps.push(p);
+  }
+  if (overlaps.length) {
+    throw new Error(`路由配置冲突：禁止同路径同时注册 GET 与 POST（${overlaps.join(', ')}）`);
+  }
+  return postPaths;
+}
+
+const POST_ONLY_PATHS = buildPostOnlyPaths(routes);
 
 function checkWriteMethod(req, path) {
   if (POST_ONLY_PATHS.has(path) && req.method !== 'POST') {

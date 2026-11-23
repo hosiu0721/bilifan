@@ -11,9 +11,6 @@
  */
 
 import { createRequire } from 'node:module';
-import { readFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
 
 const require = createRequire(import.meta.url);
 import { SRC_DIR, APP_DIR } from './paths.js';
@@ -38,13 +35,6 @@ function evalInWorld(wc, code) {
 }
 
 const log = (...a) => console.log('[channel]', ...a);
-
-function stripEsm(src) {
-  return src
-    .replace(/^export\s+default\s+/gm, '')
-    .replace(/^export\s+(?=(const|let|var|function|class|async\s+function))/gm, '')
-    .replace(/^export\s*\{[^}]*\}\s*;?\s*$/gm, '');
-}
 
 export class ElectronChannel {
   constructor({ show = false } = {}) {

@@ -311,6 +311,8 @@ try {
   eq('P1-3 命中缓存', r?.data?.cached, true);
   // 前面的导入测试已经加了一个 UP，这里只要求「从 ups 重建出来了」而不是固定 3
   ok('P1-3 list 从 ups 重建', (r?.data?.count ?? 0) >= 3);
+  // 命中缓存时不该启动浏览器通道，避免无依赖/离线时误报 -990
+  eq('P1-3 命中缓存时不启动通道', (await get('/api/status')).data.channel.loaded, false);
 }
 } catch (e) {
   fail++;

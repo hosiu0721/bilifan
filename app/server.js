@@ -104,7 +104,7 @@ async function ensureChannel() {
 
 /* ---------------- 关注列表 ---------------- */
 
-async function syncFollowings({ force = false, ttlHours = 24 } = {}) {
+async function syncFollowings({ force = false, ttlHours = 24, ensure = true } = {}) {
   const cached = store.getFollowings();
   // list 已经被 v4 剥掉了（只留 total），判 list?.length 永远不会命中，
   // 每次启动都白拉 31 页关注（约 13s，还多一次被风控的机会）。
@@ -114,6 +114,7 @@ async function syncFollowings({ force = false, ttlHours = 24 } = {}) {
     return { list: rebuilt?.list ?? [], total: cached.total, pages: cached.pages ?? 0, cached: true };
   }
 
+  if (ensure) await ensureChannel();
   const ch = await getChannel();
   const collected = await collectFollowings({
     ps: 50,
@@ -254,8 +255,7 @@ const routes = {
     return { channel: channelState, me };
   },
 
-  'POST /api/followings/sync': async ({ force = true, ttlHours = 24 }) => {
-    await ensureChannel();
+  'POST /api/followings/sync': async ({ force = true, ttlHours = 24 } = {}) => {
     const r = await syncFollowings({ force, ttlHours });
     return { count: r.list.length, pages: r.pages, cached: !!r.cached, stats: store.stats() };
   },
@@ -264,7 +264,7 @@ const routes = {
     if (crawler.state.running) throw new Error('已有抓取任务在跑');
     await ensureChannel();
     // 关注列表为空时先同步，否则没有可抓的对象
-    if (!store.listUps().length) await syncFollowings({ force: false, ttlHours });
+    if (!store.listUps().length) await syncFollowings({ force: false, ttlHours, ensure: false });
     crawler
       .run({ maxUps: limit, ttlHours, mode, concurrency, withTname, withInfo, recentN, hotN, tagLimit, gapMs, scope })
       .catch((e) => log('抓取异常', e.message));

@@ -69,11 +69,13 @@ export class ElectronChannel {
 
   async launch() {
     if (this.win && !this.win.isDestroyed()) return this;
-    this.win = this._newWindow({ show: this.show });
-    this.win.on('closed', () => {
-      this.win = null;
+    const win = this._newWindow({ show: this.show });
+    this.win = win;
+    win.on('closed', () => {
+      // 只在当前引用仍指向本窗口时才置空：防止 hardReset 中旧窗口的异步 closed 事件把新窗口清空（P1-23）
+      if (this.win === win) this.win = null;
     });
-    await this.win.loadURL(HOME);
+    await win.loadURL(HOME);
     await this.inject();
     log('已启动数据通道（Electron 内嵌窗口）');
     return this;

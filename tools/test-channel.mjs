@@ -218,6 +218,56 @@ function mkElectronChannel(handler, { url = 'https://www.bilibili.com/', support
   ok('Electron 通道：缺少隔离世界接口时 fail-fast 拒绝降级', /拒绝降级到主世界/.test(err?.message ?? ''));
 }
 
+/* P1-23：hardReset 旧窗口的异步 closed 事件不能把新窗口引用置 null */
+{
+  const ch = new ElectronChannel({ show: false });
+  const wins = [];
+  let injectCount = 0;
+  ch._newWindow = () => {
+    let destroyed = false;
+    const listeners = {};
+    const win = {
+      id: wins.length + 1,
+      isDestroyed: () => destroyed,
+      on: (ev, fn) => {
+        (listeners[ev] ??= []).push(fn);
+      },
+      destroy: () => {
+        destroyed = true;
+        // 模拟 Electron 异步派发 closed：落在新窗口 loadURL 期间
+        setTimeout(() => {
+          for (const fn of listeners.closed ?? []) fn();
+        }, 10);
+      },
+      loadURL: async () => {
+        await new Promise((r) => setTimeout(r, 35));
+      },
+      webContents: { getURL: () => 'https://www.bilibili.com/' },
+      _emitClosed: () => {
+        for (const fn of listeners.closed ?? []) fn();
+      },
+    };
+    wins.push(win);
+    return win;
+  };
+  ch.inject = async () => {
+    if (!ch.win) throw new Error('this.win 被旧窗口 closed 清空');
+    injectCount += 1;
+    return ch;
+  };
+
+  await ch.launch();
+  eq('P1-23 首次 launch 挂上 win1', ch.win?.id, 1);
+
+  await ch.hardReset();
+  eq('P1-23 hardReset 后保留新窗口 win2（未被 win1 异步 closed 清空）', ch.win?.id, 2);
+  eq('P1-23 hardReset 后 inject 成功执行', injectCount, 2);
+
+  // 当前窗口自身关闭时仍正常置 null
+  wins[1]._emitClosed();
+  eq('P1-23 当前窗口自身 closed 正常清空引用', ch.win, null);
+}
+
 /* Electron 通道必须真的走隔离世界（N-16）
    这里 spawn 一次真实 Electron：把 evalInWorld 改回 executeJavaScript 会红。 */
 {

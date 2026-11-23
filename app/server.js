@@ -47,10 +47,53 @@ const MIME = {
 };
 
 const store = new Store(join(DATA_DIR, 'db.json'));
-let channel = null;
+
+/**
+ * 单例通道创建器（P1-19）：并发调用共享同一个 in-flight Promise，避免同时创建多个通道与隐藏窗口；
+ * 创建失败时清掉 pending，允许后续调用重试。
+ */
+export function createChannelMemo(factory) {
+  let make = factory;
+  let inst = null;
+  let pending = null;
+  return {
+    get() {
+      if (inst) return Promise.resolve(inst);
+      if (!pending) {
+        pending = Promise.resolve()
+          .then(() => make())
+          .then(
+            (ch) => {
+              inst = ch;
+              pending = null;
+              return ch;
+            },
+            (e) => {
+              pending = null;
+              throw e;
+            }
+          );
+      }
+      return pending;
+    },
+    peek() {
+      return inst;
+    },
+    use(nextFactory) {
+      make = nextFactory;
+      inst = null;
+      pending = null;
+    },
+    reset() {
+      inst = null;
+      pending = null;
+    },
+  };
+}
+
+export const channelMemo = createChannelMemo(() => createChannel({ dataDir: DATA_DIR }));
 async function getChannel() {
-  if (!channel) channel = await createChannel({ dataDir: DATA_DIR });
-  return channel;
+  return channelMemo.get();
 }
 
 const crawler = createCrawler({
@@ -150,6 +193,8 @@ let classifyCache = { key: '', results: null };
 
 /** 写回与撤销互斥：两者都改账号，交错执行会把同一个 UP 移错组（N-9） */
 const accountLock = createAccountLock();
+/** crawl/start 异步启动阶段的同步占位锁，防止 ensureChannel 期间并发重入 */
+let crawlStarting = false;
 /** 补分区任务的状态（后台跑，UI 轮询） */
 const tidsState = { running: false, total: 0, done: 0, ok: 0, fail: 0, error: '', stopped: false, startedAt: 0 };
 
@@ -372,26 +417,31 @@ const routes = {
 
   'POST /api/crawl/start': async (params = {}) => {
     const p = validateCrawlParams(params);
-    if (crawler.state.running) throw new Error('已有抓取任务在跑');
-    await ensureChannel();
-    // 关注列表为空时先同步，否则没有可抓的对象
-    if (!store.listUps().length) await syncFollowings({ force: false, ttlHours: p.ttlHours === -1 ? 0 : p.ttlHours, ensure: false });
-    crawler
-      .run({
-        maxUps: p.limit,
-        ttlHours: p.ttlHours,
-        mode: p.mode,
-        concurrency: p.concurrency,
-        withTname: p.withTname,
-        withInfo: p.withInfo,
-        recentN: p.recentN,
-        hotN: p.hotN,
-        tagLimit: p.tagLimit,
-        gapMs: p.gapMs,
-        scope: p.scope,
-      })
-      .catch((e) => log('抓取异常', e.message));
-    return { crawl: crawler.snapshot() };
+    if (crawler.state.running || crawlStarting) throw new Error('已有抓取任务在跑');
+    crawlStarting = true;
+    try {
+      await ensureChannel();
+      // 关注列表为空时先同步，否则没有可抓的对象
+      if (!store.listUps().length) await syncFollowings({ force: false, ttlHours: p.ttlHours === -1 ? 0 : p.ttlHours, ensure: false });
+      crawler
+        .run({
+          maxUps: p.limit,
+          ttlHours: p.ttlHours,
+          mode: p.mode,
+          concurrency: p.concurrency,
+          withTname: p.withTname,
+          withInfo: p.withInfo,
+          recentN: p.recentN,
+          hotN: p.hotN,
+          tagLimit: p.tagLimit,
+          gapMs: p.gapMs,
+          scope: p.scope,
+        })
+        .catch((e) => log('抓取异常', e.message));
+      return { crawl: crawler.snapshot() };
+    } finally {
+      crawlStarting = false;
+    }
   },
 
   /* ---------------- 数据检查（分类之前用，不依赖分类标准） ---------------- */
@@ -517,54 +567,77 @@ const routes = {
   'POST /api/tids/fill': async ({ limit = 0, gapMs = 800 } = {}) => {
     const lim = parseIntInRange(limit, 'limit', 0, 100000, 0);
     const gap = parseNumInRange(gapMs, 'gapMs', 0, 60000, 800);
+    // P1-20：检查与置位必须做成同步临界区，不能隔着 await ensureChannel()/getChannel()，
+    // 否则两个并发请求都能通过检查并启动两条并行后台循环。
     if (tidsState.running) throw new Error('补分区任务已经在跑');
-    await ensureChannel();
-    const ch = await getChannel();
-    const todo = store.upsMissingTids({ limit: lim });
-    if (!todo.length) return { total: 0 };
+    tidsState.running = true;
+    tidsState.stopped = false;
+    tidsState.error = '';
 
-    Object.assign(tidsState, {
-      running: true, total: todo.length, done: 0, ok: 0, fail: 0,
-      error: '', stopped: false, startedAt: Date.now(),
-    });
+    let ch;
+    let todo;
+    try {
+      await ensureChannel();
+      ch = await getChannel();
+      todo = store.upsMissingTids({ limit: lim });
+      if (!todo.length) {
+        tidsState.running = false;
+        return { total: 0 };
+      }
+      Object.assign(tidsState, {
+        running: true,
+        total: todo.length,
+        done: 0,
+        ok: 0,
+        fail: 0,
+        error: '',
+        stopped: false,
+        startedAt: Date.now(),
+      });
+    } catch (e) {
+      tidsState.running = false;
+      throw e;
+    }
 
     (async () => {
-      let streak = 0;
-      for (const up of todo) {
-        if (tidsState.stopped) break;
-        try {
-          const r = await ch.call('upTids', { mid: up.mid }, { retry: 0 });
-          if (r?.tids?.length) {
-            store.saveUpTids(up.mid, r.tids);
-            tidsState.ok += 1;
-            streak = 0;
-          } else {
-            // 接口正常但 tlist 为空：这个号确实没有分区信息，不算请求失败
+      try {
+        let streak = 0;
+        for (const up of todo) {
+          if (tidsState.stopped) break;
+          try {
+            const r = await ch.call('upTids', { mid: up.mid }, { retry: 0 });
+            if (r?.tids?.length) {
+              store.saveUpTids(up.mid, r.tids);
+              tidsState.ok += 1;
+              streak = 0;
+            } else {
+              // 接口正常但 tlist 为空：这个号确实没有分区信息，不算请求失败
+              tidsState.fail += 1;
+              streak += 1;
+            }
+          } catch (e) {
             tidsState.fail += 1;
             streak += 1;
+            tidsState.error = e.message;
+            // 风控或连续失败就停，不硬顶 —— 这正是上一轮风控的教训
+            if ([-352, -412, -799].includes(e.code) || streak >= 5) {
+              tidsState.error = `已停止：${e.message}`;
+              break;
+            }
           }
-        } catch (e) {
-          tidsState.fail += 1;
-          streak += 1;
-          tidsState.error = e.message;
-          // 风控或连续失败就停，不硬顶 —— 这正是上一轮风控的教训
-          if ([-352, -412, -799].includes(e.code) || streak >= 5) {
-            tidsState.error = `已停止：${e.message}`;
-            break;
-          }
+          tidsState.done += 1;
+          if (tidsState.done % 25 === 0) store.flush();
+          if (gap) await new Promise((r) => setTimeout(r, gap));
         }
-        tidsState.done += 1;
-        if (tidsState.done % 25 === 0) store.flush();
-        if (gap) await new Promise((r) => setTimeout(r, gap));
+        store.flush();
+        log(`补分区结束：${tidsState.ok}/${tidsState.total} 成功，${tidsState.fail} 失败`);
+      } catch (e) {
+        tidsState.error = e.message;
+        log('补分区异常', e.message);
+      } finally {
+        tidsState.running = false;
       }
-      store.flush();
-      tidsState.running = false;
-      log(`补分区结束：${tidsState.ok}/${tidsState.total} 成功，${tidsState.fail} 失败`);
-    })().catch((e) => {
-      tidsState.running = false;
-      tidsState.error = e.message;
-      log('补分区异常', e.message);
-    });
+    })();
 
     log(`开始补分区：${todo.length} 个 UP 待补`);
     return { total: todo.length };
@@ -1146,13 +1219,24 @@ export async function shutdown() {
     store.flush();
   } catch {}
   try {
-    if (channel) await channel.close();
+    const ch = channelMemo.peek();
+    if (ch) await ch.close();
   } catch {}
 }
 
-process.on('SIGINT', async () => {
+let sigintHandled = false;
+/** Ctrl+C 收尾（导出供单测验证 channel 为 null 时也能正常退出，P1-21） */
+export async function handleSigint(exitFn = (code) => process.exit(code)) {
+  if (sigintHandled) return;
+  sigintHandled = true;
   log('正在退出…');
-  store.flush();
-  await channel.close();
-  process.exit(0);
+  try {
+    await shutdown();
+  } finally {
+    exitFn(0);
+  }
+}
+
+process.on('SIGINT', () => {
+  handleSigint();
 });

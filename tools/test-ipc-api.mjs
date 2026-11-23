@@ -36,9 +36,16 @@ process.env.BF_NO_LISTEN = '1';
 process.env.BF_DATA = dataDir;
 process.env.BF_PORT = '0';
 
-const { handleApi, buildPostOnlyPaths, resolveFollowingsCache, validateCrawlParams, validateWritebackRows } = await import(
-  pathToFileURL(join(ROOT, 'app', 'server.js')).href
-);
+const {
+  handleApi,
+  buildPostOnlyPaths,
+  resolveFollowingsCache,
+  validateCrawlParams,
+  validateWritebackRows,
+  createChannelMemo,
+  channelMemo,
+  handleSigint,
+} = await import(pathToFileURL(join(ROOT, 'app', 'server.js')).href);
 
 let pass = 0;
 let fail = 0;
@@ -299,6 +306,109 @@ await handleApi('/api/categories', {
   );
   const norm = validateWritebackRows([{ category: '游戏', target: 'new', fids: ['1', 2], count: 999 }]);
   eq('P1-14 validateWritebackRows 规范化 fids 与 count', [norm[0].fids, norm[0].count], [[1, 2], 2]);
+}
+
+/* P1-19：getChannel 单例防并发竞态 */
+{
+  let created = 0;
+  const memo = createChannelMemo(async () => {
+    created += 1;
+    await new Promise((r) => setTimeout(r, 20));
+    return { id: created };
+  });
+  const [a, b, c] = await Promise.all([memo.get(), memo.get(), memo.get()]);
+  eq('P1-19 并发 getChannel 只创建一次实例', created, 1);
+  ok('P1-19 并发调用拿到同一个实例', a === b && b === c);
+
+  // 创建失败时不能永久缓存失败的 Promise
+  let n = 0;
+  const flaky = createChannelMemo(async () => {
+    n += 1;
+    if (n === 1) throw new Error('boot fail');
+    return { ok: true };
+  });
+  let threw = false;
+  try {
+    await flaky.get();
+  } catch {
+    threw = true;
+  }
+  ok('P1-19 首次创建失败会抛出', threw);
+  eq('P1-19 失败后下一次调用可重试成功', (await flaky.get()).ok, true);
+  eq('P1-19 失败后重试共调用 2 次', n, 2);
+}
+
+/* P1-20：/api/tids/fill 检查与置位同步临界区（防并发启动双循环） */
+{
+  let launchCalls = 0;
+  let tidsCalls = 0;
+  channelMemo.use(async () => ({
+    launch: async () => {
+      launchCalls += 1;
+      await new Promise((r) => setTimeout(r, 30));
+    },
+    call: async (cmd) => {
+      if (cmd === 'self') return { isLogin: true, mid: 9, uname: 'tester' };
+      if (cmd === 'upTids') {
+        tidsCalls += 1;
+        await new Promise((r) => setTimeout(r, 15));
+        return { tids: [{ tid: 4, name: '游戏', count: 1 }] };
+      }
+      return null;
+    },
+    close: async () => {},
+  }));
+
+  // 同一 tick 并发触发两次 /api/tids/fill：第一次尚在 await ensureChannel()，第二次必须立刻被拒
+  const p1 = handleApi('/api/tids/fill', { limit: 1, gapMs: 0 });
+  let err2 = '';
+  try {
+    await handleApi('/api/tids/fill', { limit: 1, gapMs: 0 });
+  } catch (e) {
+    err2 = e.message;
+  }
+  ok('P1-20 并发二次调用在 ensureChannel 期间即被拦截', /已经在跑/.test(err2));
+  const r1 = await p1;
+  eq('P1-20 首次调用正常启动', r1.total, 1);
+  // 等待后台循环结束
+  for (let i = 0; i < 40; i++) {
+    const st = await handleApi('/api/tids/status');
+    if (!st.running) break;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  eq('P1-20 仅执行了一轮后台补分区', tidsCalls, 1);
+  eq('P1-20 结束后 running 复位', (await handleApi('/api/tids/status')).running, false);
+
+  // getChannel 抛错时必须释放 running 锁，不能永久卡死
+  channelMemo.use(async () => {
+    throw new Error('factory boom');
+  });
+  let boomErr = '';
+  try {
+    await handleApi('/api/tids/fill', { limit: 1, gapMs: 0 });
+  } catch (e) {
+    boomErr = e.message;
+  }
+  ok('P1-20 通道创建失败会向上抛出', /factory boom/.test(boomErr));
+  eq('P1-20 失败后 running 锁已释放', (await handleApi('/api/tids/status')).running, false);
+  channelMemo.reset();
+}
+
+/* P1-21：未启动通道时 SIGINT 不会因 channel=null 抛 TypeError 卡死退出 */
+{
+  channelMemo.reset();
+  let exitCode = null;
+  let exitCalls = 0;
+  await handleSigint((code) => {
+    exitCode = code;
+    exitCalls += 1;
+  });
+  eq('P1-21 未启动通道时 SIGINT 正常退出码 0', exitCode, 0);
+  await handleSigint((code) => {
+    exitCode = code;
+    exitCalls += 1;
+  });
+  eq('P1-21 SIGINT 重入只执行一次收尾', exitCalls, 1);
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

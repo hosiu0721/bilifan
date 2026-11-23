@@ -107,14 +107,25 @@ ok('无硬编码密钥', !/SESSDATA\s*=\s*['"][A-Za-z0-9%]/.test(wb + read('src/
 //   createRequire(import.meta.url)('../src/a.js')
 // 只判字面量：paths.js 用 join(__dirname, '..', 'src') 拼路径，不含 '../src/'，不会误伤。
 {
-  // 状态机剥注释：块注释、整行注释、**行尾注释**都剥掉，字符串内容保留
-  // （路径就在字符串里，不能连它一起丢）
+  // 状态机剥注释：块注释、整行注释、行尾注释都剥掉，字符串与正则字面量保留
+  // （路径在字符串里不能丢；正则里的引号或 // 也不能误触发字符串/注释状态，N-19）
+  const REGEX_PRE_KW = new Set([
+    'return', 'case', 'throw', 'in', 'instanceof', 'typeof', 'void', 'delete',
+    'new', 'else', 'do', 'yield', 'await', 'of',
+  ]);
+  const REGEX_PRE_CH = new Set(['(', '[', '{', ',', ';', ':', '?', '=', '!', '&', '|', '^', '~', '+', '-', '*', '/', '%', '<', '>']);
+  const isIdent = (ch) => /[A-Za-z0-9_$]/.test(ch);
+
   const stripComments = (src) => {
     let out = '';
-    let state = null;
+    let state = null; // null | 'line' | 'block' | 'single' | 'double' | 'tpl' | 'regex'
+    let inRegexClass = false;
+    let canRegex = true; // 上一个有效词法单元之后出现 `/` 时，是否按正则字面量解析
+
     for (let i = 0; i < src.length; i++) {
       const c = src[i];
       const d = src[i + 1];
+
       if (state === 'line') {
         if (c === '\n') {
           state = null;
@@ -129,6 +140,30 @@ ok('无硬编码密钥', !/SESSDATA\s*=\s*['"][A-Za-z0-9%]/.test(wb + read('src/
         }
         continue;
       }
+      if (state === 'regex') {
+        out += c;
+        if (c === '\\') {
+          if (d !== undefined) {
+            out += d;
+            i++;
+          }
+          continue;
+        }
+        if (c === '\n') {
+          // 正则字面量不能跨行；走到换行说明前面其实是除号，复位状态
+          state = null;
+          inRegexClass = false;
+          canRegex = true;
+          continue;
+        }
+        if (c === '[') inRegexClass = true;
+        else if (c === ']') inRegexClass = false;
+        else if (c === '/' && !inRegexClass) {
+          state = null;
+          canRegex = false;
+        }
+        continue;
+      }
       if (state) {
         out += c;
         if (c === '\\') {
@@ -138,13 +173,15 @@ ok('无硬编码密钥', !/SESSDATA\s*=\s*['"][A-Za-z0-9%]/.test(wb + read('src/
         }
         if ((state === 'single' && c === "'") || (state === 'double' && c === '"') || (state === 'tpl' && c === '`')) {
           state = null;
+          canRegex = false;
         } else if (c === '\n' && state !== 'tpl') {
-          // 单/双引号字符串不能跨行：走到换行还没闭合，说明前面把正则或注释里的引号
-          // 当成了字符串开头（N-19）。模板字符串可以跨行，不复位。
+          // 单/双引号字符串不能跨行，遇换行复位
           state = null;
+          canRegex = true;
         }
         continue;
       }
+
       if (c === '/' && d === '/') {
         state = 'line';
         i++;
@@ -155,17 +192,62 @@ ok('无硬编码密钥', !/SESSDATA\s*=\s*['"][A-Za-z0-9%]/.test(wb + read('src/
         i++;
         continue;
       }
+      if (c === '/' && canRegex) {
+        state = 'regex';
+        inRegexClass = false;
+        out += c;
+        continue;
+      }
       if (c === "'") {
         state = 'single';
-      } else if (c === '"') {
-        state = 'double';
-      } else if (c === '`') {
-        state = 'tpl';
+        out += c;
+        continue;
       }
+      if (c === '"') {
+        state = 'double';
+        out += c;
+        continue;
+      }
+      if (c === '`') {
+        state = 'tpl';
+        out += c;
+        continue;
+      }
+
+      if (isIdent(c)) {
+        let j = i;
+        while (j < src.length && isIdent(src[j])) j++;
+        const word = src.slice(i, j);
+        out += word;
+        canRegex = REGEX_PRE_KW.has(word);
+        i = j - 1;
+        continue;
+      }
+
       out += c;
+      if (/\s/.test(c)) continue;
+      if ((c === '+' && d === '+') || (c === '-' && d === '-')) {
+        out += d;
+        i++;
+        canRegex = false;
+      } else if (c === '=' && d === '>') {
+        out += d;
+        i++;
+        canRegex = true;
+      } else {
+        canRegex = REGEX_PRE_CH.has(c);
+      }
     }
     return out;
   };
+
+  // 护栏自检（N-19）：确认正则含引号时的同行注释、正则含 // 后的真导入都能正确裁决
+  const BAD_RE = /\.\.[\\/]+src\b/i;
+  ok('护栏自检：正则含引号后的同行注释不误报', !BAD_RE.test(stripComments(`const re = /['"]/g; // 见 '../src/x.js'`)));
+  ok('护栏自检：return 后的正则含引号不误报', !BAD_RE.test(stripComments(`return /['"]/; // '../src/x.js'`)));
+  ok('护栏自检：正则含 // 不吞掉同行后面的真导入', BAD_RE.test(stripComments(`const u = /a[//]b/; import '../src/x.js';`)));
+  ok('护栏自检：正则字符类里的 / 不提前结束正则', !BAD_RE.test(stripComments(`const r = /a[/]'b/; // '../src/x.js'`)));
+  ok('护栏自检：除号后的同行注释正常剥离', !BAD_RE.test(stripComments(`const n = a / b; // '../src/x.js'`)));
 
   const EXT = new Set(['.js', '.mjs', '.cjs']);
   const bad = [];
@@ -176,7 +258,7 @@ ok('无硬编码密钥', !/SESSDATA\s*=\s*['"][A-Za-z0-9%]/.test(wb + read('src/
       const childRel = rel ? `${rel}/${e.name}` : e.name;
       if (e.isDirectory()) walk(child, childRel);
       // 正斜杠和反斜杠都算，且允许转义后的双反斜杠（源码里写 '..\\src\\x.js' 时是两个）
-      else if (EXT.has(extname(e.name).toLowerCase()) && /\.\.[\\/]+src\b/i.test(stripComments(readFileSync(child, 'utf8')))) {
+      else if (EXT.has(extname(e.name).toLowerCase()) && BAD_RE.test(stripComments(readFileSync(child, 'utf8')))) {
         bad.push(childRel);
       }
     }

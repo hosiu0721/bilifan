@@ -1,6 +1,6 @@
 // 构建可分发桌面程序：把 app/ 与共享 src/ 组装进一个包，再交给 electron-packager
 import { packager } from '@electron/packager';
-import { readFileSync, writeFileSync, mkdirSync, cpSync, rmSync, renameSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, cpSync, rmSync, renameSync, existsSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -32,6 +32,21 @@ const APP_FILES = [
 const electronVersion = JSON.parse(readFileSync(join(APP, 'node_modules/electron/package.json'), 'utf8')).version;
 
 console.log(`[build] Electron ${electronVersion} · v${pkg.version}`);
+
+/* 0. 顺手回收历史上遗留且已解锁的 *.FAILED 目录，避免只增不减（N-14 残留④） */
+function pruneFailedReleases() {
+  const parent = dirname(DIST);
+  if (!existsSync(parent)) return;
+  try {
+    for (const e of readdirSync(parent, { withFileTypes: true })) {
+      if (!e.isDirectory() || !e.name.endsWith('.FAILED')) continue;
+      try {
+        rmSync(join(parent, e.name), { recursive: true, force: true });
+      } catch {}
+    }
+  } catch {}
+}
+pruneFailedReleases();
 
 /* 1. 清空并组装 */
 rmSync(BUILD, { recursive: true, force: true });
@@ -123,16 +138,23 @@ try {
 
 console.log(`[build] 输出：${out.join(', ')}`);
 
-/** 丢弃半成品：先改名成 .FAILED（启动.bat 会跳过），再尝试删除 */
+/**
+ * 丢弃半成品：先改名成 .FAILED（启动.bat 会跳过），再尝试删除。
+ * 注：Windows 下仅在 image lock（如探针子进程刚退出）场景下 rename 比 rm 可靠；
+ * 若被独占文件句柄锁住两者都可能失败，此时打印明确提示请手工删除（N-14 残留①）。
+ * 同分钟重复失败时追加毫秒时间戳避开目标已存在的 EPERM，后缀仍保持 .FAILED（N-14 残留④）。
+ */
 function discardDist(reason) {
-  const failed = `${DIST}.FAILED`;
+  if (!existsSync(DIST)) return;
+  let failed = `${DIST}.FAILED`;
+  if (existsSync(failed)) failed = `${DIST}-${Date.now()}.FAILED`;
   try {
     renameSync(DIST, failed);
     try {
       rmSync(failed, { recursive: true, force: true });
       console.error(`[build] ${reason}，已删除：${DIST}`);
     } catch {
-      console.error(`[build] ${reason}，已改名为 ${failed}（请手动清理）`);
+      console.error(`[build] ${reason}，已改名为 ${failed}（下次构建会自动尝试清理，也可手动删除）`);
     }
   } catch (e) {
     console.error(`[build] ${reason}，且无法清理 ${DIST}（${e.message}），请手动删除`);

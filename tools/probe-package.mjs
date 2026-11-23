@@ -31,21 +31,28 @@ const serverUrl = pathToFileURL(join(asar, 'server.js')).href;
 // server.js 只在 createChannel() 里动态 import channel-electron.js，这里单独引一次，
 // 把它的模块图也纳进探针（N-16）
 const channelUrl = pathToFileURL(join(asar, 'channel-electron.js')).href;
+// 运行期 readFileSync 读取的文件（src/bili-api.js、src/fetch-up.js、inpage.js）
+// 与动态加载的 retry-policy.js 不在静态模块图里，必须真跑一次 buildBundle/prepareBundle（N-15）
+const contractUrl = pathToFileURL(join(asar, 'inject-contract.js')).href;
+const pathsUrl = pathToFileURL(join(asar, 'paths.js')).href;
 
 const script = `
 process.env.BF_PORT = '0';
 process.env.BF_DATA = ${JSON.stringify(dataDir)};
 
-const { existsSync } = require('node:fs');
+const { existsSync, statSync } = require('node:fs');
 const { join } = require('node:path');
 const asar = ${JSON.stringify(asar)};
 
 // 这些文件依赖 Electron 运行时（app / BrowserWindow），import 会直接崩，
-// 只能验「确实进了包」—— 但打包漏文件同样是启动即死（N-15A）
+// 验「确实进了包且非空」—— 打包漏文件或空文件同样是启动即死（N-15A）
 const required = ['electron/main.js', 'electron/preload.cjs', 'ui/app.html', 'ui/app.js', 'ui/workbench.css'];
-const missing = required.filter((f) => !existsSync(join(asar, f)));
+const missing = required.filter((f) => {
+  const p = join(asar, f);
+  return !existsSync(p) || statSync(p).size === 0;
+});
 if (missing.length) {
-  console.error('PROBE_FAIL 打包漏文件', missing.join(', '));
+  console.error('PROBE_FAIL 打包漏文件或空文件', missing.join(', '));
   process.exit(1);
 }
 
@@ -57,6 +64,17 @@ import(${JSON.stringify(serverUrl)})
     if (!port) throw new Error('ready 没有 resolve 出端口');
     await m.shutdown?.();
     await import(${JSON.stringify(channelUrl)});
+    const { SRC_DIR, APP_DIR } = await import(${JSON.stringify(pathsUrl)});
+    const { buildBundle, prepareBundle, loadRetryPolicy } = await import(${JSON.stringify(contractUrl)});
+    const bundle = buildBundle({ srcDir: SRC_DIR, appDir: APP_DIR });
+    const prepared = prepareBundle(bundle);
+    if (!prepared.code || prepared.code.includes('__BF_NONCE__') || !prepared.nonce) {
+      throw new Error('prepareBundle 输出异常');
+    }
+    const { canReplay } = await loadRetryPolicy(SRC_DIR);
+    if (typeof canReplay !== 'function' || canReplay('setGroup', -401) !== false) {
+      throw new Error('loadRetryPolicy 返回异常');
+    }
     console.log('PROBE_OK', port);
   })
   .catch((e) => {

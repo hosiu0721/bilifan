@@ -147,17 +147,28 @@ const EMPTY = () => ({
   writebackLog: [],
 });
 
+const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+/** 短暂同步退避：仅用于启动读库遇杀软/索引器瞬时锁，不忙等 CPU（P1-1 残留④） */
+function sleepSync(ms) {
+  if (ms > 0) Atomics.wait(SLEEP_BUF, 0, 0, ms);
+}
+const RETRYABLE_IO = new Set(['EBUSY', 'EAGAIN', 'EPERM', 'EMFILE', 'ENFILE']);
+
 export class Store {
   /**
    * @param {string} file 数据文件路径
    * @param {object} [opts]
    * @param {number} [opts.saveDelay] 合并写入的延迟，默认 800ms
+   * @param {number[]} [opts.loadRetryDelays] 读库遇瞬时 I/O 锁时的退避毫秒表
+   * @param {(p:string, enc:string)=>string} [opts._readFile] 测试注入用读文件函数
    */
-  constructor(file, { saveDelay = 800 } = {}) {
+  constructor(file, { saveDelay = 800, loadRetryDelays = [50, 100, 150], _readFile = readFileSync } = {}) {
     this.file = file;
     /** 视频分片目录：与主库同级，便于整体复制备份 */
     this.videosDir = join(dirname(file), 'videos');
     this.saveDelay = saveDelay;
+    this._loadRetryDelays = loadRetryDelays;
+    this._readFile = _readFile;
     this.data = EMPTY();
     this._timer = null;
     this._dirty = false;
@@ -234,16 +245,21 @@ export class Store {
     // 先读，不预检：existsSync 对 EACCES/EPERM 也返回 false，会把「读不了」当成「新库」，
     // 紧接着空库被 touch() 写回，原文件就被盖掉了（P1-1 残留②）
     let raw;
+    const delays = this._loadRetryDelays ?? [50, 100, 150];
+    const readFn = this._readFile ?? readFileSync;
     for (let i = 0; ; i++) {
       try {
-        raw = readFileSync(this.file, 'utf8');
+        raw = readFn(this.file, 'utf8');
         break;
       } catch (e) {
         if (e.code === 'ENOENT') return this; // 真的没有这个文件 = 新库
-        // 杀软/索引器占用通常只有一瞬间，同步方法里没法等 200ms，立刻重试一次（P1-1 残留④）
-        if (i >= 1) {
-          throw new Error(`读取数据文件失败（${e.code || e.message}）：${this.file}。文件未被改动。`);
+        // 杀软/索引器占用通常持续几十到两百毫秒，用 Atomics.wait 做真实退避；
+        // 非瞬时错误（如 EISDIR）直接抛，不白等（P1-1 残留④）
+        if (RETRYABLE_IO.has(e.code) && i < delays.length) {
+          sleepSync(delays[i]);
+          continue;
         }
+        throw new Error(`读取数据文件失败（${e.code || e.message}）：${this.file}。文件未被改动。`);
       }
     }
 

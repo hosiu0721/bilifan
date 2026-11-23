@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
-import { buildBundle, prepareBundle, isBiliHost, NONCE_MISMATCH } from '../app/inject-contract.js';
+import { buildBundle, prepareBundle, isBiliHost, NONCE_MISMATCH, loadRetryPolicy } from '../app/inject-contract.js';
 
 let pass = 0;
 let fail = 0;
@@ -80,6 +80,18 @@ ok('http 明文被拒', !isBiliHost('http://www.bilibili.com/'));
 ok('他站被拒', !isBiliHost('https://evil.example/'));
 ok('前缀伪装被拒', !isBiliHost('https://bilibili.com.evil.example/'));
 ok('about:blank 被拒', !isBiliHost('about:blank'));
+
+/* ---------------- loadRetryPolicy 单测（N-13 残留③） ---------------- */
+{
+  const mod1 = await loadRetryPolicy(srcDir);
+  ok('loadRetryPolicy 导出 canReplay 函数', typeof mod1?.canReplay === 'function');
+  eq('canReplay 拒绝重放写命令（setGroup / -401）', mod1.canReplay('setGroup', -401), false);
+  eq('canReplay 拒绝重放写命令（createGroup / -993）', mod1.canReplay('createGroup', -993), false);
+  eq('canReplay 允许重试超时读命令（groups / -993）', mod1.canReplay('groups', -993), true);
+  eq('canReplay 拒绝重试风控读命令（groups / -412）', mod1.canReplay('groups', -412), false);
+  const mod2 = await loadRetryPolicy(srcDir);
+  ok('loadRetryPolicy 命中模块缓存', mod1 === mod2);
+}
 
 /* ---------------- popup：昵称必须转义（P0-12） ---------------- */
 const popup = readFileSync(new URL('../ui/popup.js', import.meta.url), 'utf8');

@@ -419,5 +419,59 @@ const mkVideo = (i, extra = {}) => ({
   eq('两份 v10 都留着（没被 v9 挤掉）', baks.filter((f) => f.includes('.pre-v10-')).length, 2);
 }
 
+{
+  // P1-1 残留④：EBUSY 必须真实退避等待后重试，而不是同 tick 立刻重读一次
+  const d = mkdtempSync(join(tmpdir(), 'bf-ebusy-'));
+  const file = join(d, 'db.json');
+  let tries = 0;
+  const started = Date.now();
+  const st = new Store(file, {
+    loadRetryDelays: [30, 40],
+    _readFile: () => {
+      tries += 1;
+      if (tries <= 2) throw Object.assign(new Error('resource busy'), { code: 'EBUSY' });
+      return JSON.stringify({ schemaVersion: SCHEMA_VERSION, ups: { 9: { mid: 9, uname: 'ok', videoCount: 0 } } });
+    },
+  });
+  const elapsed = Date.now() - started;
+  eq('EBUSY 退避后第 3 次读成功', tries, 3);
+  ok('退避确实等待了（不是同 tick 立刻重试）', elapsed >= 55);
+  eq('恢复后数据完整', st.getUp(9)?.uname, 'ok');
+
+  // 持久锁超过重试次数后仍必须抛出，不能静默开空库
+  let tries2 = 0;
+  let err2 = null;
+  try {
+    new Store(file, {
+      loadRetryDelays: [10, 10],
+      _readFile: () => {
+        tries2 += 1;
+        throw Object.assign(new Error('still locked'), { code: 'EBUSY' });
+      },
+    });
+  } catch (e) {
+    err2 = e;
+  }
+  eq('持久 EBUSY 耗尽退避表共尝试 3 次', tries2, 3);
+  ok('持久 EBUSY 最终抛出', /EBUSY/.test(err2?.message ?? ''));
+
+  // 非瞬时错误（如 EISDIR）不应白等退避表
+  let tries3 = 0;
+  let err3 = null;
+  try {
+    new Store(file, {
+      loadRetryDelays: [200, 200],
+      _readFile: () => {
+        tries3 += 1;
+        throw Object.assign(new Error('is a directory'), { code: 'EISDIR' });
+      },
+    });
+  } catch (e) {
+    err3 = e;
+  }
+  eq('非瞬时 EISDIR 只尝试 1 次不退避', tries3, 1);
+  ok('EISDIR 直接抛出', /EISDIR/.test(err3?.message ?? ''));
+}
+
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 if (fail) process.exit(1);

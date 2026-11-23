@@ -281,6 +281,9 @@ try {
   // 写接口只认 POST：GET 必须 405，而不是落到路由表里 404 或被误加 GET 版本
   eq('GET 写接口被拒', (await fetch(BASE + '/api/writeback/apply')).status, 405);
   eq('GET 分类接口被拒', (await fetch(BASE + '/api/categories')).status, 405);
+  // P0-10 残留⑩：以前手工白名单漏了 /api/categories/from-groups，现在从 routes 自动推导
+  eq('GET from-groups 被拒（405）', (await fetch(BASE + '/api/categories/from-groups')).status, 405);
+  eq('GET export 被拒（405）', (await fetch(BASE + '/api/export')).status, 405);
 
 /* ---------------- P1-3：关注列表缓存必须能命中 ---------------- */
 {

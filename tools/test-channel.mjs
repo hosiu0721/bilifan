@@ -4,9 +4,12 @@
 // 页面代理返回 -401 就能诱导 hardReset → 把写命令重发一遍（报告实测 addUsers 发 2 次）。
 // 现在统一走 canReplay(cmd, code)，这里锁住行为，别让白名单再长回来。
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Channel } from '../app/channel.js';
+import { ElectronChannel, WORLD_ID } from '../app/channel-electron.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -106,16 +109,135 @@ function mkChannel(handler) {
   eq('调用参数是 [cmd, args, nonce]', captured, ['groups', { a: 1 }, 'n0nce']);
 }
 
+/* ---------------- ElectronChannel.call() / ensurePage() 覆盖 ---------------- */
+function mkElectronChannel(handler, { url = 'https://www.bilibili.com/', supportsIsolated = true } = {}) {
+  const ch = new ElectronChannel({ show: false });
+  ch.nonce = 'e-n0nce';
+  const calls = [];
+  let loadedUrls = [];
+  let injectCount = 0;
+  let resetCount = 0;
+  const wc = {
+    getURL: () => url,
+  };
+  if (supportsIsolated) {
+    wc.executeJavaScriptInIsolatedWorld = async (worldId, scripts) => {
+      const code = scripts[0]?.code ?? '';
+      if (code === '!!window.__bfReady') return true;
+      calls.push({ worldId, code });
+      return handler(code, calls.length);
+    };
+  }
+  ch.win = {
+    isDestroyed: () => false,
+    webContents: wc,
+    loadURL: async (u) => {
+      loadedUrls.push(u);
+      url = u;
+    },
+  };
+  ch.inject = async () => {
+    injectCount += 1;
+    return ch;
+  };
+  ch.hardReset = async () => {
+    resetCount += 1;
+  };
+  return { ch, calls, loadedUrls, getInjectCount: () => injectCount, getResetCount: () => resetCount };
+}
+
+{
+  const { ch, calls, getResetCount } = mkElectronChannel(async () => ({
+    ok: false,
+    error: { code: -401, message: '调用凭据不匹配' },
+  }));
+  let err = null;
+  try {
+    await ch.call('createGroup', { name: 'x' });
+  } catch (e) {
+    err = e;
+  }
+  eq('Electron 通道：写命令遇 -401 只调一次', calls.length, 1);
+  eq('Electron 通道：调用落在隔离世界 WORLD_ID', calls[0]?.worldId, WORLD_ID);
+  eq('Electron 通道：调用代码带入 nonce', calls[0]?.code.includes('"e-n0nce"'), true);
+  eq('Electron 通道：写命令遇 -401 不触发 hardReset', getResetCount(), 0);
+  eq('Electron 通道：错误码透传', err?.code, -401);
+}
+
+{
+  const { ch, calls, getResetCount } = mkElectronChannel(async () => null);
+  let err = null;
+  try {
+    await ch.call('setGroup', { fids: [1], tagid: 9 });
+  } catch (e) {
+    err = e;
+  }
+  eq('Electron 通道：写命令无响应（-993）不重放', calls.length, 1);
+  eq('Electron 通道：写命令无响应不触发 hardReset', getResetCount(), 0);
+  eq('Electron 通道：无响应转为 -993', err?.code, -993);
+}
+
+{
+  let n = 0;
+  const { ch, calls, getResetCount } = mkElectronChannel(async () => {
+    n += 1;
+    if (n === 1) return null;
+    return { ok: true, data: ['ok'] };
+  });
+  const data = await ch.call('groups', {});
+  eq('Electron 通道：读命令无响应会重建并重试', calls.length, 2);
+  eq('Electron 通道：触发一次 hardReset', getResetCount(), 1);
+  eq('Electron 通道：重试后拿到结果', data, ['ok']);
+}
+
+{
+  const { ch, calls } = mkElectronChannel(async () => ({ ok: false, error: { code: -412, message: 'banned' } }));
+  try {
+    await ch.call('groups', {});
+  } catch {}
+  eq('Electron 通道：读命令遇风控 -412 不重试', calls.length, 1);
+}
+
+{
+  const { ch, loadedUrls, getInjectCount } = mkElectronChannel(async () => ({ ok: true, data: 1 }), {
+    url: 'https://evil.example/phish',
+  });
+  await ch.ensurePage();
+  eq('Electron 通道：跳离 B 站后重置回主站', loadedUrls, ['https://www.bilibili.com/']);
+  eq('Electron 通道：重置后重新注入', getInjectCount(), 1);
+}
+
+{
+  const { ch } = mkElectronChannel(async () => ({ ok: true, data: 1 }), { supportsIsolated: false });
+  let err = null;
+  try {
+    await ch.call('groups', {});
+  } catch (e) {
+    err = e;
+  }
+  ok('Electron 通道：缺少隔离世界接口时 fail-fast 拒绝降级', /拒绝降级到主世界/.test(err?.message ?? ''));
+}
+
 /* Electron 通道必须真的走隔离世界（N-16）
    这里 spawn 一次真实 Electron：把 evalInWorld 改回 executeJavaScript 会红。 */
 {
-  // 走包装脚本：它负责清 ELECTRON_RUN_AS_NODE、拼 dist 里的真实 exe 路径，
-  // 不经过 .bin 的 .cmd shim，也就不需要 shell（路径含空格时 shell 会断，N-18②）
-  const r = spawnSync(process.execPath, [join(ROOT, 'tools', 'probe-channel-run.mjs')], {
-    cwd: join(ROOT, 'app'),
-    encoding: 'utf8',
-    timeout: 90000,
-  });
+  // 用临时 BF_USER_DATA，避免自动化测试污染本机真实的 %APPDATA%\BiliFollowing profile（N-16 残留③）
+  const probeUserData = mkdtempSync(join(tmpdir(), 'bf-ch-probe-'));
+  let r;
+  try {
+    // 走包装脚本：它负责清 ELECTRON_RUN_AS_NODE、拼 dist 里的真实 exe 路径，
+    // 不经过 .bin 的 .cmd shim，也就不需要 shell（路径含空格时 shell 会断，N-18②）
+    r = spawnSync(process.execPath, [join(ROOT, 'tools', 'probe-channel-run.mjs')], {
+      cwd: join(ROOT, 'app'),
+      env: { ...process.env, BF_USER_DATA: probeUserData },
+      encoding: 'utf8',
+      timeout: 90000,
+    });
+  } finally {
+    try {
+      rmSync(probeUserData, { recursive: true, force: true });
+    } catch {}
+  }
 
   const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
   ok('Electron 通道把命令层关在隔离世界', out.includes('PROBE_OK'));

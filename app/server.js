@@ -869,30 +869,19 @@ function checkContentType(req) {
 }
 
 /**
- * 有副作用的接口显式声明为「只接受 POST」。
- * 现在它们本来就只注册了 POST 路由，GET 会 404 —— 这一层是防止以后有人
- * 顺手加个 GET 版本（比如为了调试），让 `<img src>` 就能触发建组 / 移动关注。
+ * 所有仅注册了 POST 的接口一律拒绝非 POST 请求（405），直接从 routes 推导，
+ * 避免手工白名单漏掉新路由（曾漏掉 /api/categories/from-groups 等，P0-10 残留⑩）。
+ * 防止以后有人顺手加个 GET 版本，让 `<img src>` 就能触发建组 / 移动关注 / 改库。
  */
-const WRITE_PATHS = new Set([
-  '/api/assignment',
-  '/api/assignments/prune',
-  '/api/categories',
-  '/api/crawl/start',
-  '/api/crawl/stop',
-  '/api/writeback/apply',
-  '/api/writeback/undo',
-  '/api/import',
-  '/api/data/refetch',
-  '/api/tids/fill',
-  '/api/tids/stop',
-  '/api/followings/sync',
-  '/api/channel/start',
-  '/api/candidates/apply',
-  '/api/login',
-]);
+const POST_ONLY_PATHS = new Set(
+  Object.keys(routes)
+    .filter((k) => k.startsWith('POST '))
+    .map((k) => k.slice(5))
+    .filter((p) => !(`GET ${p}` in routes))
+);
 
 function checkWriteMethod(req, path) {
-  if (WRITE_PATHS.has(path) && req.method !== 'POST') {
+  if (POST_ONLY_PATHS.has(path) && req.method !== 'POST') {
     return `${path} 只接受 POST（收到 ${req.method}）`;
   }
   return null;

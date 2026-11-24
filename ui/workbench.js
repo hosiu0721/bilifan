@@ -6,7 +6,8 @@ import { parseCategories, classifyAll, groupResults, norm } from '../src/classif
 import { extractCandidates, categoriesFromSelection } from '../src/tagpool.js';
 import { PRESETS } from '../src/dict.js';
 import { buildWritePlan, finalize, chunk, MAX_GROUPS, MAX_NAME_LEN, BATCH_SIZE } from '../src/plan.js';
-import { runWriteback as runWritebackFlow } from '../src/writeback-flow.js';
+import { runWriteback as runWritebackFlow, runUndo, countUndoable, pruneUndoLog } from '../src/writeback-flow.js';
+import { NO_RETRY_CODES, isRiskCode } from '../src/retry-policy.js';
 import { collectFollowings } from '../src/paginate.js';
 import { buildBundle, validateBundle, mergeBundle } from '../src/portable.js';
 
@@ -224,12 +225,8 @@ function bg(cmd, args = {}, timeout = CALL_TIMEOUT) {
   });
 }
 
-/** 不可重试的错误码：未登录、CSRF 缺失、参数错误 */
-// -412/-352 是 IP/账号级风控，重试只会加重惩罚，交给上层降级处理
-const NO_RETRY = new Set([-101, -111, -400, -404, -412, -352]);
-
 /**
- * 带退避重试的调用。
+ * 带退避重试的调用（统一复用 src/retry-policy.js 的 NO_RETRY_CODES，含 -799 / -995，P1-12）。
  * 注意：超时（-992）不重试 —— 超时说明预算已经用满，再重试只会让上层等更久。
  * 改为让后台异步自愈通道，当前请求按失败处理，保证整体能推进。
  * @param {(attempt:number, err:Error)=>void} [onRetry]
@@ -241,12 +238,11 @@ async function bgWithRetry(cmd, args = {}, tries = 3, onRetry = null) {
       return await bg(cmd, args);
     } catch (e) {
       lastErr = e;
-      if (NO_RETRY.has(e.code)) throw e;
-
       if (e.code === -992) {
         resetChannelQuietly(); // 后台修通道，但不阻塞当前调用
         throw e;
       }
+      if (NO_RETRY_CODES.has(Number(e.code))) throw e;
       if (i >= tries) break;
       onRetry?.(i, e);
       if (e.code === -993 || /端口|无响应|连接|not established/i.test(e.message || '')) {
@@ -823,8 +819,10 @@ async function startFetch() {
 
     state.ups = followRecord.list.map((u) => {
       const rawTag = u.tag;
-      const origTag = Array.isArray(rawTag) ? Number(rawTag[0]) : Number(rawTag) || 0;
-      return { ...u, videos: [], origTag, special: origTag === -10 };
+      const firstTag = Array.isArray(rawTag) ? rawTag[0] : rawTag;
+      const origTag = firstTag == null || !Number.isFinite(Number(firstTag)) ? 0 : Number(firstTag);
+      const special = Array.isArray(rawTag) ? rawTag.some((t) => Number(t) === -10) : origTag === -10;
+      return { ...u, videos: [], origTag, special };
     });
     state.results = [];
     state.overrides = {};
@@ -941,8 +939,8 @@ async function startFetch() {
             }
           }
 
-          // 风控类错误：自动把通道切到自己的空间页再试
-          if (!state.autoSwitched && [-352, -412].includes(e.code) && state.me?.mid) {
+          // 风控类错误（含 -352/-412/-799，P1-12）：自动把通道切到自己的空间页再试
+          if (!state.autoSwitched && isRiskCode(e.code) && state.me?.mid) {
             state.autoSwitched = true;
             bg('switchChannel', { mid: state.me.mid }, 90000).catch(() => {});
             log('检测到风控，已自动切换数据通道到你自己的空间页', 'err');
@@ -1153,8 +1151,19 @@ function effectivePrimary(r) {
 }
 
 function currentGroups() {
-  const mapped = state.results.map((r) => ({ ...r, primary: effectivePrimary(r) }));
+  const mapped = state.results.map((r) => {
+    const ov = state.overrides[r.mid];
+    const primary = ov ?? r.primary;
+    // 与桌面端对齐：保留副分类参与分组，写回阶段由 buildWritePlan + primaryOf 统一一对一裁决（P1-10）
+    const categories = ov ? [ov] : [r.primary, ...(r.secondary ?? [])].filter(Boolean);
+    return { ...r, primary, categories };
+  });
   return groupResults(mapped);
+}
+
+function buildExtensionWritePlan() {
+  const primaryOf = new Map(state.results.map((r) => [Number(r.mid), effectivePrimary(r)]));
+  return buildWritePlan(currentGroups(), state.biliGroups, null, { primaryOf });
 }
 
 function renderResults() {
@@ -1315,7 +1324,7 @@ async function openWriteback() {
     $('#drawerBody').innerHTML = `<div class="notice danger">读取分组失败：${esc(e.message)}<br>写回前必须先读到现有分组，否则不知道哪些分类能复用、哪些要新建。</div>`;
     return;
   }
-  writePlan = buildWritePlan(currentGroups(), state.biliGroups);
+  writePlan = buildExtensionWritePlan();
   renderDrawer();
 }
 
@@ -1323,6 +1332,7 @@ function renderDrawer() {
   const existing = state.biliGroups;
   const plan = finalize(writePlan.rows, existing);
   writePlan = plan;
+  const undoInfo = countUndoable(state.lastWriteback ?? []);
   // 只拦"没东西可做"和"组名非法"。分组数量上限不拦 —— 那是经验值，交给接口判定
   const blocked = plan.invalidNames.length > 0 || !plan.canRun;
 
@@ -1354,6 +1364,7 @@ function renderDrawer() {
       · 特别关注（-10）的 UP 会一起写回，和普通分组并存
     </div>
     ${plan.overSoftLimit ? `<div class="notice warn">分组数会变成 <b>${plan.afterCount}</b> 个，超过经验值 ${MAX_GROUPS} 个 —— 仍可执行，但新建分组可能被 B 站拒绝。真被拒会在建组处中断，已完成的可以撤销。</div>` : ''}
+    ${undoInfo.special ? `<div class="notice warn">上次写回有 <b>${undoInfo.special}</b> 个 UP 原本在「特别关注」，撤销无法自动恢复，需要你手动处理。</div>` : ''}
     ${plan.invalidNames.length ? `<div class="notice danger">这些分类名超过 ${MAX_NAME_LEN} 字，无法建组：${plan.invalidNames.map(esc).join('、')}</div>` : ''}
     <div class="plan-line">现有分组 <b>${existing.length}</b> 个：${existing.map((g) => esc(g.name)).join('、') || '仅默认分组'}</div>
     <div class="plan-line">本次新建 <b>${plan.willCreate.length}</b> 个 → 完成后共 <b>${plan.afterCount}</b> 个分组</div>
@@ -1369,7 +1380,7 @@ function renderDrawer() {
 
   $('#drawerFoot').innerHTML = `
     <button class="btn ghost" id="wbCancel">取消</button>
-    <button class="btn danger" id="wbUndo" ${state.lastWriteback?.length ? '' : 'disabled'}>撤销上次写回</button>
+    <button class="btn danger" id="wbUndo" ${undoInfo.undoable ? '' : 'disabled'}>撤销上次写回${undoInfo.undoable ? `（${undoInfo.undoable} 个）` : ''}</button>
     <button class="btn primary" id="wbRun" disabled>执行写回</button>
   `;
 
@@ -1427,7 +1438,10 @@ async function runWriteback() {
     const r = await runWritebackFlow(active, {
       createGroup: (name) => bg('createGroup', { name }),
       setGroup: (fids, tagid) => bg('setGroup', { fids, tagid }),
-      getOrigTag: (mid) => state.ups.find((u) => u.mid === mid)?.origTag ?? 0,
+      getOrigTag: (mid) => {
+        const t = state.ups.find((u) => u.mid === mid)?.origTag;
+        return t != null && Number.isFinite(Number(t)) ? Number(t) : 0;
+      },
       sleep,
       onLog: (msg, level) => wbLog(level === 'err' ? msg : `✓ ${msg}`, level === 'err' ? 'err' : 'ok'),
     });
@@ -1453,42 +1467,61 @@ async function runWriteback() {
     }
     if (!aborted) {
       state.biliGroups = await bg('groups').catch(() => state.biliGroups);
-      writePlan = buildWritePlan(currentGroups(), state.biliGroups);
+      writePlan = buildExtensionWritePlan();
     }
     renderDrawer();
   }
 }
 
 async function undoWriteback() {
-  const list = state.lastWriteback;
-  if (!list?.length) return toast('没有可撤销的记录', 'err');
-  if (!window.confirm(`确认把这 ${list.length} 个 UP 移回写回前的分组？`)) return;
-
-  const byTag = new Map();
-  for (const u of list) {
-    const key = String(u.tagid ?? 0);
-    if (!byTag.has(key)) byTag.set(key, []);
-    byTag.get(key).push(u.fid);
+  if (state.undoRunning) return;
+  const entries = state.lastWriteback ?? [];
+  const info = countUndoable(entries);
+  if (!info.undoable) {
+    return toast(info.special ? '剩余记录均为「特别关注」，无法自动撤销，请手动处理' : '没有可撤销的记录', 'err');
+  }
+  if (
+    !window.confirm(
+      `确认把这 ${info.undoable} 个 UP 移回写回前的分组？` +
+        (info.special ? `\n（另有 ${info.special} 个原本在「特别关注」，会跳过不自动恢复）` : '')
+    )
+  ) {
+    return;
   }
 
-  let n = 0;
+  state.undoRunning = true;
+  const btn = $('#wbUndo');
+  if (btn) btn.disabled = true;
   try {
-    for (const [tagid, fids] of byTag) {
-      for (const batch of chunk(fids)) {
-        await bg('setGroup', { fids: batch, tagid: Number(tagid) });
-        n += batch.length;
-        wbLog(`↩ 已回滚 ${n}/${list.length}`, 'dim');
-        await sleep(BATCH_DELAY);
+    // P1-13：接入共享层 runUndo / pruneUndoLog，与桌面版一致跳过 -10、过滤重复与非法项、支持中断续撤
+    const r = await runUndo(entries, {
+      setGroup: (fids, tagid) => bg('setGroup', { fids, tagid }),
+      sleep,
+      delayMs: BATCH_DELAY,
+      onLog: (msg, level) => wbLog(msg, level === 'err' ? 'err' : level === 'warn' ? 'warn' : 'dim'),
+    });
+    const next = pruneUndoLog(state.lastWriteback, entries, r.consumed);
+    if (next !== null) {
+      state.lastWriteback = next.length ? next : null;
+      if (next.length) {
+        await chrome.storage.local.set({ bf_undo: next, bf_undo_at: Date.now() });
+      } else {
+        await chrome.storage.local.remove(['bf_undo', 'bf_undo_at']);
       }
     }
-    wbLog('撤销完成', 'ok');
-    toast(`已撤销 ${n} 个`);
-    state.lastWriteback = null;
-    await chrome.storage.local.remove(['bf_undo', 'bf_undo_at']);
+    if (r.ok) {
+      wbLog(`撤销完成，已移回 ${r.restored} 个 UP`, 'ok');
+      toast(`已撤销 ${r.restored} 个`);
+    } else {
+      wbLog(`× 撤销中断：${r.error?.message ?? '未知'}（已移回 ${r.restored}/${r.total}）`, 'err');
+      toast('撤销中断', 'err');
+    }
     renderDrawer();
   } catch (e) {
     wbLog(`× 撤销中断：${e.message}`, 'err');
     toast(e.message, 'err');
+  } finally {
+    state.undoRunning = false;
   }
 }
 
@@ -1595,7 +1628,7 @@ function bindEvents() {
       const { data, stats } = mergeBundle(
         { ups: state.ups, categories: state.categories, assignments: state.overrides },
         bundle,
-        {}
+        { pruneAssignments: true, singleAssignment: true }
       );
       state.ups = Object.values(data.ups);
       if (data.categories?.length) {
@@ -1603,6 +1636,12 @@ function bindEvents() {
         fillManual(data.categories);
       }
       state.overrides = data.assignments ?? {};
+      if (stats.prunedAssignments) {
+        log(
+          `已自动清理 ${stats.prunedAssignments} 条不匹配当前分类标准的手动归属（${stats.staleAssignmentNames.join('、')}）`,
+          'dim'
+        );
+      }
 
       for (const u of state.ups) {
         if (u.videos?.length) {

@@ -525,6 +525,7 @@ const mkVideo = (i, extra = {}) => ({
   writeFileSync(shardPath, JSON.stringify([mkVideo(1), mkVideo(2), mkVideo(3)]), 'utf8');
   s2.invalidateVideosCache(701);
   eq('P1-7 invalidateVideosCache 清缓存后重新读盘', s2.getVideos(701).length, 3);
+  eq('syncFollowings 空数组 tag=[] 归一为 origTag=0 而非 NaN', s.getUp(701).origTag, 0);
   clearTimeout(s._timer);
   clearTimeout(s2._timer);
 }

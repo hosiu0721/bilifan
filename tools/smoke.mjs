@@ -143,6 +143,8 @@ function addUp(mid, uname, kind) {
   FIXTURE[mid] = sets[kind];
 }
 for (let i = 1; i <= 6; i++) addUp(100 + i, `游戏UP${i}`, 'game');
+// 让 102 号带特别关注（-10），用于端到端验证扩展端撤销跳过 -10（P1-13）
+UPS[1].tag = [-10];
 for (let i = 1; i <= 4; i++) addUp(200 + i, `美食UP${i}`, 'food');
 for (let i = 1; i <= 2; i++) addUp(300 + i, `数码UP${i}`, 'tech');
 
@@ -324,6 +326,24 @@ ok('执行了 createGroup（新分类）', calls.some((c) => c.cmd === 'createGr
 ok('每批不超过 10 人', calls.filter((c) => c.cmd === 'setGroup').every((c) => c.args.fids.length <= 10));
 eq('撤销按钮已可用', $('#wbUndo')?.disabled, false);
 ok('写回日志有输出', ($('#wbLog')?.textContent ?? '').length > 0);
+ok('P1-13 抽屉提示特别关注无法自动撤销', /特别关注.*无法自动恢复/.test($('#drawerBody').textContent));
+
+/* ---------------- 5. 扩展端撤销接入共享层 runUndo（跳过 -10） ---------------- */
+const beforeUndoCalls = calls.length;
+click($('#wbUndo'));
+const undoDone = await (async () => {
+  for (let i = 0; i < 300; i++) {
+    const log = $('#wbLog')?.textContent ?? '';
+    if (/撤销完成|撤销中断/.test(log)) return true;
+    await tick(100);
+  }
+  return false;
+})();
+const undoSetGroups = calls.slice(beforeUndoCalls).filter((c) => c.cmd === 'setGroup');
+ok('P1-13 扩展端撤销流程完成', undoDone);
+ok('P1-13 撤销执行了 setGroup 移回普通分组', undoSetGroups.length > 0);
+eq('P1-13 撤销绝不向 tagid=-10 发 setGroup', undoSetGroups.some((c) => Number(c.args.tagid) === -10), false);
+eq('P1-13 撤销完成后按钮恢复禁用', $('#wbUndo')?.disabled, true);
 
 /* ---------------- 6. 回归：单个请求永久挂死，不能拖垮整条流程 ---------------- */
 click($('#btnCloseDrawer'));

@@ -11,6 +11,7 @@
  */
 
 import { chunk } from './plan.js';
+import { isRiskCode } from './retry-policy.js';
 
 /** 默认节奏：与历史行为保持一致，改这里两端同时生效 */
 export const DEFAULTS = {
@@ -130,7 +131,7 @@ export async function runWriteback(rows, deps) {
       say('· 已经建好的分组、已经移动的 UP 都还在，可在结果里撤销。', 'info');
     }
     say(`· 已完成 ${completedRows}/${active.length} 个分类，已移动 ${moved} 个 UP`, 'info');
-    if (error.code === -352 || error.code === -412) {
+    if (isRiskCode(error.code)) {
       say('· 疑似触发风控，建议等几分钟再试，并降低操作速度', 'info');
     }
     return { ok: false, moved, undo, lines, groups, completedRows, totalRows: active.length, error };

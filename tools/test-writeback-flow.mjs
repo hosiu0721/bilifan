@@ -437,5 +437,19 @@ const ROW = (category, target, fids) => ({ category, target, fids });
   eq('撤销返回失败', r.ok, false);
 }
 
+/* ---------------- P1-12：风控提示覆盖 -799 ---------------- */
+{
+  const r = await runWriteback([ROW('游戏', 111, [1, 2])], {
+    createGroup: async () => ({ tagid: 111 }),
+    setGroup: async () => {
+      throw Object.assign(new Error('请求过于频繁'), { code: -799 });
+    },
+    getOrigTag: () => 0,
+    sleep: async () => {},
+  });
+  eq('P1-12 -799 中断返回失败', r.ok, false);
+  ok('P1-12 -799 输出风控提示文案', r.lines.some((l) => /疑似触发风控/.test(l)));
+}
+
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 if (fail) process.exit(1);

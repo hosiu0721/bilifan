@@ -128,13 +128,55 @@ export function validateBundle(obj) {
 }
 
 /**
+ * 清理指向「已不存在的分类名」的手动归属（P1-5，双端共用纯函数）。
+ * 支持桌面端（string[]）与插件端（string）两种值形态。
+ * @param {Record<string, string|string[]>} assignments
+ * @param {Array<{name:string}>} categories
+ * @param {{ single?: boolean }} [opts] single=true 时归一成单个字符串（供插件端 overrides）
+ */
+export function pruneInvalidAssignments(assignments = {}, categories = [], { single = false } = {}) {
+  const valid = new Set((categories ?? []).map((c) => c?.name).filter(Boolean));
+  const cleaned = {};
+  const staleNames = new Set();
+  let pruned = 0;
+
+  for (const [mid, val] of Object.entries(assignments ?? {})) {
+    const list = Array.isArray(val) ? val : val ? [val] : [];
+    const kept = [];
+    let droppedHere = false;
+    for (const raw of list) {
+      const name = String(raw ?? '').trim();
+      if (!name) continue;
+      if (valid.size > 0 && !valid.has(name)) {
+        staleNames.add(name);
+        droppedHere = true;
+        continue;
+      }
+      if (!kept.includes(name)) kept.push(name);
+    }
+    if (droppedHere) pruned += 1;
+    if (kept.length) {
+      cleaned[mid] = single ? kept[0] : Array.isArray(val) ? kept : kept[0];
+    }
+  }
+
+  return { assignments: cleaned, pruned, staleNames: [...staleNames] };
+}
+
+/**
  * 合并：把 incoming 并进 current，返回新数据 + 统计
  * @param {object} current { ups: {mid: rec} | [], followings, categories, assignments }
  * @param {object} bundle 已通过 validateBundle 的数据包
- * @param {object} opts { preferNewer=true, overwriteAssignments=false, overwriteCategories=false }
+ * @param {object} opts { preferNewer=true, overwriteAssignments=false, overwriteCategories=false, pruneAssignments=false, singleAssignment=false }
  */
 export function mergeBundle(current = {}, bundle = {}, opts = {}) {
-  const { preferNewer = true, overwriteAssignments = false, overwriteCategories = false } = opts;
+  const {
+    preferNewer = true,
+    overwriteAssignments = false,
+    overwriteCategories = false,
+    pruneAssignments = false,
+    singleAssignment = false,
+  } = opts;
 
   const curUps = Array.isArray(current.ups) ? Object.fromEntries(current.ups.map((u) => [num(u.mid), u])) : { ...(current.ups ?? {}) };
   const stats = { addedUps: 0, updatedUps: 0, keptUps: 0, addedVideos: 0, addedAssignments: 0, keptAssignments: 0 };
@@ -193,6 +235,14 @@ export function mergeBundle(current = {}, bundle = {}, opts = {}) {
   const curCats = current.categories ?? [];
   const categories = curCats.length && !overwriteCategories ? curCats : (bundle.categories?.length ? bundle.categories : curCats);
 
+  let finalAssignments = assignments;
+  if (pruneAssignments || singleAssignment) {
+    const p = pruneInvalidAssignments(assignments, pruneAssignments ? categories : [], { single: singleAssignment });
+    finalAssignments = p.assignments;
+    stats.prunedAssignments = p.pruned;
+    stats.staleAssignmentNames = p.staleNames;
+  }
+
   const curFol = current.followings;
   const incFol = bundle.followings;
   const followings = !incFol?.list?.length
@@ -201,7 +251,7 @@ export function mergeBundle(current = {}, bundle = {}, opts = {}) {
       ? incFol
       : curFol;
 
-  return { data: { ups: curUps, followings, categories, assignments }, stats };
+  return { data: { ups: curUps, followings, categories, assignments: finalAssignments }, stats };
 }
 
 /** 给 UI 用的摘要：导入导出前后都能拿这个显示"有多少东西" */

@@ -1,7 +1,7 @@
 // 自测：MD5 与 WBI 签名正确性
 import crypto from 'node:crypto';
 import { md5, getMixinKey, encWbi, MIXIN_KEY_ENC_TAB, BiliApi, normalizeTlist, Limiter } from '../src/bili-api.js';
-import { canReplay } from '../src/retry-policy.js';
+import { canReplay, isRiskCode, NO_RETRY_CODES } from '../src/retry-policy.js';
 
 let pass = 0;
 let fail = 0;
@@ -346,6 +346,12 @@ check('中文参数 w_rid 与参考一致', cn.w_rid, refSign({ keyword: '原神
   const keys = await Promise.all([api.wbiKeys(true), api.wbiKeys(true), api.wbiKeys(true), api.wbiKeys(true)]);
   check('P1-22 4 路并发 wbiKeys 合并为 1 次 nav', navCalls - beforeConcurrent, 1);
   check('P1-22 并发调用拿到同一份密钥', keys.every((k) => k === keys[0]), true);
+}
+
+/* ---------------- P1-12：统一风控码与不可重试集合含 -799 ---------------- */
+{
+  check('P1-12 isRiskCode 识别 -352/-412/-799', [isRiskCode(-352), isRiskCode(-412), isRiskCode(-799), isRiskCode(-101)], [true, true, true, false]);
+  check('P1-12 NO_RETRY_CODES 包含 -799 与 -995', NO_RETRY_CODES.has(-799) && NO_RETRY_CODES.has(-995), true);
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

@@ -507,7 +507,9 @@ export class Store {
     for (const u of list) {
       seen.add(u.mid);
       const prev = this.data.ups[u.mid];
-      const origTag = Array.isArray(u.tag) ? Number(u.tag[0]) : Number(u.tag) || 0;
+      const firstTag = Array.isArray(u.tag) ? u.tag[0] : u.tag;
+      const origTag = firstTag == null || !Number.isFinite(Number(firstTag)) ? 0 : Number(firstTag);
+      const special = Array.isArray(u.tag) ? u.tag.some((t) => Number(t) === -10) : origTag === -10;
       this.data.ups[u.mid] = {
         ...(prev ?? { ...summarizeVideos([]), fetchedAt: 0, status: 'pending' }),
         mid: u.mid,
@@ -515,7 +517,7 @@ export class Store {
         face: u.face,
         sign: u.sign ?? '',
         origTag,
-        special: origTag === -10,
+        special,
         removed: false,
       };
     }

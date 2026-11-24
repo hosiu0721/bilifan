@@ -1,5 +1,5 @@
 // 自测：可移植数据包（格式 + 合并）。合并写错会静默毁掉用户几小时抓取，必须锁死。
-import { SCHEMA, buildBundle, validateBundle, mergeBundle, normalizeUp } from '../src/portable.js';
+import { SCHEMA, buildBundle, validateBundle, mergeBundle, normalizeUp, pruneInvalidAssignments } from '../src/portable.js';
 import { planWork, normalizeTarget } from '../src/workplan.js';
 
 let pass = 0;
@@ -223,6 +223,30 @@ eq('正常包通过', validateBundle({ schema: SCHEMA, ups: [] }).ok, true);
   });
   // 0 = 默认分组，用 || 会当成空值被对方覆盖，手动归属就丢了
   eq('origTag 0 不被对方覆盖', data.ups[9].origTag, 0);
+}
+
+/* ---------------- P1-5：导入后清理与当前分类不一致的手动归属 ---------------- */
+{
+  const p = pruneInvalidAssignments(
+    { 1: ['不存在的组', '游戏'], 2: ['只有旧组'], 3: '美食' },
+    [{ name: '游戏' }, { name: '美食' }],
+    { single: true }
+  );
+  eq('P1-5 有效归属保留并归一为单字符串', p.assignments, { 1: '游戏', 3: '美食' });
+  eq('P1-5 统计到 2 条含失效归属的记录', p.pruned, 2);
+  ok('P1-5 报出全部失效分类名', p.staleNames.includes('不存在的组') && p.staleNames.includes('只有旧组'));
+
+  // 端到端 mergeBundle：本地保留 ['游戏']，导入桌面包带来多分类数组与不存在分类
+  const cur = { ups: {}, categories: [{ name: '游戏', keywords: ['游戏'] }], assignments: {} };
+  const inc = {
+    schema: SCHEMA,
+    ups: [],
+    categories: [{ name: '桌面独有', keywords: ['x'] }],
+    assignments: { 10: ['桌面独有', '游戏'], 11: ['桌面独有'] },
+  };
+  const merged = mergeBundle(cur, inc, { pruneAssignments: true, singleAssignment: true });
+  eq('P1-5 合并保留本地分类后失效归属被清理', merged.data.assignments, { 10: '游戏' });
+  eq('P1-5 stats 记录被清理条数', merged.stats.prunedAssignments, 2);
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

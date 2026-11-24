@@ -274,5 +274,12 @@ ok('无硬编码密钥', !/SESSDATA\s*=\s*['"][A-Za-z0-9%]/.test(wb + read('src/
   ok('P1-25 主进程异常兜底触发 emergencyFlush', /uncaughtException[\s\S]{0,160}emergencyFlush/.test(mainSrc));
 }
 
+/* ---------- 双端一致性护栏（P1-10 / P1-12 / P1-13） ---------- */
+{
+  ok('P1-12 扩展工作台复用 retry-policy.js，不再私有定义 NO_RETRY', !/const NO_RETRY\s*=/.test(wb) && /NO_RETRY_CODES/.test(wb) && /isRiskCode/.test(wb));
+  ok('P1-10 扩展工作台写回计划传入 primaryOf 走统一一对一裁决', /buildWritePlan\([^\n]*primaryOf/.test(wb));
+  ok('P1-13 扩展工作台撤销接入共享层 runUndo / countUndoable / pruneUndoLog', /runUndo/.test(wb) && /countUndoable/.test(wb) && /pruneUndoLog/.test(wb));
+}
+
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 if (fail) process.exit(1);

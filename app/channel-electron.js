@@ -40,6 +40,7 @@ export class ElectronChannel {
   constructor({ show = false } = {}) {
     this.show = show;
     this.win = null;
+    this._launchPromise = null;
     this._bundle = null;
     this.nonce = null; // 注入时生成，调用时必须匹配
     this.mainWindow = null; // 供主进程设置 parent，登录窗口挂在它上面
@@ -68,17 +69,36 @@ export class ElectronChannel {
   }
 
   async launch() {
+    // N-25：并发 launch() 共享同一个 in-flight Promise，等 loadURL + inject 全部完成，
+    // 防止第 2 个调用看到 this.win 已赋值就提前返回、在注入完成前调用 __bfCall
+    if (this._launchPromise) return this._launchPromise;
     if (this.win && !this.win.isDestroyed()) return this;
-    const win = this._newWindow({ show: this.show });
-    this.win = win;
-    win.on('closed', () => {
-      // 只在当前引用仍指向本窗口时才置空：防止 hardReset 中旧窗口的异步 closed 事件把新窗口清空（P1-23）
-      if (this.win === win) this.win = null;
-    });
-    await win.loadURL(HOME);
-    await this.inject();
-    log('已启动数据通道（Electron 内嵌窗口）');
-    return this;
+    const p = (async () => {
+      const win = this._newWindow({ show: this.show });
+      this.win = win;
+      win.on('closed', () => {
+        // 只在当前引用仍指向本窗口时才置空：防止 hardReset 中旧窗口的异步 closed 事件把新窗口清空（P1-23）
+        if (this.win === win) this.win = null;
+      });
+      try {
+        await win.loadURL(HOME);
+        await this.inject();
+        log('已启动数据通道（Electron 内嵌窗口）');
+        return this;
+      } catch (e) {
+        try {
+          if (!win.isDestroyed()) win.destroy();
+        } catch {}
+        if (this.win === win) this.win = null;
+        throw e;
+      }
+    })();
+    this._launchPromise = p;
+    try {
+      return await p;
+    } finally {
+      if (this._launchPromise === p) this._launchPromise = null;
+    }
   }
 
   async inject() {
@@ -93,6 +113,10 @@ export class ElectronChannel {
   }
 
   async ensurePage() {
+    if (this._launchPromise) {
+      await this._launchPromise;
+      return this;
+    }
     if (!this.win || this.win.isDestroyed()) return this.launch();
 
     // 隐藏窗口可能被页面脚本导航走（window.open / location 跳转）。

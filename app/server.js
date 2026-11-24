@@ -49,27 +49,31 @@ const MIME = {
 const store = new Store(join(DATA_DIR, 'db.json'));
 
 /**
- * 单例通道创建器（P1-19）：并发调用共享同一个 in-flight Promise，避免同时创建多个通道与隐藏窗口；
- * 创建失败时清掉 pending，允许后续调用重试。
+ * 单例通道创建器（P1-19 / N-25）：并发调用共享同一个 in-flight Promise，避免同时创建多个通道与隐藏窗口；
+ * 创建失败时清掉 pending，允许后续调用重试；reset()/use() 通过代数 token 丢弃过期 pending 的回写。
  */
-export function createChannelMemo(factory) {
+export function createChannelMemo(factory, { onReset } = {}) {
   let make = factory;
   let inst = null;
   let pending = null;
+  let gen = 0;
   return {
     get() {
       if (inst) return Promise.resolve(inst);
       if (!pending) {
+        const myGen = gen;
         pending = Promise.resolve()
           .then(() => make())
           .then(
             (ch) => {
-              inst = ch;
-              pending = null;
+              if (myGen === gen) {
+                inst = ch;
+                pending = null;
+              }
               return ch;
             },
             (e) => {
-              pending = null;
+              if (myGen === gen) pending = null;
               throw e;
             }
           );
@@ -80,18 +84,30 @@ export function createChannelMemo(factory) {
       return inst;
     },
     use(nextFactory) {
+      gen += 1;
       make = nextFactory;
       inst = null;
       pending = null;
+      onReset?.();
     },
     reset() {
+      gen += 1;
       inst = null;
       pending = null;
+      onReset?.();
     },
   };
 }
 
-export const channelMemo = createChannelMemo(() => createChannel({ dataDir: DATA_DIR }));
+let channelState = { loaded: false, loggedIn: false, error: '' };
+let launchInFlight = null;
+
+export const channelMemo = createChannelMemo(() => createChannel({ dataDir: DATA_DIR }), {
+  onReset: () => {
+    channelState = { loaded: false, loggedIn: false, error: '' };
+    launchInFlight = null;
+  },
+});
 async function getChannel() {
   return channelMemo.get();
 }
@@ -120,19 +136,29 @@ const log = (...a) => console.log('[server]', ...a);
 
 /* ---------------- 通道生命周期 ---------------- */
 
-let channelState = { loaded: false, loggedIn: false, error: '' };
-
 async function ensureChannel() {
   const ch = await getChannel();
   if (!channelState.loaded) {
-    try {
-      await ch.launch();
-      channelState.loaded = true;
-      channelState.error = '';
-    } catch (e) {
-      channelState.error = e.message;
-      throw Object.assign(new Error(`数据通道启动失败：${e.message}`), { code: -990 });
+    // N-25：合并并发启动段，确保所有并发调用都等到 ch.launch()（含 loadURL + inject）真正完成后再继续
+    if (!launchInFlight) {
+      const p = Promise.resolve()
+        .then(() => ch.launch())
+        .then(
+          () => {
+            channelState.loaded = true;
+            channelState.error = '';
+          },
+          (e) => {
+            channelState.error = e.message;
+            throw Object.assign(new Error(`数据通道启动失败：${e.message}`), { code: -990 });
+          }
+        )
+        .finally(() => {
+          if (launchInFlight === p) launchInFlight = null;
+        });
+      launchInFlight = p;
     }
+    await launchInFlight;
   }
   const me = await ch.call('self', {}, { retry: 0 }).catch((e) => {
     channelState.error = e.message;
@@ -148,11 +174,14 @@ async function ensureChannel() {
 /* ---------------- 关注列表 ---------------- */
 
 /**
- * 判断关注列表缓存是否可用（导出供单测直接验证，P1-3 空 ups 边界）。
- * 除了 total > 0，还必须能从 ups 重建出非空列表：全员 removed 或 ups 为空时不能虚假命中返回空列表。
+ * 判断关注列表缓存是否可用（导出供单测直接验证，P1-3 空 ups 边界 / N-23 NaN 边界）。
+ * 除了 total > 0，还必须 ts 是有限数字、在 TTL 内、且能从 ups 重建出非空列表。
  */
 export function resolveFollowingsCache(cached, rebuilt, { force = false, ttlHours = 24, now = Date.now() } = {}) {
-  if (force || !cached || now - cached.ts >= ttlHours * 3600e3 || !(cached.total > 0)) return null;
+  if (force || !cached) return null;
+  if (typeof cached.ts !== 'number' || !Number.isFinite(cached.ts)) return null;
+  if (!(now - cached.ts < ttlHours * 3600e3)) return null;
+  if (!(cached.total > 0)) return null;
   const list = rebuilt?.list ?? [];
   if (!list.length) return null;
   return { list, total: cached.total, pages: cached.pages ?? 0, cached: true };
@@ -309,8 +338,21 @@ export function parsePositiveInt(v, name) {
   return n;
 }
 
+export function parseNonNegativeInt(v, name) {
+  if (typeof v === 'boolean' || v === null || v === undefined || String(v).trim() === '') {
+    throw new Error(`参数 ${name} 必须为非负整数`);
+  }
+  const n = Number(v);
+  if (!Number.isSafeInteger(n) || n < 0) {
+    throw new Error(`参数 ${name} 非法：${v}`);
+  }
+  return n;
+}
+
+const isBlank = (v) => v === undefined || v === null || (typeof v === 'string' && v.trim() === '');
+
 function parseIntInRange(v, name, min, max, fallback) {
-  if (v === undefined || v === null || v === '') return fallback;
+  if (isBlank(v)) return fallback;
   if (typeof v === 'boolean') throw new Error(`参数 ${name} 非法：${v}`);
   const n = Number(v);
   if (!Number.isSafeInteger(n) || n < min || n > max) {
@@ -320,7 +362,7 @@ function parseIntInRange(v, name, min, max, fallback) {
 }
 
 function parseNumInRange(v, name, min, max, fallback, { allowMinusOne = false } = {}) {
-  if (v === undefined || v === null || v === '') return fallback;
+  if (isBlank(v)) return fallback;
   if (typeof v === 'boolean') throw new Error(`参数 ${name} 非法：${v}`);
   const n = Number(v);
   if (!Number.isFinite(n) || !((allowMinusOne && n === -1) || (n >= min && n <= max))) {
@@ -353,8 +395,8 @@ export function validateCrawlParams({
     withInfo: !!withInfo,
     recentN: parseIntInRange(recentN, 'recentN', 0, 50, 5),
     hotN: parseIntInRange(hotN, 'hotN', 0, 50, 5),
-    tagLimit: tagLimit === undefined || tagLimit === null || tagLimit === '' ? undefined : parseIntInRange(tagLimit, 'tagLimit', 0, 100, undefined),
-    gapMs: gapMs === undefined || gapMs === null || gapMs === '' ? undefined : parseNumInRange(gapMs, 'gapMs', 0, 60000, undefined),
+    tagLimit: isBlank(tagLimit) ? undefined : parseIntInRange(tagLimit, 'tagLimit', 0, 100, undefined),
+    gapMs: isBlank(gapMs) ? undefined : parseNumInRange(gapMs, 'gapMs', 0, 60000, undefined),
     scope,
   };
   if (out.recentN + out.hotN <= 0) throw new Error('参数 recentN 与 hotN 不能同时为 0');
@@ -377,7 +419,8 @@ export function validateWritebackRows(rows) {
       normalized.push({ ...r, category, skip: true, fids: [], count: 0 });
       continue;
     }
-    const target = r.target === 'new' ? 'new' : String(parsePositiveInt(r.target, `rows[${i}].target`));
+    // N-24：B 站默认分组的 tagid 为 0，属于合法目标；只拒绝负数（如 -10）与非整数
+    const target = r.target === 'new' ? 'new' : String(parseNonNegativeInt(r.target, `rows[${i}].target`));
     if (!Array.isArray(r.fids)) throw new Error(`写回行「${category}」的 fids 必须是数组`);
     const fids = [];
     for (let j = 0; j < r.fids.length; j++) {
@@ -579,6 +622,11 @@ const routes = {
     try {
       await ensureChannel();
       ch = await getChannel();
+      // 若在等待 ensureChannel 期间收到了 /api/tids/stop，直接中止，绝不覆盖 stopped 标志（P1-20 残留）
+      if (tidsState.stopped) {
+        tidsState.running = false;
+        return { total: 0, stopped: true };
+      }
       todo = store.upsMissingTids({ limit: lim });
       if (!todo.length) {
         tidsState.running = false;
@@ -591,7 +639,6 @@ const routes = {
         ok: 0,
         fail: 0,
         error: '',
-        stopped: false,
         startedAt: Date.now(),
       });
     } catch (e) {
@@ -650,9 +697,17 @@ const routes = {
 
   'GET /api/tids/status': async () => ({ ...tidsState }),
 
-  'POST /api/crawl/plan': async ({ ttlHours = 0, mode = 'standard', withTname = false, withInfo = false, recentN = 5, hotN = 5, tagLimit, limit = 0, scope = 'auto' } = {}) => {
-    const target = normalizeTarget({ mode, recentN, hotN, withTname, withInfo, tagLimit });
-    const plan = planAll(store.listUps(), target, { ttlHours, limit, scope });
+  'POST /api/crawl/plan': async (params = {}) => {
+    const p = validateCrawlParams(params);
+    const target = normalizeTarget({
+      mode: p.mode,
+      recentN: p.recentN,
+      hotN: p.hotN,
+      withTname: p.withTname,
+      withInfo: p.withInfo,
+      tagLimit: p.tagLimit,
+    });
+    const plan = planAll(store.listUps(), target, { ttlHours: p.ttlHours, limit: p.limit, scope: p.scope });
     return {
       target,
       scope,

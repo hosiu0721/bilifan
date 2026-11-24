@@ -246,7 +246,7 @@ await handleApi('/api/categories', {
   ok('N-21 同路径同时存在 GET 与 POST 时抛错拦截', /路由配置冲突/.test(err) && err.includes('/api/writeback/apply'));
 }
 
-/* P1-3 空 ups 边界：total > 0 但重建 list 为空（如全员 removed）不能虚假命中缓存 */
+/* P1-3 空 ups 边界 & N-23 缺失/NaN ts 边界 */
 {
   const now = Date.now();
   const cached = { total: 50, pages: 1, ts: now };
@@ -254,6 +254,9 @@ await handleApi('/api/categories', {
   eq('P1-3 重建列表为空时不命中缓存', resolveFollowingsCache(cached, { list: [] }, { force: false, now }), null);
   eq('P1-3 rebuilt 为 null 时不命中缓存', resolveFollowingsCache(cached, null, { force: false, now }), null);
   eq('P1-3 force=true 强制不命中缓存', resolveFollowingsCache(cached, { list: [{ mid: 1 }] }, { force: true, now }), null);
+  eq('N-23 缺失 ts 不命中缓存', resolveFollowingsCache({ total: 50, pages: 1 }, { list: [{ mid: 1 }] }, { force: false, now }), null);
+  eq('N-23 ts=NaN 不命中缓存', resolveFollowingsCache({ total: 50, pages: 1, ts: NaN }, { list: [{ mid: 1 }] }, { force: false, now }), null);
+  eq('N-23 ts 为非法字符串不命中缓存', resolveFollowingsCache({ total: 50, pages: 1, ts: 'invalid' }, { list: [{ mid: 1 }] }, { force: false, now }), null);
 }
 
 /* P1-14：写回/抓取/归属入参校验 */
@@ -279,6 +282,8 @@ await handleApi('/api/categories', {
   await expectErr('P1-14 crawl/start 拒绝负数 gapMs', () => handleApi('/api/crawl/start', { gapMs: -10 }), /gapMs/);
   await expectErr('P1-14 crawl/start 拒绝 ttlHours=-2', () => handleApi('/api/crawl/start', { ttlHours: -2 }), /ttlHours/);
   eq('P1-14 crawl 放行强制重抓哨兵 ttlHours=-1', validateCrawlParams({ ttlHours: -1 }).ttlHours, -1);
+  eq('P1-14 空白 gapMs 按缺省处理而非 0', validateCrawlParams({ gapMs: '   ' }).gapMs, undefined);
+  await expectErr('P1-14 crawl/plan 同样校验非法参数', () => handleApi('/api/crawl/plan', { mode: 'turbo', ttlHours: -99, limit: 'bad' }), /mode|ttlHours|limit/);
 
   await expectErr('P1-14 data/refetch 拒绝非法 mid', () => handleApi('/api/data/refetch', { mid: 'bad' }), /mid/);
   await expectErr('P1-14 tids/fill 拒绝负数 gapMs', () => handleApi('/api/tids/fill', { gapMs: -1 }), /gapMs/);
@@ -293,6 +298,14 @@ await handleApi('/api/categories', {
     () => handleApi('/api/writeback/apply', { rows: [{ category: '游戏', target: 'abc', fids: [1] }] }),
     /target/
   );
+  await expectErr(
+    'N-24 writeback/apply 拒绝负数 target（-10）',
+    () => handleApi('/api/writeback/apply', { rows: [{ category: '特别关注', target: '-10', fids: [1] }] }),
+    /target/
+  );
+  const defGrp = validateWritebackRows([{ category: '默认分组', target: '0', fids: [1] }]);
+  eq('N-24 允许 B 站默认分组 target="0"', defGrp[0].target, '0');
+  eq('N-24 允许数字 target=0', validateWritebackRows([{ category: '默认分组', target: 0, fids: [1] }])[0].target, '0');
   await expectErr(
     'P1-14 writeback/apply 拒绝跨行重复 fid',
     () =>
@@ -336,6 +349,49 @@ await handleApi('/api/categories', {
   ok('P1-19 首次创建失败会抛出', threw);
   eq('P1-19 失败后下一次调用可重试成功', (await flaky.get()).ok, true);
   eq('P1-19 失败后重试共调用 2 次', n, 2);
+
+  // N-25③：reset() 在 pending 未 settle 时必须用代数 token 丢弃过期实例
+  let resolveStale;
+  let seq = 0;
+  const genMemo = createChannelMemo(() => {
+    seq += 1;
+    if (seq === 1) return new Promise((r) => (resolveStale = r));
+    return Promise.resolve({ fresh: true });
+  });
+  const staleP = genMemo.get();
+  await Promise.resolve();
+  genMemo.reset();
+  resolveStale({ stale: true });
+  await staleP;
+  eq('N-25 reset 后过期 pending 不会污染缓存', genMemo.peek(), null);
+  eq('N-25 reset 后下一次 get 拿到新实例', (await genMemo.get()).fresh, true);
+}
+
+/* N-25：并发 ensureChannel 只触发一次 launch，且在 launch 完成前不会提前调 call() */
+{
+  let launchCalls = 0;
+  let launchDone = false;
+  let earlyCallBeforeReady = false;
+  channelMemo.use(async () => ({
+    launch: async () => {
+      launchCalls += 1;
+      await new Promise((r) => setTimeout(r, 35));
+      launchDone = true;
+    },
+    call: async (cmd) => {
+      if (!launchDone) earlyCallBeforeReady = true;
+      if (cmd === 'self') return { isLogin: true, mid: 9, uname: 'tester' };
+      if (cmd === 'groups') return [{ tagid: 0, name: '默认分组', count: 1 }];
+      return null;
+    },
+    close: async () => {},
+  }));
+
+  const [rStart, rGroups] = await Promise.all([handleApi('/api/channel/start'), handleApi('/api/groups')]);
+  eq('N-25 并发 /channel/start + /groups 只调一次 launch', launchCalls, 1);
+  eq('N-25 launch 完成前绝不提前调用 ch.call()', earlyCallBeforeReady, false);
+  eq('N-25 两条并发请求均成功返回', [rStart.channel.loaded, rGroups.groups.length], [true, 1]);
+  channelMemo.reset();
 }
 
 /* P1-20：/api/tids/fill 检查与置位同步临界区（防并发启动双循环） */
@@ -391,6 +447,30 @@ await handleApi('/api/categories', {
   }
   ok('P1-20 通道创建失败会向上抛出', /factory boom/.test(boomErr));
   eq('P1-20 失败后 running 锁已释放', (await handleApi('/api/tids/status')).running, false);
+
+  // P1-20 残留：在 await ensureChannel() 期间调用 /api/tids/stop，后台不得再执行 upTids
+  let stopRaceCalls = 0;
+  channelMemo.use(async () => ({
+    launch: async () => {
+      await new Promise((r) => setTimeout(r, 40));
+    },
+    call: async (cmd) => {
+      if (cmd === 'self') return { isLogin: true, mid: 9, uname: 'tester' };
+      if (cmd === 'upTids') {
+        stopRaceCalls += 1;
+        return { tids: [{ tid: 4, name: '游戏', count: 1 }] };
+      }
+      return null;
+    },
+    close: async () => {},
+  }));
+  const fillP = handleApi('/api/tids/fill', { limit: 2, gapMs: 0 });
+  await new Promise((r) => setTimeout(r, 10));
+  await handleApi('/api/tids/stop');
+  const stopRes = await fillP;
+  eq('P1-20 启动期间 stop 中止启动', stopRes.total, 0);
+  eq('P1-20 启动期间 stop 后不调用 upTids', stopRaceCalls, 0);
+  eq('P1-20 启动期间 stop 后 running 复位', (await handleApi('/api/tids/status')).running, false);
   channelMemo.reset();
 }
 

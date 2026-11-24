@@ -47,14 +47,14 @@ export class Channel {
     this.headless = headless;
     this.ctx = null;
     this.page = null;
+    this._launchPromise = null;
     this._bundle = null;
     this.nonce = null; // 注入时生成，调用时必须匹配
   }
 
-  async launch() {
-    if (this.ctx) return this;
+  async _openContext() {
     const { chromium } = await playwright();
-    this.ctx = await chromium.launchPersistentContext(this.profileDir, {
+    return chromium.launchPersistentContext(this.profileDir, {
       channel: 'msedge',
       headless: this.headless,
       viewport: { width: 1280, height: 860 },
@@ -65,12 +65,39 @@ export class Channel {
         '--disable-blink-features=AutomationControlled',
       ],
     });
-    this.ctx.setDefaultTimeout(45000);
-    this.page = this.ctx.pages()[0] ?? (await this.ctx.newPage());
-    await this.page.goto('https://www.bilibili.com/', { waitUntil: 'domcontentloaded', timeout: 45000 });
-    await this.inject();
-    log('已启动数据通道');
-    return this;
+  }
+
+  async launch() {
+    // N-25：并发 launch() 共享同一个 in-flight Promise，避免同时拉起多个 Playwright 浏览器进程
+    if (this._launchPromise) return this._launchPromise;
+    if (this.ctx) return this;
+    const p = (async () => {
+      const ctx = await this._openContext();
+      this.ctx = ctx;
+      try {
+        ctx.setDefaultTimeout(45000);
+        this.page = ctx.pages()[0] ?? (await ctx.newPage());
+        await this.page.goto('https://www.bilibili.com/', { waitUntil: 'domcontentloaded', timeout: 45000 });
+        await this.inject();
+        log('已启动数据通道');
+        return this;
+      } catch (e) {
+        try {
+          await ctx.close();
+        } catch {}
+        if (this.ctx === ctx) {
+          this.ctx = null;
+          this.page = null;
+        }
+        throw e;
+      }
+    })();
+    this._launchPromise = p;
+    try {
+      return await p;
+    } finally {
+      if (this._launchPromise === p) this._launchPromise = null;
+    }
   }
 
   /**
@@ -98,6 +125,7 @@ export class Channel {
   }
 
   async ensurePage() {
+    if (this._launchPromise) await this._launchPromise;
     if (!this.ctx) await this.launch();
     if (this.page.isClosed()) {
       this.page = await this.ctx.newPage();

@@ -268,6 +268,73 @@ function mkElectronChannel(handler, { url = 'https://www.bilibili.com/', support
   eq('P1-23 当前窗口自身 closed 正常清空引用', ch.win, null);
 }
 
+/* N-25：ElectronChannel.launch() 并发调用必须共享同一次启动并等 inject 完成 */
+{
+  const ch = new ElectronChannel({ show: false });
+  let winCreated = 0;
+  let injectDone = false;
+  let earlyReturn = false;
+  ch._newWindow = () => {
+    winCreated += 1;
+    return {
+      isDestroyed: () => false,
+      on: () => {},
+      destroy: () => {},
+      loadURL: async () => {
+        await new Promise((r) => setTimeout(r, 30));
+      },
+      webContents: { getURL: () => 'https://www.bilibili.com/' },
+    };
+  };
+  ch.inject = async () => {
+    await new Promise((r) => setTimeout(r, 15));
+    injectDone = true;
+    return ch;
+  };
+
+  const p1 = ch.launch().then(() => {
+    if (!injectDone) earlyReturn = true;
+  });
+  const p2 = ch.launch().then(() => {
+    if (!injectDone) earlyReturn = true;
+  });
+  await Promise.all([p1, p2]);
+  eq('N-25 ElectronChannel 并发 launch 只建 1 个窗口', winCreated, 1);
+  eq('N-25 ElectronChannel 并发 launch 均等待 inject 完成', earlyReturn, false);
+}
+
+/* N-25：Playwright Channel.launch() 并发调用只启动 1 个浏览器上下文 */
+{
+  const ch = new Channel({});
+  let ctxOpened = 0;
+  let injectCount = 0;
+  ch._openContext = async () => {
+    ctxOpened += 1;
+    await new Promise((r) => setTimeout(r, 25));
+    const page = {
+      goto: async () => {
+        await new Promise((r) => setTimeout(r, 10));
+      },
+      isClosed: () => false,
+      url: () => 'https://www.bilibili.com/',
+    };
+    return {
+      setDefaultTimeout: () => {},
+      pages: () => [page],
+      newPage: async () => page,
+      close: async () => {},
+    };
+  };
+  ch.inject = async () => {
+    injectCount += 1;
+    return ch;
+  };
+
+  await Promise.all([ch.launch(), ch.launch()]);
+  eq('N-25 Playwright Channel 并发 launch 只启 1 个浏览器', ctxOpened, 1);
+  eq('N-25 Playwright Channel 并发 launch 只注入 1 次', injectCount, 1);
+}
+
 /* Electron 通道必须真的走隔离世界（N-16）
    这里 spawn 一次真实 Electron：把 evalInWorld 改回 executeJavaScript 会红。 */
 {

@@ -135,15 +135,28 @@ export class ElectronChannel {
     return this;
   }
 
-  /** 与插件 helper 完全一致的契约 */
-  async call(cmd, args = {}, { retry = 1 } = {}) {
+  /** 与插件 helper 完全一致的契约（P1-18：call 自带超时保护，避免页面卡死永久挂起） */
+  async call(cmd, args = {}, { retry = 1, timeout = 45000 } = {}) {
     const { canReplay } = await loadRetryPolicy(SRC_DIR);
     let lastErr;
     for (let i = 0; i <= retry; i++) {
       try {
         await this.ensurePage();
         const code = `(async () => ${callCode(cmd, args, this.nonce)})()`;
-        const res = await evalInWorld(this.win.webContents, code);
+        let timer;
+        const evalP = evalInWorld(this.win.webContents, code);
+        const res = await Promise.race([
+          evalP,
+          new Promise((_, rej) => {
+            timer = setTimeout(
+              () => rej(Object.assign(new Error(`通道调用超时（${timeout}ms）：${cmd}`), { code: -993 })),
+              timeout
+            );
+          }),
+        ]).finally(() => {
+          clearTimeout(timer);
+          Promise.resolve(evalP).catch(() => {});
+        });
         if (!res) throw Object.assign(new Error('页面无响应'), { code: -993 });
         if (!res.ok) {
           const err = new Error(res.error?.message || '请求失败');

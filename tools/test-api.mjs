@@ -275,5 +275,78 @@ check('中文参数 w_rid 与参考一致', cn.w_rid, refSign({ keyword: '原神
   check('抛错后还能继续跑下一个', await limiter.run(async () => 42), 42);
 }
 
+/* ---------------- P1-15：Limiter 支持 AbortSignal 取消排队项，超时后不发出僵尸请求 ---------------- */
+{
+  const limiter = new Limiter({ interval: 0, concurrency: 1 });
+  let releaseFirst;
+  const p1 = limiter.run(() => new Promise((r) => (releaseFirst = r)));
+
+  const ac = new AbortController();
+  let canceledFnRan = false;
+  const p2 = limiter.run(
+    async () => {
+      canceledFnRan = true;
+      return 'should-not-run';
+    },
+    { signal: ac.signal }
+  );
+  const p3 = limiter.run(async () => 'third-ok');
+
+  ac.abort();
+  let err2 = null;
+  try {
+    await p2;
+  } catch (e) {
+    err2 = e;
+  }
+  releaseFirst('first-ok');
+  check('P1-15 被中止的排队项立即以 -995 拒绝', err2?.code, -995);
+  check('P1-15 首项正常完成', await p1, 'first-ok');
+  check('P1-15 后续排队项正常完成', await p3, 'third-ok');
+  check('P1-15 已中止的排队项回调从未被执行', canceledFnRan, false);
+  check('P1-15 队列与槽位全部归零', [limiter._active, limiter._queue.length], [0, 0]);
+}
+
+/* ---------------- P1-22：-352 不重复放大 nav 密钥请求 + 并发 wbiKeys 去重 ---------------- */
+{
+  let navCalls = 0;
+  let apiCalls = 0;
+  const api = new BiliApi({
+    fetchImpl: async (url) => {
+      if (url.includes('/x/web-interface/nav')) {
+        navCalls += 1;
+        await new Promise((r) => setTimeout(r, 10));
+        return {
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              code: 0,
+              data: {
+                wbi_img: {
+                  img_url: 'https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png',
+                  sub_url: 'https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png',
+                },
+              },
+            }),
+        };
+      }
+      apiCalls += 1;
+      // 前 2 次返 -352，第 3 次成功
+      const code = apiCalls <= 2 ? -352 : 0;
+      return { status: 200, text: async () => JSON.stringify({ code, message: 'wbi', data: { ok: true } }) };
+    },
+  });
+
+  const data = await api.get('/x/space/wbi/arc/search', { mid: 1 }, { wbi: true, retry: 2 });
+  check('P1-22 两次 -352 重试后成功拿到结果', data?.ok, true);
+  check('P1-22 初始 + 2 次 -352 重试总共只刷 3 次 nav（不再刷 5 次）', navCalls, 3);
+
+  // 并发 4 次强制刷新 wbiKeys 合并为 1 次 nav
+  const beforeConcurrent = navCalls;
+  const keys = await Promise.all([api.wbiKeys(true), api.wbiKeys(true), api.wbiKeys(true), api.wbiKeys(true)]);
+  check('P1-22 4 路并发 wbiKeys 合并为 1 次 nav', navCalls - beforeConcurrent, 1);
+  check('P1-22 并发调用拿到同一份密钥', keys.every((k) => k === keys[0]), true);
+}
+
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 if (fail) process.exit(1);

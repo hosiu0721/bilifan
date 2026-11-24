@@ -397,7 +397,57 @@ function makeCtl() {
   });
   const st = await crawler.run({ concurrency: 1, gapMs: 400 });
   eq('全部完成', st.phase, 'done');
-  eq('每个 UP 之后都留了间隔', gaps.filter((ms) => ms === 400).length, 4);
+  eq('4 个 UP 之间留了 3 次 400ms 间隔', gaps.filter((ms) => ms === 400).length, 3);
+}
+
+/* ---------------- P1-17：并发下的全局 gapMs 节流（密度不再因并发翻倍） ---------------- */
+{
+  const file = tmp();
+  const store = new Store(file);
+  store.syncFollowings([1, 2, 3, 4].map((m) => mkUp(m, `UP${m}`)));
+  const startTimes = [];
+  const crawler = mkCrawler({
+    store,
+    fetchUp: async (mid) => {
+      startTimes.push(Date.now());
+      return { videos: [{ bvid: 'BV' + mid, tags: ['x'], tname: '动画' }], errors: [] };
+    },
+  });
+  await crawler.run({ concurrency: 2, gapMs: 50 });
+  const sorted = [...startTimes].sort((a, b) => a - b);
+  const diffs = sorted.slice(1).map((t, idx) => t - sorted[idx]);
+  eq('P1-17 并发 2 抓取 4 个 UP 全部启动', sorted.length, 4);
+  // 真实时钟下 4 个 UP 之间有 3 个 >=50ms 全局槽位间隔（留 15ms Windows 定时器抖动余量）
+  ok('P1-17 并发 2 下任意相邻起点间隔均受全局 gapMs 节流（不再并发突刺）', diffs.every((d) => d >= 35));
+  ok('P1-17 并发 2 下总跨度 >= 135ms（不会因并发 2 缩水成 1 次间隔）', sorted[3] - sorted[0] >= 135);
+}
+
+/* ---------------- P1-18：stop() 必须立刻中断在途 UP，不等满 perUpTimeout ---------------- */
+{
+  const file = tmp();
+  const store = new Store(file);
+  store.syncFollowings([1, 2].map((m) => mkUp(m, `UP${m}`)));
+  let sawSignalAborted = false;
+  const crawler = mkCrawler({
+    store,
+    perUpTimeout: 30000,
+    fetchUp: async (_mid, opts) =>
+      new Promise(() => {
+        opts?.signal?.addEventListener('abort', () => {
+          sawSignalAborted = true;
+        });
+      }),
+  });
+  const t0 = Date.now();
+  const runP = crawler.run({ concurrency: 1 });
+  setTimeout(() => crawler.stop(), 25);
+  const st = await runP;
+  const elapsed = Date.now() - t0;
+  ok('P1-18 stop() 在 500ms 内立即中断挂起中的 UP', elapsed < 500);
+  eq('P1-18 停止后阶段为 stopped', st.phase, 'stopped');
+  eq('P1-18 被主动打断的 UP 不算失败', st.fail, 0);
+  ok('P1-18 中止信号传递到了 fetchUp', sawSignalAborted);
+  ok('P1-18 被打断的 UP 未落成 fail 状态', store.getUp(1).status !== 'fail');
 }
 
 {

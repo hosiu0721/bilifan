@@ -16,14 +16,44 @@ const TAG_COOLDOWN = 60000;
 
 export const TAG_LIMIT_BY_MODE = { lite: 2, standard: 5, full: 10 };
 
-function withTimeout(promise, ms) {
-  let timer;
+const SKIPPED = Symbol('skipped');
+
+/**
+ * 带真正取消语义的限速超时（P1-15）：
+ * 超时时 abort signal，不仅取消排队中的 limiter 任务（不再发出后续请求），
+ * 也把 signal 传给底层 fetch（AbortController 真断开连接），不再只靠 Promise.race 留僵尸请求。
+ */
+function runWithTimeout(limiter, fn, ms) {
+  const ac = new AbortController();
+  const makeErr = () => Object.assign(new Error(`请求超时（${ms}ms）`), { code: -995 });
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ac.abort();
+  }, ms);
+  const runP = Promise.resolve().then(() =>
+    limiter.run(
+      () => {
+        if (ac.signal.aborted) throw makeErr();
+        return fn(ac.signal);
+      },
+      { signal: ac.signal }
+    )
+  );
   return Promise.race([
-    promise,
+    runP,
     new Promise((_, rej) => {
-      timer = setTimeout(() => rej(Object.assign(new Error(`请求超时（${ms}ms）`), { code: -995 })), ms);
+      ac.signal.addEventListener('abort', () => rej(makeErr()), { once: true });
     }),
-  ]).finally(() => clearTimeout(timer));
+  ])
+    .catch((e) => {
+      if (timedOut) throw makeErr();
+      throw e;
+    })
+    .finally(() => {
+      clearTimeout(timer);
+      runP.catch(() => {});
+    });
 }
 
 /**
@@ -62,8 +92,9 @@ export function createUpFetcher(api, { budgetMs = DEFAULT_BUDGET, now = () => Da
         return null;
       }
       try {
-        const info = await withTimeout(
-          api.limiter.run(() => api.spaceVideosInfo(mid, order, { ps })),
+        const info = await runWithTimeout(
+          api.limiter,
+          (signal) => api.spaceVideosInfo(mid, order, { ps, signal }),
           PULL_TIMEOUT
         );
         const list = info.list ?? [];
@@ -161,12 +192,32 @@ export function createUpFetcher(api, { budgetMs = DEFAULT_BUDGET, now = () => Da
       await Promise.all(
         tagTargets.map(async (v) => {
           if (stopTags || outOfTime(1500)) return;
+          let counted = false;
           try {
-            v.tags = await api.limiter.run(() => withTimeout(api.videoTags(v.bvid), TAG_TIMEOUT));
+            // P1-16：在 limiter.run 释放槽位前同步更新熔断标志，确保下一个被唤醒的排队项立刻看到 stopTags
+            const tags = await runWithTimeout(
+              api.limiter,
+              async (signal) => {
+                if (stopTags || outOfTime(1500)) return SKIPPED;
+                try {
+                  return await api.videoTags(v.bvid, { signal });
+                } catch (e) {
+                  counted = true;
+                  tagFail += 1;
+                  if (tagFail >= TAG_FAIL_LIMIT) stopTags = true;
+                  throw e;
+                }
+              },
+              TAG_TIMEOUT
+            );
+            if (tags === SKIPPED) return;
+            v.tags = tags;
           } catch (e) {
             v.tags = [];
-            tagFail += 1;
-            if (tagFail >= TAG_FAIL_LIMIT) stopTags = true;
+            if (!counted) {
+              tagFail += 1;
+              if (tagFail >= TAG_FAIL_LIMIT) stopTags = true;
+            }
             errors.push({ bvid: v.bvid, code: e.code, message: `标签获取失败：${e.message}` });
           }
         })
@@ -192,14 +243,33 @@ export function createUpFetcher(api, { budgetMs = DEFAULT_BUDGET, now = () => Da
       await Promise.all(
         videos.map(async (v) => {
           if (stopTname || outOfTime(1500)) return;
+          let counted = false;
           try {
-            const info = await api.limiter.run(() => withTimeout(api.videoView(v.bvid), TAG_TIMEOUT));
+            const info = await runWithTimeout(
+              api.limiter,
+              async (signal) => {
+                if (stopTname || outOfTime(1500)) return SKIPPED;
+                try {
+                  return await api.videoView(v.bvid, { signal });
+                } catch (e) {
+                  counted = true;
+                  tnameFail += 1;
+                  tnameCode = tnameCode || e.code || -1;
+                  if (videos.length > 2) stopTname = true;
+                  throw e;
+                }
+              },
+              TAG_TIMEOUT
+            );
+            if (info === SKIPPED) return;
             if (info.tname) v.tname = info.tname;
           } catch (e) {
             // 以前这里是裸 catch，分区全空也查不出原因（实测 13250 个视频全空）
-            tnameFail += 1;
-            tnameCode = tnameCode || e.code || -1;
-            if (videos.length > 2) stopTname = true;
+            if (!counted) {
+              tnameFail += 1;
+              tnameCode = tnameCode || e.code || -1;
+              if (videos.length > 2) stopTname = true;
+            }
           }
         })
       );
@@ -247,8 +317,9 @@ export function createUpFetcher(api, { budgetMs = DEFAULT_BUDGET, now = () => Da
     // 发布时间只能从投稿列表拿（arc/search 的 created）
     if (plan.needPubdate && !outOfTime(3000)) {
       try {
-        const info = await withTimeout(
-          api.limiter.run(() => pullInfo(up.mid, 'pubdate', { ps: Math.max(target.wantVideos, 10) })),
+        const info = await runWithTimeout(
+          api.limiter,
+          (signal) => pullInfo(up.mid, 'pubdate', { ps: Math.max(target.wantVideos, 10), signal }),
           PULL_TIMEOUT
         );
         const list = info.list ?? [];
@@ -267,7 +338,7 @@ export function createUpFetcher(api, { budgetMs = DEFAULT_BUDGET, now = () => Da
     // 粉丝数：arc/search 的 card 经常拿不到（实测 1522 个全空），改用专门接口兜底
     if (plan.needFans && !api.fans?.has?.(String(up.mid)) && !outOfTime(2000)) {
       try {
-        await api.limiter.run(() => withTimeout(api.relationStat(up.mid), TAG_TIMEOUT));
+        await runWithTimeout(api.limiter, (signal) => api.relationStat(up.mid, { signal }), TAG_TIMEOUT);
         filled.info = true;
       } catch (e) {
         errors.push({ message: `补粉丝数失败：${e.message}`, code: e.code });
@@ -277,8 +348,9 @@ export function createUpFetcher(api, { budgetMs = DEFAULT_BUDGET, now = () => Da
     /* 1. 真正的历史热门池（lite 的热门取自最近 30 个，不可信） */
     if (plan.needList && !outOfTime(2500)) {
       try {
-        const info = await withTimeout(
-          api.limiter.run(() => pullInfo(up.mid, 'click', { ps: target.hotN })),
+        const info = await runWithTimeout(
+          api.limiter,
+          (signal) => pullInfo(up.mid, 'click', { ps: target.hotN, signal }),
           PULL_TIMEOUT
         );
         if (info.tids?.length) tids = info.tids;
@@ -303,12 +375,31 @@ export function createUpFetcher(api, { budgetMs = DEFAULT_BUDGET, now = () => Da
       await Promise.all(
         targets.map(async (v) => {
           if (stop || outOfTime(1500)) return;
+          let counted = false;
           try {
-            v.tags = await api.limiter.run(() => withTimeout(api.videoTags(v.bvid), TAG_TIMEOUT));
+            const tags = await runWithTimeout(
+              api.limiter,
+              async (signal) => {
+                if (stop || outOfTime(1500)) return SKIPPED;
+                try {
+                  return await api.videoTags(v.bvid, { signal });
+                } catch (e) {
+                  counted = true;
+                  tagFail += 1;
+                  if (tagFail >= TAG_FAIL_LIMIT) stop = true;
+                  throw e;
+                }
+              },
+              TAG_TIMEOUT
+            );
+            if (tags === SKIPPED) return;
+            v.tags = tags;
             filled.tags += 1;
           } catch (e) {
-            tagFail += 1;
-            if (tagFail >= TAG_FAIL_LIMIT) stop = true;
+            if (!counted) {
+              tagFail += 1;
+              if (tagFail >= TAG_FAIL_LIMIT) stop = true;
+            }
             errors.push({ bvid: v.bvid, code: e.code, message: `标签获取失败：${e.message}` });
           }
         })
@@ -324,16 +415,35 @@ export function createUpFetcher(api, { budgetMs = DEFAULT_BUDGET, now = () => Da
       await Promise.all(
         targets.map(async (v) => {
           if (stop || outOfTime(1500)) return;
+          let counted = false;
           try {
-            const info = await api.limiter.run(() => withTimeout(api.videoView(v.bvid), TAG_TIMEOUT));
+            const info = await runWithTimeout(
+              api.limiter,
+              async (signal) => {
+                if (stop || outOfTime(1500)) return SKIPPED;
+                try {
+                  return await api.videoView(v.bvid, { signal });
+                } catch (e) {
+                  counted = true;
+                  tnameFail += 1;
+                  tnameCode = tnameCode || e.code || -1;
+                  if (targets.length > 2) stop = true;
+                  throw e;
+                }
+              },
+              TAG_TIMEOUT
+            );
+            if (info === SKIPPED) return;
             if (info.tname) {
               v.tname = info.tname;
               filled.tname += 1;
             }
           } catch (e) {
-            tnameFail += 1;
-            tnameCode = tnameCode || e.code || -1;
-            if (targets.length > 2) stop = true;
+            if (!counted) {
+              tnameFail += 1;
+              tnameCode = tnameCode || e.code || -1;
+              if (targets.length > 2) stop = true;
+            }
           }
         })
       );

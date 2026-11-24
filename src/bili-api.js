@@ -129,39 +129,87 @@ export class BiliError extends Error {
   }
 }
 
-export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+export const sleep = (ms, signal) => {
+  if (!signal) return new Promise((r) => setTimeout(r, ms));
+  if (signal.aborted) return Promise.reject(new BiliError(-995, '请求已中止', ''));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new BiliError(-995, '请求已中止', ''));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+};
 
-/** 简单限速器：保证两次请求起点间隔 >= interval，并限制并发 */
+/** 简单限速器：保证两次请求起点间隔 >= interval，限制并发，支持通过 AbortSignal 取消排队项（P1-15） */
 export class Limiter {
   constructor({ interval = 300, concurrency = 2 } = {}) {
     this.interval = interval;
-    this.concurrency = concurrency;
+    this.concurrency = Math.max(1, Number(concurrency) || 1);
     this._last = 0;
     this._active = 0;
     this._queue = [];
   }
+  _drain() {
+    while (this._active < this.concurrency && this._queue.length > 0) {
+      const next = this._queue.shift();
+      if (next) next.resolve();
+    }
+  }
   setOptions({ interval, concurrency }) {
     if (interval != null) this.interval = interval;
-    if (concurrency != null) this.concurrency = concurrency;
+    if (concurrency != null) {
+      const prev = this.concurrency;
+      this.concurrency = Math.max(1, Number(concurrency) || 1);
+      // 提高并发上限时主动唤醒正在排队的等待者
+      if (this.concurrency > prev) this._drain();
+    }
   }
-  async run(fn) {
+  async run(fn, { signal } = {}) {
+    const abortErr = () => new BiliError(-995, '排队中的请求已中止', '');
+    if (signal?.aborted) throw abortErr();
+
     // 必须用 while 而不是 if：被唤醒之后要重新检查。
     // 唤醒者只是把 resolve 排进微任务队列，恢复执行时 _active 可能已经被
     // 另一个 run() 占回去了；不复查就直接 ++ 会让实际并发超过上限。
     while (this._active >= this.concurrency) {
-      await new Promise((res) => this._queue.push(res));
+      if (signal?.aborted) throw abortErr();
+      await new Promise((resolve, reject) => {
+        const entry = { resolve: null };
+        const onAbort = () => {
+          const idx = this._queue.indexOf(entry);
+          if (idx >= 0) this._queue.splice(idx, 1);
+          reject(abortErr());
+        };
+        entry.resolve = () => {
+          signal?.removeEventListener?.('abort', onAbort);
+          resolve();
+        };
+        if (signal) signal.addEventListener('abort', onAbort, { once: true });
+        this._queue.push(entry);
+      });
     }
+    if (signal?.aborted) {
+      this._drain();
+      throw abortErr();
+    }
+
     this._active++;
     try {
       const now = Date.now();
       const wait = Math.max(0, this._last + this.interval - now);
       this._last = now + wait;
-      if (wait > 0) await sleep(wait);
+      if (wait > 0) await sleep(wait, signal);
+      if (signal?.aborted) throw abortErr();
       return await fn();
     } finally {
       this._active--;
       const next = this._queue.shift();
-      if (next) next();
+      if (next) next.resolve();
     }
   }
 }
@@ -215,6 +263,7 @@ export class BiliApi {
     this.defaultTimeout = defaultTimeout ?? 15000;
     this._wbi = null;
     this._wbiAt = 0;
+    this._wbiPending = null;
     this.limiter = new Limiter();
   }
 
@@ -227,11 +276,16 @@ export class BiliApi {
    * 只靠 Promise.race 提前返回是不够的，底层 fetch 会一直占着连接，
    * 抓的 UP 越多死连接越多，新请求全排队 —— 表现就是「越抓越慢，最后卡死」。
    */
-  async _raw(path, { method = 'GET', body, timeout } = {}) {
+  async _raw(path, { method = 'GET', body, timeout, signal } = {}) {
     const ms = timeout ?? this.defaultTimeout;
+    if (signal?.aborted) {
+      throw new BiliError(-995, '请求已中止', path);
+    }
     const headers = { Accept: 'application/json, text/plain, */*' };
     const url = path.startsWith('http') ? path : API_HOST + path;
     const controller = new AbortController();
+    const onExtAbort = () => controller.abort();
+    if (signal) signal.addEventListener('abort', onExtAbort, { once: true });
     const timer = setTimeout(() => controller.abort(), ms);
 
     const init = { method, credentials: 'include', headers, signal: controller.signal };
@@ -252,6 +306,7 @@ export class BiliApi {
       throw new BiliError(-998, `网络错误：${e.message}`, path);
     } finally {
       clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onExtAbort);
     }
 
     let json;
@@ -265,33 +320,36 @@ export class BiliApi {
   }
 
   /** GET，带 WBI 与风控重试（超时不重试：预算已用满，重试只会更慢） */
-  async get(path, params = {}, { wbi = false, retry = 2, timeout } = {}) {
+  async get(path, params = {}, { wbi = false, retry = 2, timeout, signal } = {}) {
+    // P1-22：仅在明确命中 -352 后下一轮强制刷一次 WBI 密钥，避免单次 -352 重试刷 2 次 nav
+    let forceWbi = false;
     for (let attempt = 0; attempt <= retry; attempt++) {
       let url;
       if (wbi) {
-        const key = await this.wbiKeys(attempt > 0);
+        const key = await this.wbiKeys(forceWbi);
+        forceWbi = false;
         url = `${API_HOST}${path}?${signQuery(params, key.imgKey, key.subKey)}`;
       } else {
         url = `${API_HOST}${path}?${toQuery(params)}`;
       }
       try {
-        const json = await this._raw(url, { timeout });
+        const json = await this._raw(url, { timeout, signal });
         const code = json.code ?? -999;
         if (code === 0) return json.data;
         if (code === -352 && attempt < retry) {
-          await this.wbiKeys(true);
-          await sleep(400 + attempt * 600);
+          forceWbi = true;
+          await sleep(400 + attempt * 600, signal);
           continue;
         }
         if ((code === -412 || code === -799 || json.__status === 412) && attempt < retry) {
-          await sleep(2000 + attempt * 3000);
+          await sleep(2000 + attempt * 3000, signal);
           continue;
         }
         throw new BiliError(code, json.message, path);
       } catch (e) {
         if (e instanceof BiliError) throw e;
         if (attempt >= retry) throw new BiliError(-998, `网络错误：${e.message}`, path);
-        await sleep(1500);
+        await sleep(1500, signal);
       }
     }
     throw new BiliError(-999, '重试耗尽', path);
@@ -304,19 +362,28 @@ export class BiliApi {
     return json.data;
   }
 
-  /** WBI 密钥，缓存 10 分钟 */
+  /** WBI 密钥，缓存 10 分钟；并发刷新做 in-flight 去重，避免放大 nav 请求（P1-22） */
   async wbiKeys(force = false) {
     if (!force && this._wbi && Date.now() - this._wbiAt < 10 * 60 * 1000) return this._wbi;
-    const data = await this._raw(API_HOST + '/x/web-interface/nav', { timeout: 10000 });
-    const img = data?.data?.wbi_img?.img_url;
-    const sub = data?.data?.wbi_img?.sub_url;
-    if (!img || !sub) throw new BiliError(-997, '未能获取 WBI 密钥（nav 接口异常）', '/x/web-interface/nav');
-    this._wbi = {
-      imgKey: img.split('/').pop().split('.')[0],
-      subKey: sub.split('/').pop().split('.')[0],
-    };
-    this._wbiAt = Date.now();
-    return this._wbi;
+    if (this._wbiPending) return this._wbiPending;
+    const p = (async () => {
+      const data = await this._raw(API_HOST + '/x/web-interface/nav', { timeout: 10000 });
+      const img = data?.data?.wbi_img?.img_url;
+      const sub = data?.data?.wbi_img?.sub_url;
+      if (!img || !sub) throw new BiliError(-997, '未能获取 WBI 密钥（nav 接口异常）', '/x/web-interface/nav');
+      this._wbi = {
+        imgKey: img.split('/').pop().split('.')[0],
+        subKey: sub.split('/').pop().split('.')[0],
+      };
+      this._wbiAt = Date.now();
+      return this._wbi;
+    })();
+    this._wbiPending = p;
+    try {
+      return await p;
+    } finally {
+      if (this._wbiPending === p) this._wbiPending = null;
+    }
   }
 
   /** 当前登录账号信息 */
@@ -357,8 +424,8 @@ export class BiliApi {
    * @param {'pubdate'|'click'} order 最近发布 / 播放最高
    */
   /** 只查粉丝数（1 个请求），用于补全历史数据 */
-  async relationStat(mid) {
-    const data = await this.get('/x/relation/stat', { vmid: mid }, { timeout: 8000 });
+  async relationStat(mid, { signal } = {}) {
+    const data = await this.get('/x/relation/stat', { vmid: mid }, { timeout: 8000, signal });
     const fans = Number(data?.follower);
     if (Number.isFinite(fans)) this.fans.set(String(mid), fans);
     return { mid, fans: Number.isFinite(fans) ? fans : null };
@@ -375,11 +442,11 @@ export class BiliApi {
    *   count === 0 → 这个号确实没有视频
    *   count > 0 但 vlist 空 → 接口因为风控/登录态返回了空，可重试
    */
-  async spaceVideosInfo(mid, order = 'pubdate', { ps = 5, pn = 1 } = {}) {
+  async spaceVideosInfo(mid, order = 'pubdate', { ps = 5, pn = 1, signal } = {}) {
     const data = await this.get(
       '/x/space/wbi/arc/search',
       { mid, pn, ps, order, ...ARC_EXTRA },
-      { wbi: true, retry: 1, timeout: 7000 }
+      { wbi: true, retry: 1, timeout: 7000, signal }
     );
     const vlist = data?.list?.vlist ?? [];
     // B 站 arc/search 返回的发布时间字段是 created（不是 pubdate），取错会全是 0
@@ -406,14 +473,14 @@ export class BiliApi {
   }
 
   /** 视频真实标签（无需登录，风控较松） */
-  async videoTags(bvid) {
-    const data = await this.get('/x/tag/archive/tags', { bvid }, { retry: 0, timeout: 5000 });
+  async videoTags(bvid, { signal } = {}) {
+    const data = await this.get('/x/tag/archive/tags', { bvid }, { retry: 0, timeout: 5000, signal });
     return (data ?? []).map((t) => t.tag_name).filter(Boolean);
   }
 
   /** 视频详情（用于补分区 tname） */
-  async videoView(bvid) {
-    const data = await this.get('/x/web-interface/view', { bvid }, { retry: 0, timeout: 5000 });
+  async videoView(bvid, { signal } = {}) {
+    const data = await this.get('/x/web-interface/view', { bvid }, { retry: 0, timeout: 5000, signal });
     return { tname: data?.tname || '', tnameV2: data?.tname_v2 || '', view: data?.stat?.view ?? 0 };
   }
 

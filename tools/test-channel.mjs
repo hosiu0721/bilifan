@@ -335,6 +335,22 @@ function mkElectronChannel(handler, { url = 'https://www.bilibili.com/', support
   eq('N-25 Playwright Channel 并发 launch 只注入 1 次', injectCount, 1);
 }
 
+/* P1-18：ElectronChannel.call() 自带超时保护，且写命令超时不重放 */
+{
+  const { ch, calls } = mkElectronChannel(() => new Promise(() => {}));
+  const t0 = Date.now();
+  let err = null;
+  try {
+    await ch.call('setGroup', { fids: [1], tagid: 1 }, { timeout: 40 });
+  } catch (e) {
+    err = e;
+  }
+  const elapsed = Date.now() - t0;
+  eq('P1-18 ElectronChannel.call() 挂死后超时返回 -993', err?.code, -993);
+  ok('P1-18 超时在 400ms 内快速触发', elapsed < 400);
+  eq('P1-18 写命令超时仍遵守 canReplay 只调一次', calls.length, 1);
+}
+
 /* Electron 通道必须真的走隔离世界（N-16）
    这里 spawn 一次真实 Electron：把 evalInWorld 改回 executeJavaScript 会红。 */
 {

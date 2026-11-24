@@ -8,14 +8,30 @@
 
 const DEFAULT_COOLDOWN = 90_000;
 
-function withTimeout(promise, ms, message) {
+function withTimeout(promise, ms, message, signal) {
+  if (signal?.aborted) {
+    return Promise.reject(Object.assign(new Error('用户已停止'), { code: -991, aborted: true }));
+  }
   let timer;
-  return Promise.race([
-    promise,
+  let onAbort;
+  const guards = [
     new Promise((_, rej) => {
       timer = setTimeout(() => rej(Object.assign(new Error(message), { code: -992 })), ms);
     }),
-  ]).finally(() => clearTimeout(timer));
+  ];
+  if (signal) {
+    guards.push(
+      new Promise((_, rej) => {
+        onAbort = () => rej(Object.assign(new Error('用户已停止'), { code: -991, aborted: true }));
+        signal.addEventListener('abort', onAbort, { once: true });
+      })
+    );
+  }
+  return Promise.race([promise, ...guards]).finally(() => {
+    clearTimeout(timer);
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+    Promise.resolve(promise).catch(() => {});
+  });
 }
 
 export function createCrawler({
@@ -54,6 +70,7 @@ export function createCrawler({
   };
 
   let stopFlag = false;
+  let runAbort = null;
   let cursor = 0;
   let list = [];
 
@@ -69,6 +86,8 @@ export function createCrawler({
 
   function stop() {
     stopFlag = true;
+    // P1-18：立即中止在途等待与单 UP 调用，不再等满 perUpTimeout（60s）
+    runAbort?.abort();
     if (state.phase === 'crawling' || state.phase === 'cooling') state.phase = 'stopped';
     return snapshot();
   }
@@ -91,6 +110,24 @@ export function createCrawler({
     list = pending;
     cursor = 0;
     stopFlag = false;
+    runAbort = new AbortController();
+    const { signal } = runAbort;
+
+    const sleepAbortable = (ms) => {
+      if (stopFlag || signal.aborted) return Promise.resolve();
+      let onAbort;
+      const p = Promise.resolve(sleep(ms));
+      return Promise.race([
+        p,
+        new Promise((res) => {
+          onAbort = () => res();
+          signal.addEventListener('abort', onAbort, { once: true });
+        }),
+      ]).finally(() => {
+        if (onAbort) signal.removeEventListener('abort', onAbort);
+        p.catch(() => {});
+      });
+    };
 
     Object.assign(state, {
       running: pending.length > 0,
@@ -123,17 +160,35 @@ export function createCrawler({
     let consecutiveFail = 0;
     let aborted = false;
 
+    // P1-17：全局节流器，保证并发 worker 下任意两次 UP 抓取的起点间隔 >= gapMs，
+    // 避免 concurrency=2/3 把实际请求密度放大为 concurrency 倍
+    let nextSlotAt = null;
+    const waitGlobalGap = async () => {
+      if (!(gapMs > 0) || stopFlag) return;
+      const t = now();
+      if (nextSlotAt === null) {
+        nextSlotAt = t + gapMs;
+        return;
+      }
+      const wait = nextSlotAt > t ? nextSlotAt - t : 0;
+      nextSlotAt = Math.max(t, nextSlotAt) + gapMs;
+      if (wait > 0) await sleepAbortable(wait);
+    };
+
     const worker = async () => {
       while (!stopFlag) {
         if (state.coolingUntil > now()) {
           state.phase = 'cooling';
-          await sleep(500);
+          await sleepAbortable(500);
           continue;
         }
         if (state.phase === 'cooling') state.phase = 'crawling';
 
         const i = cursor++;
         if (i >= list.length) return;
+        await waitGlobalGap();
+        if (stopFlag) return;
+
         const item = list[i];
         const up = item.up;
         state.current = up.uname;
@@ -147,9 +202,10 @@ export function createCrawler({
             // 写回时把已有分片整个覆盖成 [] —— 一次全量补抓就把 13250 个视频清空了。
             const full = { ...up, videos: store.getVideos(up.mid) };
             const r = await withTimeout(
-              fillUp(full, item.plan, target),
+              fillUp(full, item.plan, target, { signal }),
               perUpTimeout,
-              `单个 UP 超过 ${Math.round(perUpTimeout / 1000)}s`
+              `单个 UP 超过 ${Math.round(perUpTimeout / 1000)}s`,
+              signal
             );
             store.saveUpVideos(up.mid, {
               ...r,
@@ -168,9 +224,11 @@ export function createCrawler({
                 recentN: target.recentN,
                 hotN: target.hotN,
                 withTname: target.withTname,
+                signal,
               }),
               perUpTimeout,
-              `单个 UP 超过 ${Math.round(perUpTimeout / 1000)}s`
+              `单个 UP 超过 ${Math.round(perUpTimeout / 1000)}s`,
+              signal
             );
             store.saveUpVideos(up.mid, {
               ...r,
@@ -185,6 +243,8 @@ export function createCrawler({
             consecutiveFail = 0;
           }
         } catch (e) {
+          // 用户主动停止打断的在途 UP 不算失败，保持待抓态留待下次续跑（P1-18）
+          if (e?.aborted || (stopFlag && e?.code === -991)) return;
           state.fail += 1;
           consecutiveFail += 1;
           state.lastError = `${up.uname}：${e.message}`;
@@ -207,6 +267,7 @@ export function createCrawler({
           } else if (consecutiveFail >= maxConsecutiveFail) {
             aborted = true;
             stopFlag = true;
+            runAbort.abort();
             state.phase = 'aborted';
             log(`连续 ${consecutiveFail} 次失败，已停止：${e.message}`);
           }
@@ -218,12 +279,11 @@ export function createCrawler({
             store.flush?.();
           } catch {}
         }
-        // gapMs 是真正的降频：并发只决定同时在跑几个，间隔才决定请求密度
-        if (gapMs > 0 && !stopFlag) await sleep(gapMs);
       }
     };
 
     await Promise.all(Array.from({ length: state.concurrency }, worker));
+    runAbort = null;
 
     try {
       store.flush?.();

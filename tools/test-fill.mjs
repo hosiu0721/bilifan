@@ -4,6 +4,7 @@
 // 导致「按粉丝数排序」没法用。改用专门的 /x/relation/stat 兜底。
 
 import { createUpFetcher } from '../src/fetch-up.js';
+import { Limiter } from '../src/bili-api.js';
 
 let pass = 0;
 let fail = 0;
@@ -285,6 +286,37 @@ function listApi({ count, list = [], throws } = {}) {
   }
   ok('P1-6 一次 count=0 + 一次 count 缺失不得判成 no-upload', !!err);
   eq('P1-6 count 缺失回退错误码 -996', err?.code, -996);
+}
+
+/* ---------------- P1-16：stopTags / stopTname 熔断必须拦住已排队的后续任务 ---------------- */
+{
+  let tagCalls = 0;
+  let viewCalls = 0;
+  const vids = Array.from({ length: 8 }, (_, i) => ({
+    bvid: `BV${i + 1}`,
+    title: `视频 ${i + 1}`,
+    play: 100 + i,
+    created: 1790000000,
+    pic: '',
+    tname: '',
+  }));
+  const api = {
+    limiter: new Limiter({ interval: 0, concurrency: 1 }),
+    async spaceVideosInfo() {
+      return { list: vids, count: vids.length };
+    },
+    async videoTags() {
+      tagCalls += 1;
+      throw Object.assign(new Error('tag banned'), { code: -412 });
+    },
+    async videoView() {
+      viewCalls += 1;
+      throw Object.assign(new Error('view banned'), { code: -412 });
+    },
+  };
+  await createUpFetcher(api)(704, { mode: 'full', tagLimit: 8, withTname: true });
+  eq('P1-16 标签连续失败 3 次即熔断，不再执行队列里剩余 5 个', tagCalls, 3);
+  eq('P1-16 分区失败即熔断，不再执行队列里剩余 7 个', viewCalls, 1);
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

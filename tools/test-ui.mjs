@@ -11,6 +11,7 @@ import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseCategories } from '../src/classify.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(join(ROOT, 'app', 'package.json'));
@@ -154,10 +155,63 @@ try {
   // 刷新页面后仍然存在（不是只改了内存）
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => (document.querySelector('#cacheStat')?.textContent || '').includes('UP'), { timeout: 20000 });
+  // P1-28⑤：恢复会话且已有分类标准时，第 4 步（结果与写回）必须已解锁，不能始终锁死
+  await page.waitForFunction(() => !document.querySelectorAll('.step')[3]?.disabled, { timeout: 10000 });
+  eq('P1-28⑤ 恢复会话后第 4 步已解锁', await page.$eval('.step[data-step="4"]', (el) => el.disabled), false);
+
   const res2 = await (await fetch(`${BASE}/api/results?threshold=0.01&multi=true&goneMode=group`)).json();
   const two = res2.data.results.find((r) => r.mid === 1);
   ok('刷新后归属仍在（已落库）', two.categories.includes('音乐'));
   ok('标记为手动', two.manual === true);
+
+  /* ---------- 用例 3.5：常用模板渲染可用 + 分类解析与共享引擎一致 + refreshResults 失败不静默（P1-27 / P1-28） ---------- */
+  // P1-28①：切到「常用模板」标签页，点选 2 个模板并点击生成
+  await page.click('.step[data-step="3"]');
+  await page.click('#modeTabs .tab[data-mode="preset"]');
+  const presetCount = await page.$$eval('#presetChips .chip', (els) => els.length);
+  ok('P1-28① 常用模板标签页已渲染内置模板（>=10 个）', presetCount >= 10);
+  eq('P1-28① 未选模板时生成按钮禁用', await page.$eval('#btnUsePresets', (el) => el.disabled), true);
+  await page.click('#presetChips .chip[data-preset="游戏"]');
+  await page.click('#presetChips .chip[data-preset="音乐"]');
+  eq('P1-28① 选中模板后生成按钮可用', await page.$eval('#btnUsePresets', (el) => el.disabled), false);
+  await page.click('#btnUsePresets');
+  const afterPresetInput = await page.$eval('#catInput', (el) => el.value);
+  ok('P1-28① 点生成后切回手动页并填入选中模板', afterPresetInput.includes('游戏:') && afterPresetInput.includes('音乐:'));
+
+  // P1-27：中文冒号 / 竖线 / 斜杠 / 分号 / 注释行 / 重名去重，两端解析结果必须完全一致
+  const tricky = [
+    '# 注释行不能当分类',
+    '// 双斜杠注释也忽略',
+    '游戏：单机|攻略, 实况、原神',
+    '音乐: 翻唱/原创曲;钢琴；演奏',
+    '游戏: 重复分类应去重',
+  ].join('\n');
+  await page.evaluate((txt) => {
+    const t = document.querySelector('#catInput');
+    t.value = txt;
+    t.dispatchEvent(new Event('input', { bubbles: true }));
+  }, tricky);
+  const previewCats = await page.$$eval('#catPreview .cat-mini', (els) => els.map((e) => e.childNodes[0].textContent.trim()));
+  eq('P1-27 前端实时预览过滤注释并去重', previewCats, ['游戏', '音乐']);
+  await page.click('#btnClassify');
+  await page.waitForFunction(() => document.querySelector('.panel.is-active')?.id === 'panel-4', { timeout: 20000 });
+  const statusAfterTricky = await (await fetch(`${BASE}/api/status`)).json();
+  eq('P1-27 桌面端落库分类与 src/classify.js:parseCategories 完全一致', statusAfterTricky.data.categories, parseCategories(tricky));
+
+  // P1-28②：/api/results 报错时 doClassify 不能静默切第 4 步报 0/0
+  await page.click('.step[data-step="3"]');
+  await page.route('**/api/results*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ ok: false, error: { code: -1, message: '模拟结果接口异常' } }),
+    });
+  });
+  await page.click('#btnClassify');
+  await page.waitForTimeout(400);
+  eq('P1-28② refreshResults 失败时停留在第 3 步不误跳', await page.$eval('.panel.is-active', (el) => el.id), 'panel-3');
+  ok('P1-28② 界面弹出错误提示而非「分类完成：0/0」', (await page.textContent('#toast')).includes('模拟结果接口异常'));
+  await page.unroute('**/api/results*');
 
   /* ---------- 用例 4：写回抽屉预览联动 / 特别关注文案 / 失败后按钮恢复（P1-8 / P1-9 / P1-11） ---------- */
   // 先跑一次分类让 state.results 非空

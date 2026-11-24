@@ -24,6 +24,7 @@ const loadSrc = (f) => import(pathToFileURL(join(SRC_DIR, f)).href);
 
 const { collectFollowings } = await loadSrc('paginate.js');
 const { parseCategories, classifyAll, groupResults } = await loadSrc('classify.js');
+const { PRESETS } = await loadSrc('dict.js');
 const { extractCandidates, categoriesFromSelection } = await loadSrc('tagpool.js');
 const { buildWritePlan, finalize, chunk, MAX_GROUPS } = await loadSrc('plan.js');
 const { planAll, normalizeTarget } = await loadSrc('workplan.js');
@@ -480,6 +481,8 @@ const routes = {
     crawl: crawler.snapshot(),
     channel: channelState,
     categories: store.getCategories(),
+    // 常用模板从共享 src/dict.js 下发，避免桌面端与扩展端双份维护（P1-28①）
+    presets: PRESETS,
     // 迁移失败的会话里视频列表是空的，UI 要能提示「别写回」（P1-1 残留⑤）
     migrateError: store.migrateError ?? null,
   }),

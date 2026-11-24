@@ -29,6 +29,7 @@ const MAX_NAME_LEN = 16;
 
 const state = {
   status: null,
+  presets: [],
   results: [],
   groups: [],
   categories: [],
@@ -38,6 +39,13 @@ const state = {
   merges: new Map(), // 候选 from → 目标分类 to
   currentGroup: '__all__',
   pollTimer: null,
+  tidsTimer: null,
+  tidsStarting: false,
+  classifying: false,
+  refetchAllRunning: false,
+  undoRunning: false,
+  dataReqId: 0,
+  saveCatChain: Promise.resolve(),
   page: 1,
   pageSize: 50,
   sort: 'conf',
@@ -293,18 +301,67 @@ async function startCrawl() {
 
 /* ============================ 分类标准 ============================ */
 
+/** 与 src/classify.js:norm 保持一致，供实时预览解析使用（P1-27） */
+function normCat(s) {
+  return String(s ?? '')
+    .toLowerCase()
+    .replace(/[\uff01-\uff5e]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/[\s\u3000]+/g, '')
+    .replace(/[·・,，.。!！?？:：;；'"“”‘’()（）[\]【】<>《》~～\-_—+*/\\|&%$#@^`]/g, '');
+}
+
+/**
+ * 与 src/classify.js:parseCategories 保持完全一致（P1-27）：
+ * 认中英文冒号、按 /[,，、/|;；]+/ 切词、支持 # / // 注释、名称截断 ≤16 字并去重。
+ * 提交分类时直接把原文交给服务端 src/classify.js:parseCategories，预览与落库完全同源。
+ */
 function parseManual(text) {
-  return String(text || '')
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .map((l) => {
-      const idx = l.indexOf(':');
-      const name = (idx >= 0 ? l.slice(0, idx) : l).trim();
-      const kws = idx >= 0 ? l.slice(idx + 1).split(/[,，、\s]+/).map((x) => x.trim()).filter(Boolean) : [];
-      return { name, keywords: kws.length ? kws : [name] };
-    })
-    .filter((c) => c.name);
+  const out = [];
+  const seen = new Set();
+  for (const rawLine of String(text ?? '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#') || line.startsWith('//')) continue;
+    const m = line.split(/[:：]/);
+    const name = (m.length > 1 ? m[0] : line).trim().slice(0, MAX_NAME_LEN);
+    if (!name) continue;
+    const key = normCat(name);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const kwRaw = m.length > 1 ? m.slice(1).join(':') : name;
+    const keywords = kwRaw
+      .split(/[,，、/|;；]+/)
+      .map((s) => s.trim())
+      .filter((s) => s && normCat(s));
+    out.push({ name, keywords: keywords.length ? [...new Set(keywords)] : [name] });
+  }
+  return out;
+}
+
+/** 渲染「常用模板」标签页（数据源来自服务端 src/dict.js:PRESETS，P1-28①） */
+function renderPresetChips() {
+  const box = $('#presetChips');
+  if (!box) return;
+  const presets = state.presets ?? [];
+  if (!presets.length) {
+    box.innerHTML = '<span class="muted">暂无可用模板</span>';
+    if ($('#btnUsePresets')) $('#btnUsePresets').disabled = true;
+    return;
+  }
+  box.innerHTML = presets
+    .map(
+      (p) =>
+        `<button class="chip" data-preset="${esc(p.name)}">${esc(p.name)} <small>${p.keywords.length} 词</small></button>`
+    )
+    .join('');
+  if ($('#btnUsePresets')) $('#btnUsePresets').disabled = true;
+}
+
+function useSelectedPresets() {
+  const chosenNames = new Set($$('#presetChips .chip.on').map((el) => el.dataset.preset));
+  const picked = (state.presets ?? []).filter((p) => chosenNames.has(p.name));
+  if (!picked.length) return toast('请先点选至少一个模板', 'err');
+  fillManual(picked);
+  toast(`已应用 ${picked.length} 个模板`);
 }
 
 /**
@@ -485,27 +542,37 @@ function switchMode(mode) {
 }
 
 async function doClassify() {
-  const cats = parseManual($('#catInput').value);
+  if (state.classifying) return;
+  const rawText = $('#catInput').value;
+  const cats = parseManual(rawText);
   if (!cats.length) return toast('请先定义至少一个分类', 'err');
+  state.classifying = true;
+  const btn = $('#btnClassify');
+  if (btn) btn.disabled = true;
   try {
-    await api('/api/categories', { categories: cats });
+    // 直接传原文给服务端 src/classify.js:parseCategories，保证双端解析单一事实源（P1-27）
+    await api('/api/categories', { categories: rawText });
     await api('/api/classify', {
       threshold: Number($('#threshold').value) / 100,
       multi: $('#multiLabel').checked,
     });
-    await refreshResults();
+    // P1-28②：显式抛出 refreshResults 错误，失败时绝不静默切到第 4 步报 0/0
+    await refreshResults({ silent: false });
     goStep(4);
     const okCount = state.results.filter((r) => r.status === 'ok').length;
     log(`分类完成：${okCount}/${state.results.length} 已归类`, 'ok');
     toast(`分类完成：${okCount}/${state.results.length}`);
   } catch (e) {
     toast(e.message, 'err');
+  } finally {
+    state.classifying = false;
+    if (btn) btn.disabled = !state.status?.stats?.withVideos;
   }
 }
 
 /* ============================ 结果 ============================ */
 
-async function refreshResults() {
+async function refreshResults({ silent = true } = {}) {
   try {
     const r = await api(
       `/api/results?threshold=${Number($('#threshold')?.value ?? 30) / 100}&multi=${$('#multiLabel')?.checked ?? true}&goneMode=${state.goneMode}`
@@ -514,20 +581,37 @@ async function refreshResults() {
     state.groups = r.groups;
     state.categories = r.categories;
     renderResults();
+    // P1-28⑤：结果可用时即解锁第 4 步（恢复会话后可直接进结果/写回页）
+    if (state.results.length && $$('.step')[3]) $$('.step')[3].disabled = false;
+    return true;
   } catch (e) {
-    // 没有分类时忽略
+    if (!silent) throw e;
+    if (!/还没有分类标准/.test(e.message)) {
+      console.warn('[results] 刷新结果失败：' + e.message);
+    }
+    return false;
   }
 }
 
-/** 保存某个 UP 的分类集合（空数组 = 恢复算法结果） */
-async function saveCats(mid, list) {
-  try {
-    await api('/api/assignment', { mid, categories: list });
-    await refreshResults();
-    toast(list.length ? `已设为 ${list.join(' / ')}` : '已恢复为算法结果');
-  } catch (e) {
-    toast(e.message, 'err');
-  }
+/**
+ * 串行更新某个 UP 的分类集合（空数组 = 恢复算法结果，P1-28⑦）。
+ * 传 updater 函数在轮到自己执行时读取最新 state.results，避免连点同一卡片基于旧快照互相覆盖（lost update）。
+ */
+function saveCats(mid, listOrUpdater) {
+  state.saveCatChain = state.saveCatChain
+    .catch(() => {})
+    .then(async () => {
+      try {
+        const cur = state.results.find((r) => r.mid === mid)?.categories ?? [];
+        const nextList = typeof listOrUpdater === 'function' ? listOrUpdater(cur) : listOrUpdater;
+        await api('/api/assignment', { mid, categories: nextList });
+        await refreshResults({ silent: false });
+        toast(nextList.length ? `已设为 ${nextList.join(' / ')}` : '已恢复为算法结果');
+      } catch (e) {
+        toast(e.message, 'err');
+      }
+    });
+  return state.saveCatChain;
 }
 
 function renderResults() {
@@ -723,30 +807,40 @@ function renderPager(pages, total) {
  * 风控保护（和 crawler 一致）：每个之间留间隔，连续失败就停，不硬着头皮发。
  */
 async function refetchAllEmpty() {
+  // P1-28④：入口立即上锁并禁按钮，防止翻页收集期间连点并行拉起多轮批量重抓
+  if (state.refetchAllRunning) return;
   const btn = $('#btnDataRefetchAll');
+  const refreshBtn = $('#btnDataRefresh');
   const filter = state.dataFilter;
   const q = $('#dataSearch').value.trim();
 
-  // 先把命中的 mid 全取出来（接口分页，逐页收集）
-  const mids = [];
-  for (let p = 1; p <= 20; p++) {
-    const r = await api('/api/data/list', { filter, q, page: p, pageSize: 200 });
-    mids.push(...r.items.map((u) => u.mid));
-    if (p >= r.pages) break;
-  }
-  if (!mids.length) return toast('没有需要重抓的 UP', 'err');
+  state.refetchAllRunning = true;
+  if (btn) btn.disabled = true;
+  if (refreshBtn) refreshBtn.disabled = true;
 
-  btn.disabled = true;
-  $('#btnDataRefresh').disabled = true;
   let saved = 0;
   let stillEmpty = 0;
   let failed = 0;
   let streak = 0;
   let halted = '';
+  let ranAny = false;
 
   try {
+    // 先把命中的 mid 全取出来（接口分页，逐页收集）
+    const mids = [];
+    for (let p = 1; p <= 20; p++) {
+      const r = await api('/api/data/list', { filter, q, page: p, pageSize: 200 });
+      mids.push(...r.items.map((u) => u.mid));
+      if (p >= r.pages) break;
+    }
+    if (!mids.length) {
+      toast('没有需要重抓的 UP', 'err');
+      return;
+    }
+
+    ranAny = true;
     for (let i = 0; i < mids.length; i++) {
-      btn.textContent = `重抓中 ${i + 1}/${mids.length}`;
+      if (btn) btn.textContent = `重抓中 ${i + 1}/${mids.length}`;
       try {
         const r = await api('/api/data/refetch', { mid: mids[i] });
         if (r.videoCount) saved += 1;
@@ -775,15 +869,22 @@ async function refetchAllEmpty() {
     log(halted ? `${summary}。${halted}` : summary, halted ? 'err' : saved ? 'ok' : 'dim');
     if (halted) toast(halted, 'err');
     else toast(`重抓完成：救回 ${saved} 个`);
+  } catch (e) {
+    toast(e.message, 'err');
   } finally {
-    btn.disabled = false;
-    $('#btnDataRefresh').disabled = false;
-    btn.textContent = '批量重新抓取';
-    await loadData(1);
+    state.refetchAllRunning = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '批量重新抓取';
+    }
+    if (refreshBtn) refreshBtn.disabled = false;
+    if (ranAny) await loadData(1);
   }
 }
 
 async function loadData(page) {
+  // P1-28⑦：请求序号防过期响应覆盖新筛选/新搜索结果
+  const reqId = ++state.dataReqId;
   try {
     const r = await api('/api/data/list', {
       filter: state.dataFilter,
@@ -791,10 +892,12 @@ async function loadData(page) {
       page: page ?? state.dataPage,
       pageSize: 50,
     });
+    if (reqId !== state.dataReqId) return;
     state.dataPage = r.page;
     state.dataResult = r;
     renderDataList(r);
   } catch (e) {
+    if (reqId !== state.dataReqId) return;
     $('#dataList').innerHTML = `<div class="empty">${esc(e.message)}</div>`;
   }
 }
@@ -1189,6 +1292,7 @@ async function runWriteback() {
 }
 
 async function undoWriteback() {
+  if (state.undoRunning) return;
   const n = state.wbUndoCount ?? 0;
   if (!n) return;
   const ok = window.confirm(
@@ -1198,6 +1302,7 @@ async function undoWriteback() {
   );
   if (!ok) return;
 
+  state.undoRunning = true;
   const btn = $('#wbUndo');
   if (btn) {
     btn.disabled = true;
@@ -1227,6 +1332,8 @@ async function undoWriteback() {
     wbLog(`× 撤销失败：${e.message}`, 'err');
     toast(e.message, 'err');
     refreshUndoButton(n);
+  } finally {
+    state.undoRunning = false;
   }
 }
 
@@ -1419,9 +1526,11 @@ function bindEvents() {
     }
     refetchAllEmpty();
   });
-  // 补分区：每个 UP 一次请求，只补没有的，中途可停
+  // 补分区：每个 UP 一次请求，只补没有的，中途可停（全局单实例轮询 + 并发锁，P1-28④）
   $('#btnFillTids').addEventListener('click', async () => {
-    const m = $('#btnFillTids').textContent.match(/\d+/);
+    if (state.tidsStarting || state.tidsTimer) return;
+    const btn = $('#btnFillTids');
+    const m = btn.textContent.match(/\d+/);
     const n = Number(m ? m[0] : 0);
     if (!n) return;
     const mins = Math.max(1, Math.ceil((n * 0.9) / 60));
@@ -1432,16 +1541,31 @@ function bindEvents() {
         `· 中途可以停，已补好的会保留\n\n继续吗？`
     );
     if (!ok) return;
+    state.tidsStarting = true;
+    btn.disabled = true;
     try {
       await api('/api/tids/fill', {});
       toast('已开始补分区，进度显示在按钮右侧');
-      const timer = setInterval(async () => {
+      clearInterval(state.tidsTimer);
+      state.tidsTimer = setInterval(async () => {
         const running = await pollTids();
-        if (!running) clearInterval(timer);
+        if (!running) {
+          clearInterval(state.tidsTimer);
+          state.tidsTimer = null;
+          btn.disabled = false;
+        }
       }, 1200);
-      pollTids();
+      const running = await pollTids();
+      if (!running) {
+        clearInterval(state.tidsTimer);
+        state.tidsTimer = null;
+        btn.disabled = false;
+      }
     } catch (e) {
       toast(e.message, 'err');
+      btn.disabled = false;
+    } finally {
+      state.tidsStarting = false;
     }
   });
 
@@ -1473,8 +1597,16 @@ function bindEvents() {
 
   $('#btnFetch').addEventListener('click', startCrawl);
   $('#btnStop').addEventListener('click', async () => {
-    await api('/api/crawl/stop', {});
-    toast('已请求停止');
+    const btn = $('#btnStop');
+    btn.disabled = true;
+    try {
+      await api('/api/crawl/stop', {});
+      toast('已请求停止');
+    } catch (e) {
+      toast(e.message, 'err');
+    } finally {
+      btn.disabled = false;
+    }
   });
 
   $$('.step').forEach((s) =>
@@ -1537,6 +1669,7 @@ function bindEvents() {
     chip.classList.toggle('on');
     $('#btnUsePresets').disabled = !$$('#presetChips .chip.on').length;
   });
+  $('#btnUsePresets').addEventListener('click', useSelectedPresets);
 
   $('#threshold').addEventListener('input', () => {
     $('#thresholdVal').textContent = (Number($('#threshold').value) / 100).toFixed(2);
@@ -1589,14 +1722,13 @@ function bindEvents() {
     list.classList.toggle('open');
     toggle.textContent = list.classList.contains('open') ? '收起视频 ▴' : `命中 ${list.children.length} 个视频 ▾`;
   });
-  // 加入分类
+  // 加入分类（传 updater 读最新状态，防快速连点 lost update，P1-28⑦）
   $('#cards').addEventListener('change', async (e) => {
     const sel = e.target.closest('.cat-add');
     if (!sel || !sel.value) return;
     const mid = Number(sel.dataset.mid);
     const cat = sel.value;
-    const cur = state.results.find((r) => r.mid === mid)?.categories ?? [];
-    await saveCats(mid, [...cur, cat]);
+    await saveCats(mid, (cur) => (cur.includes(cat) ? cur : [...cur, cat]));
   });
 
   // 移出分类 / 恢复算法结果
@@ -1605,14 +1737,13 @@ function bindEvents() {
     if (x) {
       e.stopPropagation();
       const mid = Number(x.dataset.mid);
-      const cur = state.results.find((r) => r.mid === mid)?.categories ?? [];
-      await saveCats(mid, cur.filter((c) => c !== x.dataset.cat));
+      const targetCat = x.dataset.cat;
+      await saveCats(mid, (cur) => cur.filter((c) => c !== targetCat));
       return;
     }
     const reset = e.target.closest('[data-reset]');
     if (reset) {
       await saveCats(Number(reset.dataset.reset), []);
-      toast('已恢复为算法结果');
     }
   });
 
@@ -1706,6 +1837,8 @@ function bindEvents() {
   renderCategoryPreview();
   renderCandChips();
   await refreshStatus();
+  state.presets = state.status?.presets ?? [];
+  renderPresetChips();
 
   // 恢复上次的分类标准
   if (state.status?.categories?.length) {
@@ -1725,5 +1858,7 @@ function bindEvents() {
     $$('.step')[2].disabled = false; // 分类标准
     $('#btnClassify').disabled = false;
   }
-  if (state.status?.categories?.length) await refreshResults();
+  if (state.status?.categories?.length) {
+    await refreshResults({ silent: true });
+  }
 })();

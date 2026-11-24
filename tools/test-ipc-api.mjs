@@ -284,6 +284,14 @@ await handleApi('/api/categories', {
   eq('P1-14 crawl 放行强制重抓哨兵 ttlHours=-1', validateCrawlParams({ ttlHours: -1 }).ttlHours, -1);
   eq('P1-14 空白 gapMs 按缺省处理而非 0', validateCrawlParams({ gapMs: '   ' }).gapMs, undefined);
   await expectErr('P1-14 crawl/plan 同样校验非法参数', () => handleApi('/api/crawl/plan', { mode: 'turbo', ttlHours: -99, limit: 'bad' }), /mode|ttlHours|limit/);
+  // N-26：/api/crawl/plan 正常路径必须返回 target / scope / stats / sample（不能抛 ReferenceError: scope is not defined）
+  const planDefault = await handleApi('/api/crawl/plan', {});
+  eq('N-26 crawl/plan 默认入参返回 scope=auto', planDefault.scope, 'auto');
+  eq('N-26 crawl/plan 默认入参返回 target.mode=standard', planDefault.target?.mode, 'standard');
+  ok('N-26 crawl/plan 默认入参返回 stats 与 sample 数组', typeof planDefault.stats?.total === 'number' && Array.isArray(planDefault.sample));
+  const planExplicit = await handleApi('/api/crawl/plan', { mode: 'full', scope: 'all', ttlHours: -1, limit: 2 });
+  eq('N-26 crawl/plan 显式入参原样回传 scope 与 mode', [planExplicit.scope, planExplicit.target?.mode], ['all', 'full']);
+  eq('N-26 crawl/plan limit=2 生效', planExplicit.sample.length, 2);
 
   await expectErr('P1-14 data/refetch 拒绝非法 mid', () => handleApi('/api/data/refetch', { mid: 'bad' }), /mid/);
   await expectErr('P1-14 tids/fill 拒绝负数 gapMs', () => handleApi('/api/tids/fill', { gapMs: -1 }), /gapMs/);

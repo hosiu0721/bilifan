@@ -710,7 +710,7 @@ const routes = {
     const plan = planAll(store.listUps(), target, { ttlHours: p.ttlHours, limit: p.limit, scope: p.scope });
     return {
       target,
-      scope,
+      scope: p.scope,
       stats: plan.stats,
       sample: plan.items.slice(0, 5).map((i) => ({ uname: i.up.uname, action: i.plan.action, reason: i.plan.reason })),
     };

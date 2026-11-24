@@ -303,22 +303,59 @@ function send(res, code, body, type = 'application/json; charset=utf-8') {
   res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
 }
 
-function readBody(req) {
+const MAX_BODY_BYTES = 4 * 1024 * 1024; // 4 MiB（按字节计，防多字节 UTF-8 低估，P1-26）
+
+/**
+ * 读取 JSON 请求体（导出供单测，P1-26）：
+ *   1. 按 Content-Length 预检超限即拒绝并 destroy 连接；
+ *   2. 按 Buffer 字节数累计，超限立刻 req.destroy()，不再继续拼接内存。
+ */
+export function readBody(req, maxBytes = MAX_BODY_BYTES, { destroyOnLimit = true } = {}) {
   return new Promise((resolve, reject) => {
-    let raw = '';
-    req.on('data', (c) => {
-      raw += c;
-      if (raw.length > 4e6) reject(new Error('请求体过大'));
+    const rejectLimit = () => {
+      req.pause?.();
+      if (destroyOnLimit) req.destroy?.();
+      return Object.assign(new Error('请求体过大'), { status: 413, code: 413 });
+    };
+
+    const clHeader = req.headers?.['content-length'];
+    if (clHeader !== undefined) {
+      const cl = Number(clHeader);
+      if (Number.isFinite(cl) && cl > maxBytes) {
+        return reject(rejectLimit());
+      }
+    }
+
+    const chunks = [];
+    let bytes = 0;
+    let settled = false;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+
+    req.on('data', (chunk) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+      bytes += buf.length;
+      if (bytes > maxBytes) {
+        fail(rejectLimit());
+        return;
+      }
+      chunks.push(buf);
     });
     req.on('end', () => {
-      if (!raw) return resolve({});
+      if (settled) return;
+      settled = true;
+      if (!bytes) return resolve({});
       try {
-        resolve(JSON.parse(raw));
+        resolve(JSON.parse(Buffer.concat(chunks, bytes).toString('utf8')));
       } catch {
         reject(new Error('请求体不是合法 JSON'));
       }
     });
-    req.on('error', reject);
+    req.on('error', (err) => fail(err));
   });
 }
 
@@ -1198,12 +1235,17 @@ const server = http.createServer(async (req, res) => {
 
     const started = Date.now();
     try {
-      const body = req.method === 'POST' ? await readBody(req) : Object.fromEntries(url.searchParams);
+      const body = req.method === 'POST' ? await readBody(req, MAX_BODY_BYTES, { destroyOnLimit: false }) : Object.fromEntries(url.searchParams);
       const data = await handler(body);
       log(`${key} ${Date.now() - started}ms`);
       return send(res, 200, { ok: true, data });
     } catch (e) {
       log(`${key} 失败：${e.message}`);
+      if (e.status === 413) {
+        res.setHeader('Connection', 'close');
+        res.once('finish', () => req.destroy());
+        return send(res, 413, { ok: false, error: { code: 413, message: e.message } });
+      }
       return send(res, 200, { ok: false, error: { code: e.code ?? -1, message: e.message } });
     }
   }
@@ -1255,6 +1297,15 @@ export function crawlSnapshot() {
     return crawler.snapshot();
   } catch {
     return null;
+  }
+}
+
+/** 异常兜底同步落盘：避免崩溃时丢掉 800ms 防抖窗口内的新增进度与分片（P1-25） */
+export function emergencyFlush() {
+  try {
+    return store.flush();
+  } catch {
+    return { ok: false, reason: 'flush_failed' };
   }
 }
 

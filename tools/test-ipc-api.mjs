@@ -4,7 +4,8 @@
 // IPC 把整串当路径去匹配路由 → 一条都匹配不上 → 返回「未知接口」，
 // 表现为「点分类没反应」。HTTP 模式因为先解析了 URL 所以不会暴露这个问题。
 
-import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
+import { EventEmitter } from 'node:events';
+import { mkdtempSync, writeFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -45,6 +46,8 @@ const {
   createChannelMemo,
   channelMemo,
   handleSigint,
+  readBody,
+  emergencyFlush,
 } = await import(pathToFileURL(join(ROOT, 'app', 'server.js')).href);
 
 let pass = 0;
@@ -497,6 +500,61 @@ await handleApi('/api/categories', {
     exitCalls += 1;
   });
   eq('P1-21 SIGINT 重入只执行一次收尾', exitCalls, 1);
+}
+
+/* P1-26：readBody 按字节计费、Content-Length 预检、超限立刻 destroy */
+{
+  const mkReq = (headers = {}) => {
+    const req = new EventEmitter();
+    req.headers = headers;
+    req.destroyed = false;
+    req.destroy = () => {
+      req.destroyed = true;
+    };
+    return req;
+  };
+
+  // 1) Content-Length 超限预检立刻 reject + destroy
+  const req1 = mkReq({ 'content-length': '200' });
+  let err1 = null;
+  try {
+    await readBody(req1, 100);
+  } catch (e) {
+    err1 = e;
+  }
+  eq('P1-26 Content-Length 超限返回 413', err1?.status, 413);
+  eq('P1-26 Content-Length 超限立即 destroy 连接', req1.destroyed, true);
+
+  // 2) 多字节 UTF-8 流式超限：40 个汉字仅 40 字符但占 120 字节 > 100 字节上限
+  const req2 = mkReq();
+  const p2 = readBody(req2, 100);
+  req2.emit('data', Buffer.from(JSON.stringify({ s: '中'.repeat(40) }), 'utf8'));
+  let err2 = null;
+  try {
+    await p2;
+  } catch (e) {
+    err2 = e;
+  }
+  eq('P1-26 多字节 UTF-8 按字节超限返回 413', err2?.status, 413);
+  eq('P1-26 流式超限立即 destroy 不继续拼接', req2.destroyed, true);
+
+  // 3) 合法 UTF-8 正常解析
+  const req3 = mkReq();
+  const p3 = readBody(req3, 1024);
+  const raw3 = Buffer.from(JSON.stringify({ name: '中文分类' }), 'utf8');
+  req3.emit('data', raw3.subarray(0, 7));
+  req3.emit('data', raw3.subarray(7));
+  req3.emit('end');
+  eq('P1-26 多块 UTF-8 正常拼装解析', await p3, { name: '中文分类' });
+}
+
+/* P1-25：emergencyFlush 立即同步落盘 */
+{
+  await handleApi('/api/assignment', { mid: 3, categories: ['音乐'] });
+  const r = emergencyFlush();
+  eq('P1-25 emergencyFlush 返回成功', r?.ok, true);
+  const disk = JSON.parse(readFileSync(join(dataDir, 'db.json'), 'utf8'));
+  eq('P1-25 emergencyFlush 后磁盘立即包含最新归属', disk.assignments?.['3'], ['音乐']);
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

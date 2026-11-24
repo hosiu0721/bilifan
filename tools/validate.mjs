@@ -267,5 +267,12 @@ ok('无硬编码密钥', !/SESSDATA\s*=\s*['"][A-Za-z0-9%]/.test(wb + read('src/
   ok('app/ 没有指向 ../src/ 的模块路径', bad.length === 0, bad.join(', '));
 }
 
+/* ---------- Electron 主进程结构护栏（P1-24 / P1-25） ---------- */
+{
+  const mainSrc = read('app/electron/main.js');
+  ok('P1-24 IPC handler 注册带单次守卫（防 macOS activate 重复注册）', /let ipcRegistered = false/.test(mainSrc) && /if \(!ipcRegistered\)/.test(mainSrc));
+  ok('P1-25 主进程异常兜底触发 emergencyFlush', /uncaughtException[\s\S]{0,160}emergencyFlush/.test(mainSrc));
+}
+
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 if (fail) process.exit(1);

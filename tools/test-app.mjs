@@ -583,5 +583,35 @@ function makeCtl() {
   eq('新库版本号正确', s4.data.schemaVersion, SCHEMA_VERSION);
 }
 
+/* ---------------- P1-25：抓取每 10 个 UP 主动 flush，且结束时立即落盘 ---------------- */
+{
+  const file = tmp();
+  // 把防抖拉大到 60s，确保只有主动 flush 才会落盘
+  const store = new Store(file, { saveDelay: 60000 });
+  const mids = Array.from({ length: 12 }, (_, i) => i + 1);
+  store.syncFollowings(mids.map((m) => mkUp(m, `UP${m}`)));
+
+  let flushCount = 0;
+  const origFlush = store.flush.bind(store);
+  store.flush = () => {
+    flushCount += 1;
+    return origFlush();
+  };
+
+  const ctl = makeCtl();
+  const crawler = mkCrawler({
+    store,
+    sleep: ctl.sleep,
+    now: ctl.now,
+    fetchUp: async (mid) => ({ videos: [{ bvid: 'BV' + mid, tags: ['游戏'], tname: '' }], errors: [] }),
+  });
+
+  await crawler.run({ concurrency: 1 });
+  ok('P1-25 抓取 12 个 UP 至少触发 2 次主动 flush（第 10 个 + 结束）', flushCount >= 2);
+  const onDisk = JSON.parse(readFileSync(file, 'utf8'));
+  eq('P1-25 磁盘 db.json 已落盘全部 12 个 UP 进度', Object.values(onDisk.ups).filter((u) => u.videoCount === 1).length, 12);
+  clearTimeout(store._timer);
+}
+
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 if (fail) process.exit(1);

@@ -89,9 +89,12 @@ function setupLogging() {
       };
     }
     process.on('uncaughtException', (e) => {
+      // 崩溃前同步冲刷 800ms 防抖窗口内尚未落盘的进度与分片（P1-25）
+      serverHandle?.emergencyFlush?.();
       console.error('未捕获异常', e);
     });
     process.on('unhandledRejection', (e) => {
+      serverHandle?.emergencyFlush?.();
       console.error('未处理的 Promise 拒绝', e);
     });
     console.log('日志文件：' + file);
@@ -102,21 +105,48 @@ function setupLogging() {
   }
 }
 
-async function boot() {
-  // 桌面版走 IPC，不开 HTTP 端口：避免被系统代理/防火墙拦掉，也少一个监听面
-  process.env.BF_NO_LISTEN = '1';
-  process.env.BF_DATA = DATA_DIR;
+/** 服务与 IPC 只初始化一次：macOS activate 重建窗口时绝不能二次调用 ipcMain.handle（P1-24） */
+let serverInitPromise = null;
+let ipcRegistered = false;
 
-  const mod = await import('../server.js');
-  serverHandle = mod;
-  // ready 现在会 reject（端口被占用等）。再叠一道超时兜底：
-  // 之前它只 resolve 不 reject，一旦不 resolve 这里就永久挂起，
-  // 窗口永远建不出来，用户看到的就是「双击没反应」
-  await Promise.race([
-    mod.ready,
-    new Promise((_, reject) => setTimeout(() => reject(new Error('服务启动超时（15 秒）')), 15000)),
-  ]);
+async function ensureServerAndIpc() {
+  if (!serverInitPromise) {
+    serverInitPromise = (async () => {
+      // 桌面版走 IPC，不开 HTTP 端口：避免被系统代理/防火墙拦掉，也少一个监听面
+      process.env.BF_NO_LISTEN = '1';
+      process.env.BF_DATA = DATA_DIR;
 
+      const mod = await import('../server.js');
+      serverHandle = mod;
+      // ready 现在会 reject（端口被占用等）。再叠一道超时兜底：
+      // 之前它只 resolve 不 reject，一旦不 resolve 这里就永久挂起，
+      // 窗口永远建不出来，用户看到的就是「双击没反应」
+      let bootTimer;
+      try {
+        await Promise.race([
+          mod.ready,
+          new Promise((_, reject) => {
+            bootTimer = setTimeout(() => reject(new Error('服务启动超时（15 秒）')), 15000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(bootTimer);
+      }
+
+      if (!ipcRegistered) {
+        ipcRegistered = true;
+        registerIpcHandlers(mod);
+      }
+      return mod;
+    })().catch((e) => {
+      serverInitPromise = null;
+      throw e;
+    });
+  }
+  return serverInitPromise;
+}
+
+function registerIpcHandlers(mod) {
   const { ipcMain } = electron;
   ipcMain.handle('api', async (_e, path, body) => {
     const t0 = Date.now();
@@ -133,7 +163,6 @@ async function boot() {
   });
 
   const fs = require('node:fs/promises');
-  const { dialog } = electron;
 
   // 导出走原生保存对话框：数据不经过渲染进程，20MB 也不卡
   ipcMain.handle('export-data', async () => {
@@ -218,6 +247,14 @@ async function boot() {
     }, 250);
     return { ok: true };
   });
+}
+
+async function boot() {
+  await ensureServerAndIpc();
+  if (mainWin && !mainWin.isDestroyed()) {
+    mainWin.focus();
+    return mainWin;
+  }
 
   const win = new BrowserWindow({
     width: 1400,
@@ -388,7 +425,9 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) boot();
+    if (BrowserWindow.getAllWindows().length === 0) {
+      boot().catch((e) => console.error('activate 重建窗口失败', e));
+    }
   });
 
   // 有隐藏的通道窗口，不能只靠 window-all-closed 判断退出

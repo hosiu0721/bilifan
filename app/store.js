@@ -203,9 +203,16 @@ export class Store {
     renameSync(tmp, target);
   }
 
+  /** 清空视频分片内存缓存：传 mid 清单个，不传清全部（P1-7） */
+  invalidateVideosCache(mid) {
+    if (mid == null) this._videos.clear();
+    else this._videos.delete(Number(mid));
+  }
+
   /**
    * 取某个 UP 的视频（懒加载 + 缓存）。
-   * 分片丢了但主库说有视频时，就地降级成"待重抓"，绝不让上层拿到空数组还以为数据完好。
+   * 分片丢了但主库说有视频时，就地降级成"待重抓"且**不缓存空数组**（P1-7）：
+   * 磁盘分片被恢复后，无需重启即可重新读到并自动清除 videosMissing。
    */
   getVideos(mid) {
     const id = Number(mid);
@@ -213,6 +220,7 @@ export class Store {
     if (cached) return cached;
 
     let list = [];
+    let readFailed = false;
     try {
       const f = this.videoFile(id);
       if (existsSync(f)) {
@@ -220,6 +228,7 @@ export class Store {
         if (Array.isArray(parsed)) list = parsed;
       }
     } catch (e) {
+      readFailed = true;
       console.warn(`[store] 读取 ${id} 的视频分片失败：${e.message}`);
     }
 
@@ -228,6 +237,20 @@ export class Store {
       console.warn(`[store] ${id} 的视频分片缺失（元数据记 ${up.videoCount} 个），已标记为待重抓`);
       Object.assign(up, summarizeVideos([]), { videosMissing: true, status: 'fail' });
       up.error = '视频分片丢失，需要重抓';
+      this.touch();
+      // 降级时不把 [] 写入 _videos，分片恢复后下次读取即可生效（P1-7）
+      return list;
+    }
+    if (readFailed || (!list.length && up?.videosMissing)) {
+      return list;
+    }
+    if (list.length && up?.videosMissing) {
+      // 曾经降级过，现在磁盘分片已恢复：同步回填摘要并清掉缺失标记
+      Object.assign(up, summarizeVideos(list), { videosMissing: false });
+      if (up.status === 'fail' && up.error === '视频分片丢失，需要重抓') {
+        up.status = 'ok';
+        up.error = '';
+      }
       this.touch();
     }
     this._videos.set(id, list);

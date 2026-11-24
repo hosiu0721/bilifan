@@ -212,6 +212,12 @@ export function createCrawler({
           }
         }
         state.done += 1;
+        // 每 10 个 UP 主动落盘一次：防进程异常崩溃丢掉防抖窗口内的分片与进度（P1-25）
+        if (state.done % 10 === 0) {
+          try {
+            store.flush?.();
+          } catch {}
+        }
         // gapMs 是真正的降频：并发只决定同时在跑几个，间隔才决定请求密度
         if (gapMs > 0 && !stopFlag) await sleep(gapMs);
       }
@@ -219,6 +225,9 @@ export function createCrawler({
 
     await Promise.all(Array.from({ length: state.concurrency }, worker));
 
+    try {
+      store.flush?.();
+    } catch {}
     state.running = false;
     state.finishedAt = now();
     if (!aborted) state.phase = stopFlag ? 'stopped' : 'done';

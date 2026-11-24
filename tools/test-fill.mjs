@@ -228,5 +228,64 @@ function listApi({ count, list = [], throws } = {}) {
   ok('成功时不留错误', !r.errors.some((e) => /分区补齐失败|补分区失败/.test(e.message)));
 }
 
+/* ---------------- P1-6：一次成功(count=0) + 一次失败/超时/count缺失 不能误判成 no-upload ---------------- */
+{
+  // pubdate 返回 count=0，click 超时 -995
+  const api = {
+    limiter: { run: (fn) => fn() },
+    async spaceVideosInfo(_mid, order) {
+      if (order === 'pubdate') return { list: [], count: 0 };
+      throw Object.assign(new Error('请求超时'), { code: -995 });
+    },
+  };
+  let err = null;
+  try {
+    await createUpFetcher(api)(701, { mode: 'standard' });
+  } catch (e) {
+    err = e;
+  }
+  ok('P1-6 一次成功 + 一次超时不得判成 no-upload（必须抛错）', !!err);
+  eq('P1-6 保留超时错误码 -995', err?.code, -995);
+  ok('P1-6 保留 errors 详情', Array.isArray(err?.errors) && err.errors.length === 1);
+}
+
+{
+  // pubdate 返回 count=0，click 返回风控 -412
+  const api = {
+    limiter: { run: (fn) => fn() },
+    async spaceVideosInfo(_mid, order) {
+      if (order === 'pubdate') return { list: [], count: 0 };
+      throw Object.assign(new Error('request was banned'), { code: -412 });
+    },
+  };
+  let err = null;
+  try {
+    await createUpFetcher(api)(702, { mode: 'standard' });
+  } catch (e) {
+    err = e;
+  }
+  ok('P1-6 一次成功 + 一次风控不得判成 no-upload', !!err);
+  eq('P1-6 保留风控错误码 -412', err?.code, -412);
+}
+
+{
+  // pubdate 返回 count=0，click 返回 count=null（未给总数）
+  const api = {
+    limiter: { run: (fn) => fn() },
+    async spaceVideosInfo(_mid, order) {
+      if (order === 'pubdate') return { list: [], count: 0 };
+      return { list: [], count: null };
+    },
+  };
+  let err = null;
+  try {
+    await createUpFetcher(api)(703, { mode: 'standard' });
+  } catch (e) {
+    err = e;
+  }
+  ok('P1-6 一次 count=0 + 一次 count 缺失不得判成 no-upload', !!err);
+  eq('P1-6 count 缺失回退错误码 -996', err?.code, -996);
+}
+
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 if (fail) process.exit(1);

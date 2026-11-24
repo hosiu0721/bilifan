@@ -278,6 +278,30 @@ try {
   eq('Sec-Fetch-Site: cross-site 被拒', (await raw({ headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 403);
   eq('Sec-Fetch-Site: same-origin 放行', (await raw({ headers: { 'Sec-Fetch-Site': 'same-origin' } })).status, 200);
 
+  // P1-26：HTTP 请求体超 4MiB 预检直接返回 413（不写爆内存）
+  const tooBigStatus = await new Promise((resolve) => {
+    const u = new URL(BASE);
+    const rq = http.request(
+      {
+        host: u.hostname,
+        port: u.port,
+        path: '/api/categories',
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': String(5 * 1024 * 1024),
+        },
+      },
+      (res) => {
+        res.resume();
+        resolve(res.statusCode);
+      }
+    );
+    rq.on('error', () => resolve(0));
+    rq.end();
+  });
+  eq('P1-26 Content-Length 超 4MiB 被拒（真实 HTTP 413）', tooBigStatus, 413);
+
   // 写接口只认 POST：GET 必须 405，而不是落到路由表里 404 或被误加 GET 版本
   eq('GET 写接口被拒', (await fetch(BASE + '/api/writeback/apply')).status, 405);
   eq('GET 分类接口被拒', (await fetch(BASE + '/api/categories')).status, 405);

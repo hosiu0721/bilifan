@@ -495,5 +495,39 @@ const mkVideo = (i, extra = {}) => ({
   ok('EISDIR 直接抛出', /EISDIR/.test(err3?.message ?? ''));
 }
 
+{
+  // P1-7：分片缺失降级后不缓存 []，磁盘恢复分片无需重启即可自动读出并清掉 videosMissing
+  const d = dir();
+  const file = join(d, 'db.json');
+  const s = new Store(file, { saveDelay: 999999 });
+  s.syncFollowings([{ mid: 701, uname: '恢复测试', face: '', sign: '', tag: [] }]);
+  s.saveUpVideos(701, { videos: [mkVideo(1), mkVideo(2)] });
+  s.flush();
+
+  // 模拟重启后分片被外部误删
+  const s2 = new Store(file, { saveDelay: 999999 });
+  const shardPath = s2.videoFile(701);
+  const savedRaw = readFileSync(shardPath, 'utf8');
+  rmSync(shardPath, { force: true });
+
+  eq('P1-7 分片缺失时返回空数组', s2.getVideos(701), []);
+  eq('P1-7 标记为 videosMissing', s2.getUp(701).videosMissing, true);
+  eq('P1-7 降级后不把空数组缓存进 _videos', s2._videos.has(701), false);
+
+  // 磁盘分片恢复后，同一 Store 实例无需重启即可读回
+  writeFileSync(shardPath, savedRaw, 'utf8');
+  const recovered = s2.getVideos(701);
+  eq('P1-7 恢复分片后无需重启即可读出 2 个视频', recovered.length, 2);
+  eq('P1-7 恢复后自动清除 videosMissing', s2.getUp(701).videosMissing, false);
+  eq('P1-7 恢复后摘要 videoCount 与状态复原', [s2.getUp(701).videoCount, s2.getUp(701).status], [2, 'ok']);
+
+  // invalidateVideosCache 能清掉已缓存分片重新读盘
+  writeFileSync(shardPath, JSON.stringify([mkVideo(1), mkVideo(2), mkVideo(3)]), 'utf8');
+  s2.invalidateVideosCache(701);
+  eq('P1-7 invalidateVideosCache 清缓存后重新读盘', s2.getVideos(701).length, 3);
+  clearTimeout(s._timer);
+  clearTimeout(s2._timer);
+}
+
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 if (fail) process.exit(1);

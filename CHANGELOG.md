@@ -5,6 +5,30 @@
 - **桌面版** `app/package.json` → 决定 `releases/` 目录名
 - **插件版** `manifest.json` → 影响扩展商店的升级判断，只能增不能减
 
+## 桌面版 0.6.23 / 插件版 1.5.7 — 2026-11-26
+
+### 全量 P1 清零、N-13~N-27 收口、高价值 P2 清理与核心模块化
+
+**① 审查残留与 P1 全部收口（28/28 P1 清零）**
+- **数据准确性与落盘安全（P1-3 / P1-6 / P1-7 / P1-24 / P1-25 / P1-26 / N-20~N-26）**：
+  - 关注列表缓存命中校验有限 `ts`、非空重建列表且命中缓存时不提前拉起数据通道；`arc/search` 仅在全部拉取 `count===0` 且无错误/超时时判 `no-upload`；分片缺失不缓存空数组、磁盘恢复后自动恢复；主进程 IPC 注册加单次守卫与异常兜底 `emergencyFlush()`；HTTP 请求体按 UTF-8 字节 4 MiB 限流并返回 `413`。
+- **写回链路与并发竞态（P1-8~P1-14 / P1-19~P1-23）**：
+  - 写回抽屉改选下拉时实时重算新建数/移动数/特别关注计数与 `canRun`，统一特别关注「一并写回、撤销不自动恢复」文案，失败后复位确认框不卡死；严格校验抓取与写回入参（支持默认分组 `0`）；通道单例与 `launch` 并发去重、补分区同步临界区、`SIGINT` 判空收尾与窗口 `hardReset` 关闭竞态修复。
+- **抓取限速、WBI 与桌面端 UI（P1-15~P1-18 / P1-22 / P1-27 / P1-28 / 阶段 35~36）**：
+  - `Limiter` 与底层 `fetch` 接入真实 `AbortSignal` 取消，标签/分区熔断内检，全局 `waitGlobalGap` 节流，`crawler.stop()` 立即中止在途任务；WBI 冷启动与 `-352` 并发刷新去重；双端分类解析完全同源；桌面版修复常用模板页、空库同会话 `renderStats()` 动态解锁与 `fetchUp` 跨进程剥离 `signal`。
+- **双端一致性与 N-27（P1-5 / P1-10 / P1-12 / P1-13 / N-27）**：
+  - 扩展端写回计划接入 `primaryOf` 一对一裁决、风控码统一收口到 `src/retry-policy.js`、撤销接入共享 `runUndo`/`countUndoable`/`pruneUndoLog`；导入与重分类通过 `pruneInvalidAssignments` 保留合法手动归属并清理失效项（含空分类集边界）。
+
+**② 高价值 P2 清理（P2-2~P2-5 / P2-8 / P2-9 / P2-11~P2-12 / P2-15~P2-18 / P2-20~P2-22）**
+- 纯函数修复：`normalizeUp` 先过滤无效视频再判 `status`、`videoStatsOf` 兼容字符串数字、`planAll` `mids` 统一转 `Number`、`mergeBundle` 初始化 `updatedAssignments` 且兼容仅含 `total` 的 `followings`。
+- 安全与健壮性：`readCookie` 保护裸 `%` 字符不抛 `URIError`；`helper.js` / `inpage.js` 使用 `Object.hasOwn` 防原型属性查表并校验 `sender`；`background.js` 收窄通道域至 `www`/`space`；`serveStatic` 改用 `path.relative` 边界防目录穿越；双端 CSV 导出防公式注入并释放 Blob URL；双端 toast 管理内层隐藏定时器；扩展版补齐 `[hidden]` 规则、对齐软上限文案并在清缓存时同步清理 `bf_undo`；桌面端转义 `errorCode`。
+
+**③ 工程瘦身与模块化重构**
+- 清理 1,549 个历史临时脚本与测试快照（~26 MB），统一业务规则单一出处（`parseOrigTag`、`TAG_LIMIT_BY_MODE`、`RISK_CODES`、`MAX_GROUPS`/`MAX_NAME_LEN`）。
+- 拆分 3 个超 50 KB 核心文件为职责清晰的 ≤ 17 KB 模块：`app/server.js`（4 个模块）、`app/ui/app.js`（6 个模块）、`ui/workbench.js`（6 个模块）；安装 `.git/hooks/pre-commit`（`tools/check-file-size.mjs`）文件体积护栏并新建精简 `AGENTS.md`。
+
+**验证**：全量 18 个脚本 **1,257 通过 / 0 失败**；桌面版 `0.6.23` 真打包探针（`app.asar` 模块图 + 服务初始化）通过。
+
 ## 桌面版 0.6.22 — 2026-11-23（插件版无变化）
 
 ### A 批四条：缓存、合并、孤儿分片、备份排序

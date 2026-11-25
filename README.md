@@ -13,7 +13,7 @@ node_modules/  releases/  dist/  build/  data/  *.zip
 **提交规范**：`类型: 简述`，类型用 feat / fix / refactor / docs / chore。
 
 ```bash
-git add -A
+git add <改动文件>
 git commit -m "fix: 空间链接改为 /upload/video"
 ```
 
@@ -44,7 +44,7 @@ git revert <commit>               # 撤销某次提交
 **两条纪律**：
 
 1. **抓取与分类逻辑只写在 `src/`**，两端只做壳。
-   现在共享的是：`bili-api` / `fetch-up` / `classify` / `tagpool` / `plan` / `paginate` / `dict` / `portable`。
+   现在共享的是：`bili-api` / `fetch-up` / `classify` / `tagpool` / `plan` / `paginate` / `dict` / `portable` / `workplan` / `writeback-flow` / `retry-policy`。
    改这些文件必须两边都验证（`tools/` 下的测试覆盖引擎本身）。
 2. **数据默认永久保存，换强度只补缺口**。判定逻辑在 `src/workplan.js`，两端共用：
    没抓过的全抓，抓过的只补「目标强度要求但本地缺」的标签/分区/热门池。
@@ -265,19 +265,25 @@ Chrome / Edge 浏览器扩展（Manifest V3），纯本地运行，不上传任�
 ```
 manifest.json          扩展清单（MV3）
 src/
-  bili-api.js          B站接口封装：WBI 签名、限流、风控重试、分组写入
+  bili-api.js          B站接口封装：WBI 签名、限流、AbortController 超时、分组写入
+  fetch-up.js          单个 UP 的视频与标签抓取（预算内带数据返回）
   helper.js            数据通道（内容脚本，跑在 bilibili 页面里）
   background.js        调度层：维护通道页、转发请求、超时自愈
   paginate.js          关注列表翻页：去重 + 停滞检测 + 页级重试（纯函数）
   classify.js          加权分类引擎（纯函数）
   tagpool.js           候选标签自动提取（纯函数）
   plan.js              写回计划：分组上限/分批/特别关注（纯函数，可单测）
+  writeback-flow.js    写回与撤销执行流程（双端共用，写命令绝不重放）
+  retry-policy.js      风控码与重放策略单一出处（canReplay / isRiskCode）
+  workplan.js          增量补抓与抓取范围规划（纯函数）
+  portable.js          数据包导入导出、归属清理与 tag 解析（schema: bilifan/1）
   dict.js              13 个分区模板 + 同义词表 + 停用词表
 ui/
-  workbench.html/css/js   三栏工作台
-  popup.html/js           工具栏弹窗
+  workbench.html/css   三栏工作台界面
+  workbench.js + wb-*.js  工作台模块（核心/缓存/抓取/分类/写回）
+  popup.html/js        工具栏弹窗
 icons/                 图标（脚本生成）
-tools/                 测试与构建脚本
+tools/                 测试、静态护栏、打包探针与体积钩子脚本
 ```
 
 ### 为什么要「数据通道页」
@@ -289,16 +295,16 @@ B 站接口启用了 WBI 签名与风控校验，扩展页面直接跨站请求�
 ## 开发与测试
 
 ```bash
-node tools/validate.mjs        # manifest 完整性 + DOM 引用一致性 + ../src 护栏（38 项）
-node tools/test-api.mjs        # WBI 签名 + 限流 + 请求中止（70 项）
+node tools/validate.mjs        # manifest 完整性 + DOM 引用一致性 + ../src 护栏（59 项）
+node tools/test-api.mjs        # WBI 签名 + 限流取消 + 请求中止（81 项）
 node tools/test-classify.mjs   # 解析/归属唯一性/打分/两级候选（96 项）
 node tools/test-plan.mjs       # 写回计划：分组上限、分批、特别关注（54 项）
 node tools/test-paginate.mjs   # 翻页去重、重复数据不停机、中途取消（29 项）
-node tools/smoke.mjs           # 端到端：真实 HTML + 真实模块 + 假数据（55 项）
+node tools/smoke.mjs           # 端到端：真实 HTML + 真实模块 + 假数据（66 项）
 node tools/make-icons.mjs      # 重新生成图标
 ```
 
-完整 **18 个脚本 / 1005 条断言**（含桌面版的 store、通道、IPC、UI 测试）以及每个脚本的依赖要求，见 **[docs/接手说明.md](docs/接手说明.md)**。
+完整 **18 个脚本 / 1257 条断言**（含桌面版的 store、通道、IPC、UI 测试）以及每个脚本的依赖要求，见 **[docs/接手说明.md](docs/接手说明.md)**。
 
 `smoke.mjs` 需要 jsdom，但它**不在** `app/package.json` 的依赖里。解析顺序：仓库内 `app/node_modules` → 环境变量 `JSDOM_DIR` → 旧开发机全局路径；三者都没有会 exit 2 并打印怎么装。补一个即可：`npm --prefix app i -D jsdom`。
 其中「单个请求永久挂死不能拖垮整条流程」是回归用例，对应曾经的卡死问题。

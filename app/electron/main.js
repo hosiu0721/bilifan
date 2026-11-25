@@ -11,9 +11,11 @@ import { createRequire } from 'node:module';
 // 用 require 拿 electron：ESM 具名导入在不同版本/运行方式下并不可靠
 const require = createRequire(import.meta.url);
 const electron = require('electron');
-const { app, BrowserWindow, Menu, shell, dialog } = electron;
+const { app, BrowserWindow, Menu, shell, dialog, Tray, nativeImage } = electron;
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ICONS_DIR } from '../paths.js';
+import { runSmoke, runSmokeClassify } from './smoke-runner.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = join(__dirname, '..');
@@ -31,12 +33,105 @@ try {
 const DATA_DIR = process.env.BF_DATA || (app.isPackaged ? join(app.getPath('userData'), 'data') : join(APP_ROOT, '..', 'data'));
 
 let mainWin = null;
+let tray = null;
 let serverHandle = null;
 /** 已经进入退出流程：close/before-quit 看到它就放行，避免重入 */
 let quitting = false;
 
+const hasTray = () => Boolean(tray && !tray.isDestroyed());
+
+/** 唤醒主窗口：兼容最小化与 hide() 到托盘两种隐藏状态（P0-8） */
+function showMainWindow() {
+  if (!mainWin || mainWin.isDestroyed()) return;
+  if (mainWin.isMinimized()) mainWin.restore();
+  mainWin.show();
+  mainWin.focus();
+}
+
+/** 拼装后台任务状态说明：供关窗三选一与托盘退出二次确认复用（P0-8） */
+function buildTaskDetail(st, { forTrayQuit = false } = {}) {
+  const parts = [];
+  if (st?.writebackBusy) {
+    const op = st.writebackKind === 'undo' ? '撤销分组' : '写回分组';
+    parts.push(`正在${op}（退出前会等待当前批次返回并落盘撤销记录，最多 3 秒）`);
+  }
+  if (st?.running) {
+    parts.push(`正在抓取视频（${st.done ?? 0}/${st.total ?? 0}，已抓完的进度会自动保存）`);
+  }
+  if (st?.tidsRunning) {
+    parts.push(`正在补抓分区（${st.tidsDone ?? 0}/${st.tidsTotal ?? 0}，已补完的进度会自动保存）`);
+  }
+  if (!parts.length) {
+    return forTrayQuit
+      ? '当前没有后台任务，确定要彻底退出吗？'
+      : hasTray()
+        ? '可最小化到系统托盘后台常驻，或彻底退出程序。'
+        : '退出后需要重新打开才能继续使用。';
+  }
+  const head = parts.join('\n');
+  return forTrayQuit
+    ? `${head}\n\n现在退出会中断剩余任务，确定要彻底退出吗？`
+    : hasTray()
+      ? `${head}\n\n建议选择「最小化到托盘（后台继续）」，彻底退出会中断剩余任务。`
+      : `${head}\n\n退出会中断剩余任务，退出前会自动保存已完成进度。`;
+}
+
+/** 托盘右键「退出程序」：空闲直退，有后台任务则二次确认（P0-8） */
+function requestQuitFromTray() {
+  if (quitting) return;
+  const st = serverHandle?.crawlSnapshot?.();
+  if (!st?.anyRunning) {
+    quitForReal();
+    return;
+  }
+  const opts = {
+    type: 'warning',
+    buttons: ['彻底退出', '继续后台运行'],
+    defaultId: 1,
+    cancelId: 1,
+    title: '确认退出',
+    message: '后台仍有任务正在运行，确定要中断并退出吗？',
+    detail: buildTaskDetail(st, { forTrayQuit: true }),
+  };
+  const choice =
+    mainWin && !mainWin.isDestroyed() && mainWin.isVisible()
+      ? dialog.showMessageBoxSync(mainWin, opts)
+      : dialog.showMessageBoxSync(opts);
+  if (choice === 0) quitForReal();
+}
+
+/** 创建系统托盘：图标缺失或系统异常时自动降级为 tray=null，防止出现无法唤醒的幽灵进程（P0-8） */
+function ensureTray() {
+  if (SMOKE || SMOKE_CLASSIFY || hasTray()) return tray;
+  try {
+    const iconPath = join(ICONS_DIR, 'icon32.png');
+    const img = nativeImage.createFromPath(iconPath);
+    if (img.isEmpty()) {
+      console.warn(`[tray] 图标加载为空，降级为无托盘退出模式：${iconPath}`);
+      tray = null;
+      return null;
+    }
+    tray = new Tray(img);
+    tray.setToolTip('B站关注整理器');
+    tray.on('click', showMainWindow);
+    tray.on('double-click', showMainWindow);
+    tray.setContextMenu(
+      Menu.buildFromTemplate([
+        { label: '显示主窗口', click: showMainWindow },
+        { type: 'separator' },
+        { label: '退出程序', click: requestQuitFromTray },
+      ])
+    );
+    return tray;
+  } catch (e) {
+    console.warn('[tray] 创建托盘失败，降级为无托盘退出模式：', e?.message || String(e));
+    tray = null;
+    return null;
+  }
+}
+
 /**
- * 真正的退出：先停抓取、落盘、关通道，再强退。
+ * 真正的退出：先禁用并隐藏主窗（消除 3 秒收尾期误触），再停抓取/补分区、等写回落盘、关通道、毁托盘、强退。
  * 用 app.exit 而不是 app.quit —— quit 会再触发一遍 before-quit，
  * 而异步收尾在这条链路上没法保证执行完。
  */
@@ -44,7 +139,15 @@ async function quitForReal() {
   if (quitting) return;
   quitting = true;
   try {
+    mainWin?.setEnabled(false);
+    mainWin?.hide();
+  } catch {}
+  try {
     await serverHandle?.shutdown?.();
+  } catch {}
+  try {
+    tray?.destroy();
+    tray = null;
   } catch {}
   app.exit(0);
 }
@@ -234,6 +337,10 @@ function registerIpcHandlers(mod) {
     // 留一点时间让渲染进程收到返回值，再重新拉起自己
     setTimeout(() => {
       try {
+        tray?.destroy();
+        tray = null;
+      } catch {}
+      try {
         app.relaunch({ args: process.argv.slice(1) });
         console.log('[app] 已安排重启');
       } catch (e) {
@@ -248,7 +355,7 @@ function registerIpcHandlers(mod) {
 async function boot() {
   await ensureServerAndIpc();
   if (mainWin && !mainWin.isDestroyed()) {
-    mainWin.focus();
+    showMainWindow();
     return mainWin;
   }
 
@@ -267,6 +374,9 @@ async function boot() {
       contextIsolation: true,
     },
   });
+  // 必须在 loadFile 之前绑定 mainWin：渲染进程脚本在 did-finish-load 之前就会发首条 /api/status，
+  // 晚于 loadFile 赋值会让 assertMainSender 误拒主窗口首请求
+  mainWin = win;
 
   // 外部链接一律走系统浏览器，别在应用里开
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -288,26 +398,36 @@ async function boot() {
     console.error('[render] preload 出错', p, err?.message);
   });
 
-  // 关窗先确认。抓取进行中必须明确告知「会中断」——
-  // 之前这里直接 quit，UI 却写着「关掉页面也不会中断」（P0-8）
+  // 关窗三选一（托盘可用时支持最小化后台常驻；托盘不可用时自动降级为二选一防幽灵进程，P0-8）
   win.on('close', (e) => {
     if (SMOKE || SMOKE_CLASSIFY || quitting) return;
     e.preventDefault();
     const st = serverHandle?.crawlSnapshot?.();
-    const running = !!st?.running;
-    const detail = running
-      ? `抓取正在进行（${st.done ?? 0}/${st.total ?? 0}）。\n\n退出会中断本次抓取：已经抓到的会保存，正在抓的那一个留到下次补抓。`
-      : '退出后需要重新打开才能继续使用。';
-    const choice = dialog.showMessageBoxSync(win, {
-      type: 'question',
-      buttons: ['退出', '继续使用'],
-      defaultId: 1,
-      cancelId: 1,
-      title: '确认退出',
-      message: '确定退出关注整理器吗？',
-      detail,
-    });
-    if (choice === 0) quitForReal();
+    const detail = buildTaskDetail(st);
+    if (hasTray()) {
+      const choice = dialog.showMessageBoxSync(win, {
+        type: st?.anyRunning ? 'warning' : 'question',
+        buttons: ['最小化到托盘（后台继续）', '彻底退出', '取消'],
+        defaultId: 0,
+        cancelId: 2,
+        title: '关闭窗口',
+        message: st?.anyRunning ? '后台有任务正在运行，要如何处理？' : '要最小化到系统托盘，还是彻底退出？',
+        detail,
+      });
+      if (choice === 0) win.hide();
+      else if (choice === 1) quitForReal();
+    } else {
+      const choice = dialog.showMessageBoxSync(win, {
+        type: st?.anyRunning ? 'warning' : 'question',
+        buttons: ['彻底退出', '继续使用'],
+        defaultId: 1,
+        cancelId: 1,
+        title: '确认退出',
+        message: '确定退出关注整理器吗？',
+        detail,
+      });
+      if (choice === 0) quitForReal();
+    }
   });
 
   win.on('closed', () => {
@@ -317,81 +437,19 @@ async function boot() {
   });
 
   await win.loadFile(join(APP_ROOT, 'ui', 'app.html')).catch((e) => {
+    if (mainWin === win) mainWin = null;
     console.error('LOAD_FAIL', e.message);
     throw e;
   });
-  mainWin = win;
+  ensureTray();
 
   if (SMOKE_CLASSIFY) {
-    await new Promise((r) => setTimeout(r, 2500)); // 等 init 跑完
-    const info = await win.webContents.executeJavaScript(`(async () => {
-      const q = (s) => document.querySelector(s);
-      const out = { steps: [] };
-      const t0 = Date.now();
-      try {
-        const st = await window.bili.api('/api/status');
-        out.status = st.ok
-          ? { ups: st.data.stats.ups, videos: st.data.stats.videos, withVideos: st.data.stats.withVideos, cats: (st.data.categories || []).length }
-          : st.error;
-
-        let t = Date.now();
-        const cls = await window.bili.api('/api/classify', { threshold: 0.3, multi: true });
-        out.classifyMs = Date.now() - t;
-        out.classify = cls.ok ? { n: cls.data.results.length, groups: cls.data.groups.length } : cls.error;
-
-        t = Date.now();
-        const res = await window.bili.api('/api/results?threshold=0.3&multi=true');
-        out.resultsMs = Date.now() - t;
-        if (res.ok) {
-          out.payloadMB = +(JSON.stringify(res.data).length / 1048576).toFixed(2);
-          const d = {};
-          for (const r of res.data.results) d[r.primary] = (d[r.primary] || 0) + 1;
-          out.dist = d;
-        } else out.results = res.error;
-
-        // 走真实 UI：点「开始分类」
-        const btn = q('#btnClassify');
-        out.catInputLen = (q('#catInput')?.value || '').length;
-        t = Date.now();
-        btn && btn.click();
-        for (let i = 0; i < 300; i++) {
-          if (document.querySelectorAll('.up-card').length) break;
-          await new Promise((r) => setTimeout(r, 100));
-        }
-        out.uiMs = Date.now() - t;
-        out.cards = document.querySelectorAll('.up-card').length;
-        out.groupNav = document.querySelectorAll('.gnav-item').length;
-        out.progressText = q('#progressText')?.textContent || '';
-      } catch (e) {
-        out.error = e.message + ' @ ' + String(e.stack || '').slice(0, 300);
-      }
-      out.totalMs = Date.now() - t0;
-      return out;
-    })()`);
-    console.log('SMOKE_CLASSIFY ' + JSON.stringify(info));
-    await serverHandle?.shutdown?.();
-    app.exit(0);
+    await runSmokeClassify(win, { shutdown: () => serverHandle?.shutdown?.(), exit: (code) => app.exit(code) });
     return;
   }
 
   if (SMOKE) {
-    // 自检模式：把关键 DOM 状态打出来再退出，用于构建后验证
-    await new Promise((r) => setTimeout(r, 1500));
-    const info = await win.webContents.executeJavaScript(`
-      (() => ({
-        title: document.title,
-        hasFetchBtn: !!document.querySelector('#btnFetch'),
-        hasChannelBtn: !!document.querySelector('#btnStartChannel'),
-        hasExportBtn: !!document.querySelector('#btnExportData'),
-        hasImportBtn: !!document.querySelector('#btnImportData'),
-        accountPill: document.querySelector('#accountPill')?.textContent,
-        channelPill: document.querySelector('#channelPill')?.textContent,
-        stats: document.querySelector('#cacheStat')?.textContent || '',
-      }))()
-    `);
-    console.log('SMOKE_RESULT ' + JSON.stringify(info));
-    await serverHandle?.shutdown?.();
-    app.exit(0);
+    await runSmoke(win, { shutdown: () => serverHandle?.shutdown?.(), exit: (code) => app.exit(code) });
     return;
   }
 
@@ -402,9 +460,8 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (mainWin) {
-      if (mainWin.isMinimized()) mainWin.restore();
-      mainWin.focus();
+    if (mainWin && !mainWin.isDestroyed()) {
+      showMainWindow();
     }
   });
 
@@ -422,7 +479,9 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
+    if (mainWin && !mainWin.isDestroyed()) {
+      showMainWindow();
+    } else if (BrowserWindow.getAllWindows().length === 0) {
       boot().catch((e) => console.error('activate 重建窗口失败', e));
     }
   });

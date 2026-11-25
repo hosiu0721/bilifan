@@ -7,6 +7,7 @@ import { parsePositiveInt, validateWritebackRows } from './server-helpers.js';
 
 export function createClassifyWritebackRoutes({
   store,
+  accountLock = createAccountLock(),
   channelState,
   ensureChannel,
   getChannel,
@@ -26,9 +27,6 @@ export function createClassifyWritebackRoutes({
   mergeBundle,
   log,
 }) {
-  /** 写回与撤销互斥：两者都改账号，交错执行会把同一个 UP 移错组（N-9） */
-  const accountLock = createAccountLock();
-
   return {
     'POST /api/categories': async ({ categories }) => {
       const parsed = Array.isArray(categories) ? categories : parseCategories(categories ?? '');

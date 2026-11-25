@@ -66,8 +66,9 @@ for (const f of APP_FILES) {
   cpSync(from, join(BUILD, f), { recursive: true });
 }
 
-// 共享引擎：打包后与 app 文件同级
+// 共享引擎与图标：打包后与 app 文件同级
 cpSync(join(ROOT, 'src'), join(BUILD, 'src'), { recursive: true });
+cpSync(join(ROOT, 'icons'), join(BUILD, 'icons'), { recursive: true });
 
 // 包内 package.json：只要最小信息，不要 devDependencies
 writeFileSync(
@@ -86,7 +87,7 @@ writeFileSync(
   )
 );
 
-console.log(`[build] 已组装 ${APP_FILES.length + 2} 项（app + src + package.json）→ build/`);
+console.log(`[build] 已组装 ${APP_FILES.length + 3} 项（app + src + icons + package.json）→ build/`);
 
 /* 2. 打包 */
 try {

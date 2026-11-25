@@ -7,6 +7,7 @@ import { parsePositiveInt, parseIntInRange, parseNumInRange, validateCrawlParams
 export function createCrawlDataRoutes({
   store,
   crawler,
+  tidsState = { running: false, total: 0, done: 0, ok: 0, fail: 0, error: '', stopped: false, startedAt: 0 },
   channelState,
   ensureChannel,
   getChannel,
@@ -22,8 +23,6 @@ export function createCrawlDataRoutes({
 }) {
   /** crawl/start 异步启动阶段的同步占位锁，防止 ensureChannel 期间并发重入 */
   let crawlStarting = false;
-  /** 补分区任务的状态（后台跑，UI 轮询） */
-  const tidsState = { running: false, total: 0, done: 0, ok: 0, fail: 0, error: '', stopped: false, startedAt: 0 };
 
   return {
     'GET /api/status': async () => ({
@@ -261,7 +260,7 @@ export function createCrawlDataRoutes({
             }
             tidsState.done += 1;
             if (tidsState.done % 25 === 0) store.flush();
-            if (gap) await new Promise((r) => setTimeout(r, gap));
+            if (gap && !tidsState.stopped) await new Promise((r) => setTimeout(r, gap));
           }
           store.flush();
           log(`补分区结束：${tidsState.ok}/${tidsState.total} 成功，${tidsState.fail} 失败`);

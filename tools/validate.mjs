@@ -275,11 +275,27 @@ ok('无硬编码密钥', !/SESSDATA\s*=\s*['"][A-Za-z0-9%]/.test(wb + read('src/
   ok('app/ 没有指向 ../src/ 的模块路径', bad.length === 0, bad.join(', '));
 }
 
-/* ---------- Electron 主进程结构护栏（P1-24 / P1-25） ---------- */
+/* ---------- Electron 主进程结构护栏（P1-24 / P1-25 / P0-8） ---------- */
 {
   const mainSrc = read('app/electron/main.js');
+  const pathsSrc = read('app/paths.js');
+  const buildSrc = read('app/build.mjs');
   ok('P1-24 IPC handler 注册带单次守卫（防 macOS activate 重复注册）', /let ipcRegistered = false/.test(mainSrc) && /if \(!ipcRegistered\)/.test(mainSrc));
   ok('P1-25 主进程异常兜底触发 emergencyFlush', /uncaughtException[\s\S]{0,160}emergencyFlush/.test(mainSrc));
+  ok('P0-8 paths.js 导出 ICONS_DIR 且 build.mjs 打包复制 icons/', /export const ICONS_DIR\b/.test(pathsSrc) && /cpSync\([^\n]*'icons'/.test(buildSrc));
+  ok('P0-8 主进程接入 ICONS_DIR 与 Tray / nativeImage 托盘初始化', /ICONS_DIR/.test(mainSrc) && /\bTray\b/.test(mainSrc) && /\bnativeImage\b/.test(mainSrc) && /new Tray\(/.test(mainSrc));
+  ok(
+    'P0-8 second-instance 通过 showMainWindow 调用 mainWin.show() 唤醒托盘隐藏窗口',
+    /function showMainWindow[\s\S]{0,200}mainWin\.show\(\)/.test(mainSrc) && /app\.on\('second-instance'[\s\S]{0,160}(?:showMainWindow|mainWin\.show)\(/.test(mainSrc)
+  );
+  ok(
+    'P0-8 quitForReal 禁用隐藏主窗、执行 shutdown 并销毁 tray',
+    /async function quitForReal[\s\S]{0,360}setEnabled\(false\)[\s\S]{0,120}shutdown[\s\S]{0,160}tray\?\.destroy\(\)/.test(mainSrc)
+  );
+  ok(
+    '主进程在 loadFile 之前绑定 mainWin（防首条 /api/status 被 assertMainSender 误拒）',
+    mainSrc.indexOf('mainWin = win;') > 0 && mainSrc.indexOf('mainWin = win;') < mainSrc.indexOf('win.loadFile(')
+  );
 }
 
 /* ---------- 双端一致性护栏（P1-10 / P1-12 / P1-13 / 阶段 36） ---------- */

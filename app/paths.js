@@ -12,4 +12,5 @@ import { fileURLToPath } from 'node:url';
 
 export const APP_DIR = dirname(fileURLToPath(import.meta.url));
 export const SRC_DIR = existsSync(join(APP_DIR, 'src')) ? join(APP_DIR, 'src') : join(APP_DIR, '..', 'src');
+export const ICONS_DIR = existsSync(join(APP_DIR, 'icons')) ? join(APP_DIR, 'icons') : join(APP_DIR, '..', 'icons');
 export const REPO_ROOT = dirname(SRC_DIR);

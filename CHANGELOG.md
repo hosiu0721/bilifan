@@ -24,11 +24,16 @@
 - 仓储与并发：`store.js` 拆出 `store-io.js`，`applyMerge` 按变更增量写分片（未变 UP 零重写）并支持空 `assignments` 覆盖清空；原子写改用 `pid+时间戳+序号` 唯一临时名防冲突；双端会话恢复与结果刷新增加 `upsVersion` / `resultsReqId` 防竞态。
 - 安全与健壮性：`readCookie` 保护裸 `%` 不抛 `URIError`；`helper.js` / `inpage.js` 使用 `Object.hasOwn` 拒原型属性并校验 `sender`，`diag` 取样失败显式注明回退原因；`background.js` 收窄通道域至 `www`/`space`；`serveStatic` 改用 `path.relative` 边界防目录穿越；`handleApi` 精确路由并校验显式 HTTP 方法（错法返回 405），`preload.cjs` 校验 `/api/` 前缀、`main.js` 校验主窗口 IPC 来源且启动报错弹窗不暴露堆栈；双端 CSV 防公式注入并释放 Blob URL，toast 管理内层隐藏定时器；扩展端补齐 `[hidden]` 规则、对齐软上限文案并在清缓存时同步清理 `bf_undo`；桌面端转义 `errorCode`。
 
-**③ 工程瘦身与模块化重构**
+**③ P0-8 系统托盘后台常驻与全任务优雅退出**
+- **图标路径与打包链路**：`app/paths.js` 新增并导出 `ICONS_DIR`；`app/build.mjs` 将根目录 `icons/` 同步打进 `build/icons/` 与 `app.asar`；`tools/probe-package.mjs` 校验 `icons/icon32.png`、`electron/smoke-runner.js` 与运行期 `ICONS_DIR`。
+- **运行态快照与全任务优雅退出**：`app/account-lock.js` 补齐 `status()`；`app/server.js` 托管 `tidsState` 与 `accountLock`，扩展 `crawlSnapshot()` / `runtimeSnapshot()` 返回抓取、补分区与写回/撤销状态及 `anyRunning`；`shutdown()` 统一停止抓取与补分区、最多等待 3 秒让在飞批次与写回/撤销落盘，再执行 `store.flush()` 并关闭数据通道。
+- **系统托盘与三选一关窗**：`app/electron/main.js` 拆出 `smoke-runner.js` 并接入 `Tray` / `nativeImage` 系统托盘（支持双击/单击唤醒主窗口、右键显示主窗口或退出，图标异常自动降级防幽灵进程）；关窗提供「最小化到托盘（后台继续）/ 彻底退出 / 取消」三选一并按当前后台任务动态展示进度；`second-instance` 与 `activate` 通过 `showMainWindow()` 恢复隐藏窗口；`quitForReal()` 退出前先禁用并隐藏主窗、完成优雅收尾并销毁托盘；同步修复 `mainWin` 晚于 `loadFile` 赋值导致首条 `/api/status` 被 `assertMainSender` 误拒的启动竞态。
+
+**④ 工程瘦身与模块化重构**
 - 清理 1,549 个历史临时脚本与测试快照（~26 MB），统一业务规则单一出处（`parseOrigTag`、`TAG_LIMIT_BY_MODE`、`RISK_CODES`、`MAX_GROUPS`/`MAX_NAME_LEN`）。
 - 拆分 4 个超 20 KB 核心文件为职责清晰的 ≤ 18 KB 模块：`app/server.js`（4 个）、`app/store.js`（2 个）、`app/ui/app.js`（6 个）、`ui/workbench.js`（6 个）；安装 `.git/hooks/pre-commit`（`tools/check-file-size.mjs`）文件体积护栏并新建精简 `AGENTS.md`。
 
-**验证**：全量 18 个脚本 **1,274 通过 / 0 失败**；桌面版 `0.6.23` 真打包探针（14 项必需文件 + `app.asar` 模块图 + 服务初始化）通过。
+**验证**：全量 18 个脚本 **1,292 通过 / 0 失败**；桌面版 `0.6.23` 真打包探针（16 项必需文件含 `icons/icon32.png` + `app.asar` 模块图 + 服务初始化）与实机 `--smoke` 启动自检通过。
 
 ## 桌面版 0.6.22 — 2026-11-23（插件版无变化）
 

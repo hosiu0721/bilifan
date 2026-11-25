@@ -14,6 +14,7 @@ import { pathToFileURL } from 'node:url';
 import { Store } from './store.js';
 import { createCrawler } from './crawler.js';
 import { createChannel } from './channel.js';
+import { createAccountLock } from './account-lock.js';
 import { SRC_DIR, APP_DIR } from './paths.js';
 import {
   createChannelMemo,
@@ -241,10 +242,15 @@ function applyAssignments(baseResults, cats, { goneMode = 'group' } = {}) {
 
 /* ---------------- 路由装配 ---------------- */
 
+/** 补分区任务状态与账号写回/撤销互斥锁由主服务托管，供运行态快照与 shutdown() 统一收口（P0-8） */
+const tidsState = { running: false, total: 0, done: 0, ok: 0, fail: 0, error: '', stopped: false, startedAt: 0 };
+const accountLock = createAccountLock();
+
 const routes = {
   ...createCrawlDataRoutes({
     store,
     crawler,
+    tidsState,
     channelState,
     ensureChannel,
     getChannel,
@@ -260,6 +266,7 @@ const routes = {
   }),
   ...createClassifyWritebackRoutes({
     store,
+    accountLock,
     channelState,
     ensureChannel,
     getChannel,
@@ -488,14 +495,28 @@ export const ready = new Promise((resolve, reject) => {
   });
 });
 
-/** 抓取进度快照：主进程关窗时用它判断要不要提醒「会中断」 */
+/** 运行态快照（兼容 crawlSnapshot 字段）：主进程关窗/托盘退出时统一判断是否仍有后台任务（P0-8） */
 export function crawlSnapshot() {
   try {
-    return crawler.snapshot();
+    const crawl = crawler.snapshot();
+    const lock = accountLock.status();
+    const tidsRunning = !!tidsState.running;
+    const writebackBusy = !!lock?.busy;
+    return {
+      ...crawl,
+      tidsRunning,
+      tidsDone: tidsState.done,
+      tidsTotal: tidsState.total,
+      writebackBusy,
+      writebackKind: lock?.kind || null,
+      anyRunning: Boolean(crawl?.running || tidsRunning || writebackBusy),
+    };
   } catch {
     return null;
   }
 }
+
+export const runtimeSnapshot = crawlSnapshot;
 
 /** 异常兜底同步落盘：避免崩溃时丢掉 800ms 防抖窗口内的新增进度与分片（P1-25） */
 export function emergencyFlush() {
@@ -508,10 +529,12 @@ export function emergencyFlush() {
 
 export async function shutdown() {
   try {
-    if (crawler?.state?.running) {
-      crawler.stop();
+    if (crawler?.state?.running) crawler.stop();
+    if (tidsState?.running) tidsState.stopped = true;
+    const isBusy = () => Boolean(crawler?.state?.running || tidsState?.running || accountLock.status()?.busy);
+    if (isBusy()) {
       const t0 = Date.now();
-      while (crawler.state.running && Date.now() - t0 < 3000) {
+      while (isBusy() && Date.now() - t0 < 3000) {
         await new Promise((r) => setTimeout(r, 100));
       }
     }

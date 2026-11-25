@@ -48,7 +48,9 @@ const asar = ${JSON.stringify(asar)};
 // 验「确实进了包且非空」—— 打包漏文件或空文件同样是启动即死（N-15A）
 const required = [
   'electron/main.js',
+  'electron/smoke-runner.js',
   'electron/preload.cjs',
+  'icons/icon32.png',
   'store-io.js',
   'server-helpers.js',
   'server-routes-crawl.js',
@@ -79,7 +81,10 @@ import(${JSON.stringify(serverUrl)})
     if (!port) throw new Error('ready 没有 resolve 出端口');
     await m.shutdown?.();
     await import(${JSON.stringify(channelUrl)});
-    const { SRC_DIR, APP_DIR } = await import(${JSON.stringify(pathsUrl)});
+    const { SRC_DIR, APP_DIR, ICONS_DIR } = await import(${JSON.stringify(pathsUrl)});
+    if (!existsSync(join(ICONS_DIR, 'icon32.png'))) {
+      throw new Error('ICONS_DIR 找不到 icon32.png');
+    }
     const { buildBundle, prepareBundle, loadRetryPolicy } = await import(${JSON.stringify(contractUrl)});
     const bundle = buildBundle({ srcDir: SRC_DIR, appDir: APP_DIR });
     const prepared = prepareBundle(bundle);

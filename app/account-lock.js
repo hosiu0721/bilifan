@@ -26,5 +26,9 @@ export function createAccountLock() {
     get current() {
       return busy;
     },
+    /** 供运行态快照与关窗/优雅退出检查占用状态（P0-8） */
+    status() {
+      return { busy: !!busy, kind: busy };
+    },
   };
 }

@@ -385,5 +385,14 @@ function mkElectronChannel(handler, { url = 'https://www.bilibili.com/', support
   }
 }
 
+/* 阶段 36：server.js fetchUp 调用 ch.call 前必须剥离 AbortSignal，避免跨进程序列化成空对象 */
+{
+  const { stripFetchSignal } = await import('../app/server-helpers.js');
+  const ac = new AbortController();
+  const out = stripFetchSignal({ mode: 'standard', tagLimit: 5, recentN: 5, hotN: 5, withTname: false, signal: ac.signal });
+  eq('stripFetchSignal 移除 signal 键', 'signal' in out, false);
+  eq('stripFetchSignal 保留其他抓取参数', out, { mode: 'standard', tagLimit: 5, recentN: 5, hotN: 5, withTname: false });
+}
+
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 if (fail) process.exit(1);

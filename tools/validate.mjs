@@ -49,7 +49,15 @@ ok('workbench 用 module 脚本', /<script type="module" src="workbench\.js">/.t
 ok('声明了 UTF-8', /charset="utf-8"/i.test(html));
 
 /* ---------- JS ↔ DOM 引用一致性 ---------- */
-const jsFiles = ['ui/workbench.js', 'ui/popup.js'];
+const wbFiles = [
+  'ui/workbench.js',
+  'ui/wb-core.js',
+  'ui/wb-cache.js',
+  'ui/wb-fetch.js',
+  'ui/wb-classify.js',
+  'ui/wb-writeback.js',
+];
+const jsFiles = [...wbFiles, 'ui/popup.js'];
 const selectorIds = new Map();
 for (const f of jsFiles) {
   const src = read(f);
@@ -78,13 +86,13 @@ for (const [f, ids] of selectorIds) {
 for (const n of [1, 2, 3]) ok(`panel-${n} 存在`, htmlIds.has(`panel-${n}`));
 
 /* ---------- 事件绑定目标存在 ---------- */
-const wb = read('ui/workbench.js');
+const wb = wbFiles.map(read).join('\n');
 const clicked = [...wb.matchAll(/\$\('#([A-Za-z0-9_-]+)'\)\.addEventListener/g)].map((m) => m[1]);
 const notInHtml = [...new Set(clicked)].filter((id) => !htmlIds.has(id) && !dynamicIds.has(id));
 ok('addEventListener 目标都存在', notInHtml.length === 0, `缺失：${notInHtml.join(', ')}`);
 
 /* ---------- 关键安全/健壮性 ---------- */
-ok('用户数据统一转义（存在 esc 函数）', /const esc = /.test(wb) && wb.split('esc(').length > 20);
+ok('用户数据统一转义（存在 esc 函数）', /(?:export\s+)?const esc = /.test(wb) && wb.split('esc(').length > 20);
 ok('写回前有二次确认复选框', /wbConfirm/.test(wb));
 ok('写回按批次限速', /BATCH_SIZE/.test(wb) && /BATCH_DELAY/.test(wb));
 // 分组数量上限没有权威常量（公开资料 10/15/16 都有），早先写死 10 当硬门槛，
@@ -274,11 +282,12 @@ ok('无硬编码密钥', !/SESSDATA\s*=\s*['"][A-Za-z0-9%]/.test(wb + read('src/
   ok('P1-25 主进程异常兜底触发 emergencyFlush', /uncaughtException[\s\S]{0,160}emergencyFlush/.test(mainSrc));
 }
 
-/* ---------- 双端一致性护栏（P1-10 / P1-12 / P1-13） ---------- */
+/* ---------- 双端一致性护栏（P1-10 / P1-12 / P1-13 / 阶段 36） ---------- */
 {
   ok('P1-12 扩展工作台复用 retry-policy.js，不再私有定义 NO_RETRY', !/const NO_RETRY\s*=/.test(wb) && /NO_RETRY_CODES/.test(wb) && /isRiskCode/.test(wb));
   ok('P1-10 扩展工作台写回计划传入 primaryOf 走统一一对一裁决', /buildWritePlan\([^\n]*primaryOf/.test(wb));
   ok('P1-13 扩展工作台撤销接入共享层 runUndo / countUndoable / pruneUndoLog', /runUndo/.test(wb) && /countUndoable/.test(wb) && /pruneUndoLog/.test(wb));
+  ok('阶段 36 server.js fetchUp 调用 ch.call 前剥离 AbortSignal', /stripFetchSignal\(opts\)/.test(read('app/server.js')));
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

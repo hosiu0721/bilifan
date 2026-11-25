@@ -15,6 +15,9 @@ const DIST = process.env.BF_OUT || join(ROOT, 'releases', `${pkg.version}-${stam
 
 const APP_FILES = [
   'server.js',
+  'server-helpers.js',
+  'server-routes-crawl.js',
+  'server-routes-classify.js',
   'crawler.js',
   'store.js',
   'channel.js',

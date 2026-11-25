@@ -139,13 +139,15 @@ export function validateBundle(obj) {
 }
 
 /**
- * 清理指向「已不存在的分类名」的手动归属（P1-5，双端共用纯函数）。
+ * 清理指向「已不存在的分类名」的手动归属（P1-5 / N-27，双端共用纯函数）。
  * 支持桌面端（string[]）与插件端（string）两种值形态。
  * @param {Record<string, string|string[]>} assignments
  * @param {Array<{name:string}>} categories
- * @param {{ single?: boolean }} [opts] single=true 时归一成单个字符串（供插件端 overrides）
+ * @param {{ single?: boolean, prune?: boolean }} [opts]
+ *   single=true 时归一成单个字符串（供插件端 overrides）；
+ *   prune=true（默认）时按 categories 过滤失效归属（categories 为空时清空全部失效项）。
  */
-export function pruneInvalidAssignments(assignments = {}, categories = [], { single = false } = {}) {
+export function pruneInvalidAssignments(assignments = {}, categories = [], { single = false, prune = true } = {}) {
   const valid = new Set((categories ?? []).map((c) => c?.name).filter(Boolean));
   const cleaned = {};
   const staleNames = new Set();
@@ -158,7 +160,7 @@ export function pruneInvalidAssignments(assignments = {}, categories = [], { sin
     for (const raw of list) {
       const name = String(raw ?? '').trim();
       if (!name) continue;
-      if (valid.size > 0 && !valid.has(name)) {
+      if (prune && !valid.has(name)) {
         staleNames.add(name);
         droppedHere = true;
         continue;
@@ -248,7 +250,7 @@ export function mergeBundle(current = {}, bundle = {}, opts = {}) {
 
   let finalAssignments = assignments;
   if (pruneAssignments || singleAssignment) {
-    const p = pruneInvalidAssignments(assignments, pruneAssignments ? categories : [], { single: singleAssignment });
+    const p = pruneInvalidAssignments(assignments, categories, { single: singleAssignment, prune: pruneAssignments });
     finalAssignments = p.assignments;
     stats.prunedAssignments = p.pruned;
     stats.staleAssignmentNames = p.staleNames;

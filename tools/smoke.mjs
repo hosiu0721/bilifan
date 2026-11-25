@@ -404,6 +404,46 @@ ok('复用缓存的抓取也能跑完', reuseDone);
 eq('第二次抓取没有重新翻关注列表', calls.filter((c) => c.cmd === 'followings').length, followCallsBefore);
 ok('日志说明复用了本地关注列表', /复用本地关注列表/.test($('#logList').textContent));
 
+/* ---------------- 10. N-27：导入手动归属立即刷新且分类时保留合法归属 ---------------- */
+{
+  const bundle = {
+    schema: 'bilifan/1',
+    ups: UPS.slice(0, 2).map((u) => ({
+      mid: u.mid,
+      uname: u.uname,
+      face: '',
+      origTag: 0,
+      fetchedAt: Date.now() + 99999,
+      videos: FIXTURE[u.mid],
+    })),
+    categories: [
+      { name: '游戏', keywords: ['原神', '单机'] },
+      { name: '美食', keywords: ['美食', '探店'] },
+    ],
+    assignments: { 101: '美食', 102: '已删除分类' },
+  };
+  const inp = $('#importFile');
+  Object.defineProperty(inp, 'files', {
+    configurable: true,
+    value: [{ text: async () => JSON.stringify(bundle) }],
+  });
+  inp.dispatchEvent(new window.Event('change', { bubbles: true }));
+  await tick(40);
+  const badge101 = () => $(`.up-card[data-mid="101"] .badge`)?.textContent;
+  eq('N-27 导入后立即刷新结果并应用有效归属', badge101(), '美食');
+  ok('N-27 导入后卡片显示已手动调整标记', !!$(`.up-card[data-mid="101"] .badge.warn`));
+  eq('N-27 导入后失效归属不进入卡片', $(`.up-card[data-mid="102"] .badge`)?.textContent, '游戏');
+
+  click($('#btnClassify'));
+  await tick(30);
+  eq('N-27 重新分类后仍保留合法导入归属', badge101(), '美食');
+
+  $('#catInput').value = '游戏: 原神, 单机';
+  click($('#btnClassify'));
+  await tick(30);
+  eq('N-27 删掉目标分类后重分类自动剔除失效归属', badge101(), '游戏');
+}
+
 /* ---------------- 7. 无 JS 运行时错误 ---------------- */
 eq('无 jsdom 运行时错误', consoleErrors.filter((m) => !/not implemented/i.test(m)), []);
 

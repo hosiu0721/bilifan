@@ -304,6 +304,49 @@ try {
   await page.unroute('**/api/writeback/plan');
   await page.unroute('**/api/writeback/apply');
 
+  /* ---------- 用例 5：阶段 35 空库启动后同会话动态解锁步骤 2/3 与 #btnClassify ---------- */
+  let mockStats = { ups: 0, withVideos: 0, videos: 0, failed: 0, empty: 0, pending: 0, noVideos: 0, special: 0, assignments: 0, followingsAt: 0 };
+  await page.route('**/api/status', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        ok: true,
+        data: {
+          account: { mid: 9, uname: 'tester' },
+          stats: mockStats,
+          crawl: { running: false, phase: 'idle', total: 0, done: 0 },
+          channel: { loaded: true, loggedIn: true, error: '' },
+          categories: [],
+          presets: [],
+          limits: { maxGroups: 16, maxNameLen: 16, riskCodes: [-352, -412, -799] },
+          migrateError: null,
+        },
+      }),
+    });
+  });
+  await page.route('**/api/followings/sync', async (route) => {
+    mockStats = { ...mockStats, ups: 3, withVideos: 2, videos: 5 };
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ ok: true, data: { count: 3, pages: 1, cached: false, stats: mockStats } }),
+    });
+  });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => (document.querySelector('#cacheStat')?.textContent || '').includes('0'), { timeout: 10000 });
+  eq('阶段 35 空库启动时步骤 2 初始禁用', await page.$eval('.step[data-step="2"]', (el) => el.disabled), true);
+  eq('阶段 35 空库启动时步骤 3 初始禁用', await page.$eval('.step[data-step="3"]', (el) => el.disabled), true);
+  eq('阶段 35 空库启动时 #btnClassify 初始禁用', await page.$eval('#btnClassify', (el) => el.disabled), true);
+  // 同会话内同步后无需刷新页面，renderStats() 必须立刻解锁
+  await page.click('#btnSyncFollow');
+  await page.waitForFunction(() => !document.querySelector('.step[data-step="2"]').disabled, { timeout: 10000 });
+  eq('阶段 35 同步后同会话动态解锁步骤 2', await page.$eval('.step[data-step="2"]', (el) => el.disabled), false);
+  eq('阶段 35 同步后同会话动态解锁步骤 3', await page.$eval('.step[data-step="3"]', (el) => el.disabled), false);
+  eq('阶段 35 同步后同会话动态解锁 #btnClassify', await page.$eval('#btnClassify', (el) => el.disabled), false);
+  await page.unroute('**/api/status');
+  await page.unroute('**/api/followings/sync');
+
   ok('全程无 JS 报错', pageErrors.length === 0);
   if (pageErrors.length) console.log('   报错：' + pageErrors.slice(0, 3).join(' | '));
 } finally {

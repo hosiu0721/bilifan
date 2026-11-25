@@ -1,5 +1,5 @@
 // 自测：可移植数据包（格式 + 合并）。合并写错会静默毁掉用户几小时抓取，必须锁死。
-import { SCHEMA, buildBundle, validateBundle, mergeBundle, normalizeUp, pruneInvalidAssignments } from '../src/portable.js';
+import { SCHEMA, buildBundle, validateBundle, mergeBundle, normalizeUp, pruneInvalidAssignments, parseOrigTag } from '../src/portable.js';
 import { planWork, normalizeTarget } from '../src/workplan.js';
 
 let pass = 0;
@@ -247,6 +247,29 @@ eq('正常包通过', validateBundle({ schema: SCHEMA, ups: [] }).ok, true);
   const merged = mergeBundle(cur, inc, { pruneAssignments: true, singleAssignment: true });
   eq('P1-5 合并保留本地分类后失效归属被清理', merged.data.assignments, { 10: '游戏' });
   eq('P1-5 stats 记录被清理条数', merged.stats.prunedAssignments, 2);
+}
+
+/* ---------------- N-27：categories=[] 时 prune 必须清空失效归属；parseOrigTag 单一出处 ---------------- */
+{
+  const emptyPrune = pruneInvalidAssignments({ 1: ['旧分类'], 2: '另一旧类' }, []);
+  eq('N-27 categories=[] 且 prune=true 时清空全部失效归属', emptyPrune.assignments, {});
+  eq('N-27 categories=[] 正确统计被清理条数', emptyPrune.pruned, 2);
+
+  const normOnly = pruneInvalidAssignments({ 1: ['旧分类'] }, [], { single: true, prune: false });
+  eq('N-27 prune=false 时仅归一为单字符串不删除', normOnly.assignments, { 1: '旧分类' });
+  eq('N-27 prune=false 时 pruned 为 0', normOnly.pruned, 0);
+
+  const mergedEmpty = mergeBundle(
+    { ups: {}, categories: [], assignments: {} },
+    { schema: SCHEMA, ups: [], categories: [], assignments: { 10: '旧分类' } },
+    { pruneAssignments: true, singleAssignment: true }
+  );
+  eq('N-27 mergeBundle 在 categories=[] 时清空失效导入归属', mergedEmpty.data.assignments, {});
+  eq('N-27 mergeBundle 记录 prunedAssignments=1', mergedEmpty.stats.prunedAssignments, 1);
+
+  eq('parseOrigTag 空数组归为默认分组 0', parseOrigTag([]), { origTag: 0, special: false });
+  eq('parseOrigTag [-10] 标为特别关注', parseOrigTag([-10]), { origTag: -10, special: true });
+  eq('parseOrigTag [123, -10] 同时保留主组与特别关注', parseOrigTag([123, -10]), { origTag: 123, special: true });
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

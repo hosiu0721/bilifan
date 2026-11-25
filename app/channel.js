@@ -9,7 +9,6 @@
  * 在页面里发请求才天然具备这三样，和插件版本走的是同一条路。
  */
 
-import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { SRC_DIR, APP_DIR } from './paths.js';

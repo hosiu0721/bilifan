@@ -9,7 +9,7 @@ import { buildWritePlan, finalize, chunk, MAX_GROUPS, MAX_NAME_LEN, BATCH_SIZE }
 import { runWriteback as runWritebackFlow, runUndo, countUndoable, pruneUndoLog } from '../src/writeback-flow.js';
 import { NO_RETRY_CODES, isRiskCode } from '../src/retry-policy.js';
 import { collectFollowings } from '../src/paginate.js';
-import { buildBundle, validateBundle, mergeBundle } from '../src/portable.js';
+import { buildBundle, validateBundle, mergeBundle, parseOrigTag } from '../src/portable.js';
 
 const CH = 'bf';
 const BATCH_DELAY = 1500;      // 批次间隔，避免风控
@@ -817,13 +817,7 @@ async function startFetch() {
       cachePutFollowings(followRecord); // 写失败不影响主流程
     }
 
-    state.ups = followRecord.list.map((u) => {
-      const rawTag = u.tag;
-      const firstTag = Array.isArray(rawTag) ? rawTag[0] : rawTag;
-      const origTag = firstTag == null || !Number.isFinite(Number(firstTag)) ? 0 : Number(firstTag);
-      const special = Array.isArray(rawTag) ? rawTag.some((t) => Number(t) === -10) : origTag === -10;
-      return { ...u, videos: [], origTag, special };
-    });
+    state.ups = followRecord.list.map((u) => ({ ...u, videos: [], ...parseOrigTag(u.tag) }));
     state.results = [];
     state.overrides = {};
 

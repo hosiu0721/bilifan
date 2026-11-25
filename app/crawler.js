@@ -156,7 +156,6 @@ export function createCrawler({
       return snapshot();
     }
 
-    const tagLimitOf = (m) => (m === 'lite' ? 2 : m === 'standard' ? 5 : 10);
     let consecutiveFail = 0;
     let aborted = false;
 
@@ -194,6 +193,7 @@ export function createCrawler({
         state.current = up.uname;
 
         const effMode = state.liteMode ? 'lite' : mode;
+        const effTagLimit = normalizeTarget({ mode: effMode }).tagLimit;
         try {
           if (item.plan.action === 'fill') {
             // 补抓：只补标签/分区/热门池，不动已有视频。
@@ -210,7 +210,7 @@ export function createCrawler({
             store.saveUpVideos(up.mid, {
               ...r,
               mode: effMode,
-              tagLimit: tagLimitOf(effMode),
+              tagLimit: effTagLimit,
               withTname: target.withTname,
             });
             state.filled += 1;
@@ -220,7 +220,7 @@ export function createCrawler({
             const r = await withTimeout(
               fetchUp(up.mid, {
                 mode: effMode,
-                tagLimit: tagLimitOf(effMode),
+                tagLimit: effTagLimit,
                 recentN: target.recentN,
                 hotN: target.hotN,
                 withTname: target.withTname,
@@ -233,7 +233,7 @@ export function createCrawler({
             store.saveUpVideos(up.mid, {
               ...r,
               mode: effMode,
-              tagLimit: tagLimitOf(effMode),
+              tagLimit: effTagLimit,
               withTname: target.withTname,
             });
             state.ok += 1;

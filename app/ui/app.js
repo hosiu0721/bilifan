@@ -22,14 +22,15 @@ const fmtDate = (ts) => {
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// 必须与 src/plan.js 的 MAX_GROUPS 保持一致：那是「大概率建不出来」的软提示线，
-// 不是硬上限。B站没公开固定数字（资料里 10/15/16 都有），真超了接口会拒绝。
-const MAX_GROUPS = 16;
-const MAX_NAME_LEN = 16;
+// 分组软上限、组名上限、风控码均由服务端从 src/plan.js 与 src/retry-policy.js 下发（/api/status.limits）
+const limitMaxGroups = () => state.limits.maxGroups;
+const limitMaxNameLen = () => state.limits.maxNameLen;
+const isRiskCode = (code) => state.limits.riskCodes.includes(Number(code));
 
 const state = {
   status: null,
   presets: [],
+  limits: { maxGroups: Infinity, maxNameLen: Infinity, riskCodes: [] },
   results: [],
   groups: [],
   categories: [],
@@ -193,6 +194,7 @@ function updateEstimate() {
 async function refreshStatus() {
   try {
     state.status = await api('/api/status');
+    if (state.status?.limits) state.limits = state.status.limits;
     renderAccount();
     renderStats();
     renderCrawl(state.status.crawl);
@@ -322,7 +324,7 @@ function parseManual(text) {
     const line = rawLine.trim();
     if (!line || line.startsWith('#') || line.startsWith('//')) continue;
     const m = line.split(/[:：]/);
-    const name = (m.length > 1 ? m[0] : line).trim().slice(0, MAX_NAME_LEN);
+    const name = (m.length > 1 ? m[0] : line).trim().slice(0, limitMaxNameLen());
     if (!name) continue;
     const key = normCat(name);
     if (seen.has(key)) continue;
@@ -411,14 +413,15 @@ function renderCategoryPreview() {
   }
   box.innerHTML = cats
     .map((c) => {
-      const bad = c.name.length > MAX_NAME_LEN;
+      const bad = c.name.length > limitMaxNameLen();
       return `<span class="cat-mini ${bad ? 'invalid' : ''}">${esc(c.name)}<i>${c.keywords.length} 词${bad ? ' · 名称超长' : ''}</i></span>`;
     })
     .join('');
-  const over = cats.length > MAX_GROUPS;
+  const maxGroups = limitMaxGroups();
+  const over = cats.length > maxGroups;
   // 措辞要留余地：这是个经验值，不是 B 站公布的数字，不能说成"写回会失败"
   $('#catSummary').textContent = over
-    ? `共 ${cats.length} 个分类 · 超过经验值 ${MAX_GROUPS} 个，建组可能被 B 站拒绝`
+    ? `共 ${cats.length} 个分类 · 超过经验值 ${maxGroups} 个，建组可能被 B 站拒绝`
     : `共 ${cats.length} 个分类`;
   $('#catSummary').classList.toggle('warn', over);
 }
@@ -852,7 +855,7 @@ async function refetchAllEmpty() {
         streak += 1;
         const code = e?.code;
         // 风控：立刻停，继续发只会让冷却更久
-        if (code === -412 || code === -799 || code === -352) {
+        if (isRiskCode(code)) {
           halted = `触发风控（${code}），已停止。建议等 30 分钟以上再试。`;
           break;
         }
@@ -1121,7 +1124,7 @@ function finalizeDrawerPlan(rows, existing, maxGroups) {
     .map((r) => r.category);
   const afterCount = (existing ?? []).length + willCreate.length;
   for (const r of rows) {
-    r.invalid = !r.skip && r.target === 'new' && String(r.category ?? '').length > MAX_NAME_LEN;
+    r.invalid = !r.skip && r.target === 'new' && String(r.category ?? '').length > limitMaxNameLen();
   }
   const invalidNames = rows.filter((r) => r.invalid).map((r) => r.category);
   return {
@@ -1186,7 +1189,7 @@ function renderDrawer(existing, plan, maxGroups) {
     <div class="notice">
       <b>写回会真的修改你 B 站的关注分组。</b><br>
       · 一个 UP 只能属于一个分组，写入即「移动」，会覆盖原分组<br>
-      · 组名 ≤ ${MAX_NAME_LEN} 字；分组数量有上限但数字随账号变化（经验值 ${maxGroups} 个，超了建组会被拒）<br>
+      · 组名 ≤ ${limitMaxNameLen()} 字；分组数量有上限但数字随账号变化（经验值 ${maxGroups} 个，超了建组会被拒）<br>
       · 每批 10 个、间隔 1.5s；特别关注（-10）会一并写回（和普通分组并存，但撤销时无法自动恢复）
     </div>
     ${plan.overSoftLimit ? `<div class="notice warn">分组数会变成 <b>${plan.afterCount}</b> 个，超过经验值 ${maxGroups} 个 —— 仍可执行，但新建分组可能被 B 站拒绝。真被拒会在建组处中断，已完成的可以撤销。</div>` : ''}

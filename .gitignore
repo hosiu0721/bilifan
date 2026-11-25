@@ -16,6 +16,8 @@ data/
 # 临时 / 调试产物
 .edge-tmp*/
 .rt/
+.rt*/
+.bench/
 *.log
 .shot*.png
 .chk*.mjs
@@ -29,6 +31,5 @@ output/
 # 归档时生成在根目录的说明（每个包带一份时间戳，不跟踪）
 归档说明.md
 
-# 工作记忆只保留 memory
-.workbuddy/*
-!.workbuddy/memory/
+# 本地工作记忆不进仓库（最新代码与 git 记录就是记忆）
+.workbuddy/

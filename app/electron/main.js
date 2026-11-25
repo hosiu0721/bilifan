@@ -14,7 +14,6 @@ const electron = require('electron');
 const { app, BrowserWindow, Menu, shell, dialog } = electron;
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import net from 'node:net';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = join(__dirname, '..');
@@ -30,18 +29,6 @@ try {
 
 // 打包后数据放 userData（不污染安装目录，也避免 Program Files 写入权限问题）
 const DATA_DIR = process.env.BF_DATA || (app.isPackaged ? join(app.getPath('userData'), 'data') : join(APP_ROOT, '..', 'data'));
-
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.unref();
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const { port } = srv.address();
-      srv.close(() => resolve(port));
-    });
-  });
-}
 
 let mainWin = null;
 let serverHandle = null;

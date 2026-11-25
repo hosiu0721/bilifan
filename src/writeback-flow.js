@@ -17,8 +17,6 @@ import { isRiskCode } from './retry-policy.js';
 export const DEFAULTS = {
   delayMs: 1500, // 每批之间
   createDelayMs: 800, // 建组之后
-  retry: 1, // 单次调用失败后的额外重试次数
-  retryDelayMs: 600,
 };
 
 /**

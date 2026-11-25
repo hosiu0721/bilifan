@@ -14,6 +14,7 @@ export const TAG_FAIL_LIMIT = 3;     // 单个 UP 连败这么多个就放弃剩
 export const DEFAULT_BUDGET = 24000; // 单次抓取总预算
 const TAG_COOLDOWN = 60000;
 
+// 单一出处见 src/workplan.js:TAG_LIMIT_BY_MODE；本文件需供 inject-contract IIFE 拼包，禁止写 import
 export const TAG_LIMIT_BY_MODE = { lite: 2, standard: 5, full: 10 };
 
 const SKIPPED = Symbol('skipped');

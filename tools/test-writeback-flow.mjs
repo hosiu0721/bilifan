@@ -100,7 +100,7 @@ const ROW = (category, target, fids) => ({ category, target, fids });
   const r = await runWriteback([ROW('游戏', 111, [1, 2])], h.deps);
   eq('失败即中断', r.ok, false);
   eq('只发了一次 setGroup', h.calls.filter((c) => c[0] === 'move').length, 1);
-  eq('没有重试等待', h.sleeps.some((ms) => ms === DEFAULTS.retryDelayMs), false);
+  eq('没有重试等待', h.sleeps.length, 0);
 }
 
 /* 5. 重试仍失败 → 中断并报进度 */

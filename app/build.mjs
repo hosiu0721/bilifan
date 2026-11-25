@@ -82,23 +82,7 @@ writeFileSync(
   )
 );
 
-const files = [
-  'server.js',
-  'crawler.js',
-  'store.js',
-  'channel.js',
-  'channel-electron.js',
-  'inpage.js',
-  'login.js',
-  'paths.js',
-  'account-lock.js',
-  'inject-contract.js',
-  'package.json',
-  'ui/**',
-  'electron/**',
-  'src/**',
-];
-console.log(`[build] 已组装 ${files.length} 类文件 → build/`);
+console.log(`[build] 已组装 ${APP_FILES.length + 2} 项（app + src + package.json）→ build/`);
 
 /* 2. 打包 */
 try {

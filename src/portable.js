@@ -15,6 +15,17 @@ export const SCHEMA = 'bilifan/1';
 
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 
+/**
+ * 解析 B 站关注列表接口的 tag 字段（null / [] / [tagid, ...] / number）。
+ * 空数组 [] 归为默认分组 0；含 -10 标为特别关注（双端共用单一出处）。
+ */
+export function parseOrigTag(rawTag) {
+  const first = Array.isArray(rawTag) ? rawTag[0] : rawTag;
+  const origTag = first == null || !Number.isFinite(Number(first)) ? 0 : Number(first);
+  const special = Array.isArray(rawTag) ? rawTag.some((t) => Number(t) === -10) : origTag === -10;
+  return { origTag, special };
+}
+
 /** 分区分布归一化：只留 {tid, name, count}，过滤无效项。空数组返回 null（不上包） */
 function normalizeTids(tids) {
   if (!Array.isArray(tids)) return null;

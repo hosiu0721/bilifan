@@ -26,10 +26,11 @@ const { collectFollowings } = await loadSrc('paginate.js');
 const { parseCategories, classifyAll, groupResults } = await loadSrc('classify.js');
 const { PRESETS } = await loadSrc('dict.js');
 const { extractCandidates, categoriesFromSelection } = await loadSrc('tagpool.js');
-const { buildWritePlan, finalize, chunk, MAX_GROUPS } = await loadSrc('plan.js');
+const { buildWritePlan, finalize, chunk, MAX_GROUPS, MAX_NAME_LEN } = await loadSrc('plan.js');
 const { planAll, normalizeTarget } = await loadSrc('workplan.js');
 const { runWriteback, runUndo, countUndoable, pruneUndoLog } = await loadSrc('writeback-flow.js');
 const { buildBundle, validateBundle, mergeBundle } = await loadSrc('portable.js');
+const { isRiskCode, RISK_CODES } = await loadSrc('retry-policy.js');
 
 const PORT = Number(process.env.BF_PORT || 7799);
 /** HTTP 模式的可选访问令牌；不设置就不校验（Electron 走 IPC，不需要） */
@@ -481,8 +482,9 @@ const routes = {
     crawl: crawler.snapshot(),
     channel: channelState,
     categories: store.getCategories(),
-    // 常用模板从共享 src/dict.js 下发，避免桌面端与扩展端双份维护（P1-28①）
+    // 常用模板与规则上限均由共享 src/ 下发，避免桌面端与扩展端双份维护
     presets: PRESETS,
+    limits: { maxGroups: MAX_GROUPS, maxNameLen: MAX_NAME_LEN, riskCodes: [...RISK_CODES] },
     // 迁移失败的会话里视频列表是空的，UI 要能提示「别写回」（P1-1 残留⑤）
     migrateError: store.migrateError ?? null,
   }),
@@ -707,7 +709,7 @@ const routes = {
             streak += 1;
             tidsState.error = e.message;
             // 风控或连续失败就停，不硬顶 —— 这正是上一轮风控的教训
-            if ([-352, -412, -799].includes(e.code) || streak >= 5) {
+            if (isRiskCode(e.code) || streak >= 5) {
               tidsState.error = `已停止：${e.message}`;
               break;
             }

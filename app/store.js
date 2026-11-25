@@ -26,6 +26,10 @@
 
 import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync, copyFileSync, readdirSync, rmSync } from 'node:fs';
 import { dirname, join, basename } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { SRC_DIR } from './paths.js';
+
+const { parseOrigTag } = await import(pathToFileURL(join(SRC_DIR, 'portable.js')).href);
 
 /**
  * 数据格式版本。每次改动 db.json 的结构就 +1，并在 MIGRATIONS 里补一条。
@@ -507,9 +511,7 @@ export class Store {
     for (const u of list) {
       seen.add(u.mid);
       const prev = this.data.ups[u.mid];
-      const firstTag = Array.isArray(u.tag) ? u.tag[0] : u.tag;
-      const origTag = firstTag == null || !Number.isFinite(Number(firstTag)) ? 0 : Number(firstTag);
-      const special = Array.isArray(u.tag) ? u.tag.some((t) => Number(t) === -10) : origTag === -10;
+      const { origTag, special } = parseOrigTag(u.tag);
       this.data.ups[u.mid] = {
         ...(prev ?? { ...summarizeVideos([]), fetchedAt: 0, status: 'pending' }),
         mid: u.mid,
@@ -737,7 +739,7 @@ export class Store {
       withVideos,
       failed,
       empty: ups.filter((u) => u.status === 'empty').length,
-      // 待抓 = 从没抓过（特别关注按设计不参与，不算）
+      // 待抓 = 从没抓过（特别关注按设计同样参与抓取与写回）
       pending: ups.filter((u) => !u.fetchedAt).length,
       // 抓过但确实没有投稿（空号/注销/纯动态 UP）
       noVideos: ups.filter((u) => u.fetchedAt && !count(u)).length,

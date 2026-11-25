@@ -5,10 +5,13 @@
 import { $, $$, esc, fmtNum, fmtDate, state, api, toast } from './ui-core.js';
 
 export async function refreshResults({ silent = true } = {}) {
+  // P2-1：请求序号防过期响应覆盖恢复会话/重分类后的最新 state.results
+  const reqId = ++state.resultsReqId;
   try {
     const r = await api(
       `/api/results?threshold=${Number($('#threshold')?.value ?? 30) / 100}&multi=${$('#multiLabel')?.checked ?? true}&goneMode=${state.goneMode}`
     );
+    if (reqId !== state.resultsReqId) return false;
     state.results = r.results;
     state.groups = r.groups;
     state.categories = r.categories;
@@ -17,6 +20,7 @@ export async function refreshResults({ silent = true } = {}) {
     if (state.results.length && $$('.step')[3]) $$('.step')[3].disabled = false;
     return true;
   } catch (e) {
+    if (reqId !== state.resultsReqId) return false;
     if (!silent) throw e;
     if (!/还没有分类标准/.test(e.message)) {
       console.warn('[results] 刷新结果失败：' + e.message);

@@ -20,6 +20,7 @@ const APP_FILES = [
   'server-routes-classify.js',
   'crawler.js',
   'store.js',
+  'store-io.js',
   'channel.js',
   'channel-electron.js',
   'inpage.js',

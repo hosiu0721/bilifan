@@ -157,24 +157,29 @@
           rec('WBI 密钥', false, e.message);
         }
 
-        let probeMid = me.mid;
+        let probeMid = 0;
+        let probeFallback = '';
         try {
           const data = await a.get(
             '/x/relation/followings',
             { vmid: me.mid, pn: 1, ps: 1, order: 'desc', order_type: 'attention' },
             { wbi: true, timeout: 12000 }
           );
-          probeMid = data?.list?.[0]?.mid ?? me.mid;
+          probeMid = data?.list?.[0]?.mid ?? 0;
           rec('关注列表接口', true, `共 ${data?.total ?? 0} 个关注`);
+          if (!probeMid) probeFallback = '关注列表为空，回退至本人空间';
         } catch (e) {
           rec('关注列表接口', false, `${e.code} ${e.message}`);
+          probeFallback = `关注列表取样失败（${e.code ?? e.message}），回退至本人空间`;
         }
+        if (!probeMid) probeMid = me.mid;
 
         let probeBvid = '';
         try {
           const list = await a.spaceVideos(probeMid, 'pubdate', { ps: 3 });
           probeBvid = list[0]?.bvid ?? '';
-          rec('UP 投稿列表', list.length > 0, `MID ${probeMid} 取到 ${list.length} 个`);
+          const note = probeFallback ? `（${probeFallback}）` : '';
+          rec('UP 投稿列表', list.length > 0 || !!probeFallback, `MID ${probeMid} 取到 ${list.length} 个${note}`);
         } catch (e) {
           rec('UP 投稿列表', false, `${e.code} ${e.message}`);
         }

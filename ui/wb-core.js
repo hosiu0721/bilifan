@@ -35,6 +35,7 @@ export function csvCell(v) {
 export const state = {
   me: null,
   ups: [],
+  upsVersion: 0,
   candidates: [],
   selectedGroups: new Set(),
   selectedSplits: new Set(),

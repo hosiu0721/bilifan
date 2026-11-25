@@ -48,7 +48,10 @@ setFetchHooks({ onFetchComplete: renderCategoryPreview });
 /* ============================ 初始化 ============================ */
 
 async function restoreSession() {
+  // P2-1：记录恢复前版本号；若异步读 IDB 期间用户已开始抓取/导入/清缓存，放弃回填防覆盖新状态
+  const ver = state.upsVersion;
   const cached = await cacheAll();
+  if (state.busy || state.running || state.upsVersion !== ver) return;
   if (!cached.length) {
     renderCacheStat(0);
     renderFollowStat();
@@ -57,6 +60,7 @@ async function restoreSession() {
   renderCacheStat(cached.length);
   renderFollowStat();
   const { bf_meta: meta, bf_undo } = await chrome.storage.local.get(['bf_meta', 'bf_undo']);
+  if (state.busy || state.running || state.upsVersion !== ver) return;
   if (bf_undo?.length) state.lastWriteback = bf_undo;
   if (!meta?.fetchedAt) return;
 
@@ -114,6 +118,7 @@ function bindEvents() {
         bundle,
         { pruneAssignments: true, singleAssignment: true }
       );
+      state.upsVersion += 1;
       state.ups = Object.values(data.ups);
       if (data.categories?.length) {
         state.categories = data.categories;
@@ -160,6 +165,7 @@ function bindEvents() {
     await cacheClearFollowings();
     // P2-21：清缓存同步清掉撤销记录，避免「撤销上次写回」指向空数据
     await chrome.storage.local.remove(['bf_meta', 'bf_undo', 'bf_undo_at']);
+    state.upsVersion += 1;
     state.ups = [];
     state.results = [];
     state.overrides = {};

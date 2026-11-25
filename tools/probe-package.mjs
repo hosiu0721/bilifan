@@ -46,7 +46,22 @@ const asar = ${JSON.stringify(asar)};
 
 // 这些文件依赖 Electron 运行时（app / BrowserWindow），import 会直接崩，
 // 验「确实进了包且非空」—— 打包漏文件或空文件同样是启动即死（N-15A）
-const required = ['electron/main.js', 'electron/preload.cjs', 'ui/app.html', 'ui/app.js', 'ui/workbench.css'];
+const required = [
+  'electron/main.js',
+  'electron/preload.cjs',
+  'store-io.js',
+  'server-helpers.js',
+  'server-routes-crawl.js',
+  'server-routes-classify.js',
+  'ui/app.html',
+  'ui/app.js',
+  'ui/ui-core.js',
+  'ui/ui-classify.js',
+  'ui/ui-results.js',
+  'ui/ui-data.js',
+  'ui/ui-writeback.js',
+  'ui/workbench.css',
+];
 const missing = required.filter((f) => {
   const p = join(asar, f);
   return !existsSync(p) || statSync(p).size === 0;

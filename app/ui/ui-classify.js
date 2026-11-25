@@ -27,8 +27,8 @@ export function normCat(s) {
 }
 
 /**
- * 与 src/classify.js:parseCategories 保持完全一致（P1-27）：
- * 认中英文冒号、按 /[,，、/|;；]+/ 切词、支持 # / // 注释、名称截断 ≤16 字并去重。
+ * 与 src/classify.js:parseCategories 保持完全一致（P1-27 / P2-19）：
+ * 认中英文冒号、按 /[,，、/|;；]+/ 切词、支持 # / // 注释、保留原名交由预览标红与写回阶段拦截并去重。
  * 提交分类时直接把原文交给服务端 src/classify.js:parseCategories，预览与落库完全同源。
  */
 export function parseManual(text) {
@@ -38,7 +38,7 @@ export function parseManual(text) {
     const line = rawLine.trim();
     if (!line || line.startsWith('#') || line.startsWith('//')) continue;
     const m = line.split(/[:：]/);
-    const name = (m.length > 1 ? m[0] : line).trim().slice(0, limitMaxNameLen());
+    const name = (m.length > 1 ? m[0] : line).trim();
     if (!name) continue;
     const key = normCat(name);
     if (seen.has(key)) continue;

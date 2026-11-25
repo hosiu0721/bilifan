@@ -143,16 +143,17 @@ export function doClassify() {
   const cats = parseCategories($('#catInput').value);
   if (!cats.length) return toast('请先定义至少一个分类', 'err');
 
-  const valid = cats.filter((c) => c.name.length <= MAX_NAME_LEN);
-  if (valid.length < cats.length) toast(`${cats.length - valid.length} 个分类名称超过 ${MAX_NAME_LEN} 字，写回时会被跳过`, 'err');
+  // P2-19：解析不再静默截断，超长名称在本地仍可预览分类，同时给明确提示并在写回抽屉按 plan.js:finalize 拦截建组
+  const overlong = cats.filter((c) => c.name.length > MAX_NAME_LEN);
+  if (overlong.length) toast(`${overlong.length} 个分类名称超过 ${MAX_NAME_LEN} 字，写回时无法建组`, 'err');
 
-  state.categories = valid;
+  state.categories = cats;
   const threshold = Number($('#threshold').value) / 100;
   // 被「抓取上限」跳过的 UP 不参与分类，避免混进「未抓到视频」虚增数字
   const targets = state.ups.filter((u) => !u.skipped);
-  state.results = classifyAll(targets, valid, { threshold, multi: $('#multiLabel').checked });
+  state.results = classifyAll(targets, cats, { threshold, multi: $('#multiLabel').checked });
   // N-27：保留指向有效分类的导入/手动归属，仅剔除失效项，不再整表清空
-  state.overrides = pruneInvalidAssignments(state.overrides, valid, { single: true }).assignments;
+  state.overrides = pruneInvalidAssignments(state.overrides, cats, { single: true }).assignments;
   state.currentGroup = '__all__';
 
   const okCount = state.results.filter((r) => r.status === 'ok').length;
@@ -160,7 +161,7 @@ export function doClassify() {
   renderResults();
   unlockSteps();
   goStep(3);
-  toast(`分类完成：${okCount}/${state.results.length} 已归类`);
+  if (!overlong.length) toast(`分类完成：${okCount}/${state.results.length} 已归类`);
 }
 
 /* ============================ 结果渲染 ============================ */

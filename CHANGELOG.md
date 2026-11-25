@@ -19,15 +19,16 @@
 - **双端一致性与 N-27（P1-5 / P1-10 / P1-12 / P1-13 / N-27）**：
   - 扩展端写回计划接入 `primaryOf` 一对一裁决、风控码统一收口到 `src/retry-policy.js`、撤销接入共享 `runUndo`/`countUndoable`/`pruneUndoLog`；导入与重分类通过 `pruneInvalidAssignments` 保留合法手动归属并清理失效项（含空分类集边界）。
 
-**② 高价值 P2 清理（P2-2~P2-5 / P2-8 / P2-9 / P2-11~P2-12 / P2-15~P2-18 / P2-20~P2-22）**
-- 纯函数修复：`normalizeUp` 先过滤无效视频再判 `status`、`videoStatsOf` 兼容字符串数字、`planAll` `mids` 统一转 `Number`、`mergeBundle` 初始化 `updatedAssignments` 且兼容仅含 `total` 的 `followings`。
-- 安全与健壮性：`readCookie` 保护裸 `%` 字符不抛 `URIError`；`helper.js` / `inpage.js` 使用 `Object.hasOwn` 防原型属性查表并校验 `sender`；`background.js` 收窄通道域至 `www`/`space`；`serveStatic` 改用 `path.relative` 边界防目录穿越；双端 CSV 导出防公式注入并释放 Blob URL；双端 toast 管理内层隐藏定时器；扩展版补齐 `[hidden]` 规则、对齐软上限文案并在清缓存时同步清理 `bf_undo`；桌面端转义 `errorCode`。
+**② 全部 22 项 P2 清零（P2-1~P2-22）**
+- 纯函数修复：`normalizeUp` 先过滤无效视频再判 `status`、`videoStatsOf` 兼容字符串数字、`planAll` `mids` 统一转 `Number`、`mergeBundle` 初始化 `updatedAssignments` 且兼容仅含 `total` 的 `followings`；`parseCategories` / `parseManual` 不再静默截断 >16 字名称，激活双端预览标红、toast 提示与写回拦截。
+- 仓储与并发：`store.js` 拆出 `store-io.js`，`applyMerge` 按变更增量写分片（未变 UP 零重写）并支持空 `assignments` 覆盖清空；原子写改用 `pid+时间戳+序号` 唯一临时名防冲突；双端会话恢复与结果刷新增加 `upsVersion` / `resultsReqId` 防竞态。
+- 安全与健壮性：`readCookie` 保护裸 `%` 不抛 `URIError`；`helper.js` / `inpage.js` 使用 `Object.hasOwn` 拒原型属性并校验 `sender`，`diag` 取样失败显式注明回退原因；`background.js` 收窄通道域至 `www`/`space`；`serveStatic` 改用 `path.relative` 边界防目录穿越；`handleApi` 精确路由并校验显式 HTTP 方法（错法返回 405），`preload.cjs` 校验 `/api/` 前缀、`main.js` 校验主窗口 IPC 来源且启动报错弹窗不暴露堆栈；双端 CSV 防公式注入并释放 Blob URL，toast 管理内层隐藏定时器；扩展端补齐 `[hidden]` 规则、对齐软上限文案并在清缓存时同步清理 `bf_undo`；桌面端转义 `errorCode`。
 
 **③ 工程瘦身与模块化重构**
 - 清理 1,549 个历史临时脚本与测试快照（~26 MB），统一业务规则单一出处（`parseOrigTag`、`TAG_LIMIT_BY_MODE`、`RISK_CODES`、`MAX_GROUPS`/`MAX_NAME_LEN`）。
-- 拆分 3 个超 50 KB 核心文件为职责清晰的 ≤ 17 KB 模块：`app/server.js`（4 个模块）、`app/ui/app.js`（6 个模块）、`ui/workbench.js`（6 个模块）；安装 `.git/hooks/pre-commit`（`tools/check-file-size.mjs`）文件体积护栏并新建精简 `AGENTS.md`。
+- 拆分 4 个超 20 KB 核心文件为职责清晰的 ≤ 18 KB 模块：`app/server.js`（4 个）、`app/store.js`（2 个）、`app/ui/app.js`（6 个）、`ui/workbench.js`（6 个）；安装 `.git/hooks/pre-commit`（`tools/check-file-size.mjs`）文件体积护栏并新建精简 `AGENTS.md`。
 
-**验证**：全量 18 个脚本 **1,257 通过 / 0 失败**；桌面版 `0.6.23` 真打包探针（`app.asar` 模块图 + 服务初始化）通过。
+**验证**：全量 18 个脚本 **1,274 通过 / 0 失败**；桌面版 `0.6.23` 真打包探针（14 项必需文件 + `app.asar` 模块图 + 服务初始化）通过。
 
 ## 桌面版 0.6.22 — 2026-11-23（插件版无变化）
 

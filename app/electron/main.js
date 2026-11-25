@@ -135,26 +135,33 @@ async function ensureServerAndIpc() {
 
 function registerIpcHandlers(mod) {
   const { ipcMain } = electron;
-  ipcMain.handle('api', async (_e, path, body) => {
+  // P2-14：校验 IPC 调用只能来自主工作台窗口，禁止隐藏数据通道窗口越权调用
+  const assertMainSender = (e) => {
+    if (!mainWin || mainWin.isDestroyed() || e.sender !== mainWin.webContents) {
+      throw Object.assign(new Error('非法调用来源'), { code: -403 });
+    }
+  };
+  ipcMain.handle('api', async (e, path, body, method) => {
     const t0 = Date.now();
     try {
-      const data = await mod.handleApi(path, body ?? {});
+      assertMainSender(e);
+      const data = await mod.handleApi(path, body ?? {}, method ?? null);
       const ms = Date.now() - t0;
-      // 慢请求和无请求都要留痕，否则出问题只能靠猜
       if (ms > 500) console.log(`[api] ${path} ${ms}ms`);
       return { ok: true, data };
-    } catch (e) {
-      console.error(`[api] ${path} 失败 ${Date.now() - t0}ms：${e.message}`);
-      return { ok: false, error: { code: e.code ?? -1, message: e.message } };
+    } catch (err) {
+      console.error(`[api] ${path} 失败 ${Date.now() - t0}ms：${err.message}`);
+      return { ok: false, error: { code: err.code ?? -1, message: err.message } };
     }
   });
 
   const fs = require('node:fs/promises');
 
   // 导出走原生保存对话框：数据不经过渲染进程，20MB 也不卡
-  ipcMain.handle('export-data', async () => {
+  ipcMain.handle('export-data', async (e) => {
     try {
-      const bundle = await mod.handleApi('/api/export', {});
+      assertMainSender(e);
+      const bundle = await mod.handleApi('/api/export', {}, 'POST');
       const text = JSON.stringify(bundle);
       const filename = `bilifan-data-${new Date().toISOString().slice(0, 10)}.json`;
       const { canceled, filePath } = await dialog.showSaveDialog(mainWin, {
@@ -183,8 +190,9 @@ function registerIpcHandlers(mod) {
     }
   });
 
-  ipcMain.handle('import-data', async (_e, mode) => {
+  ipcMain.handle('import-data', async (e, mode) => {
     try {
+      assertMainSender(e);
       const { canceled, filePaths } = await dialog.showOpenDialog(mainWin, {
         title: '导入抓取数据',
         properties: ['openFile'],
@@ -192,7 +200,7 @@ function registerIpcHandlers(mod) {
       });
       if (canceled || !filePaths?.[0]) return { ok: false, canceled: true };
       const text = await fs.readFile(filePaths[0], 'utf8');
-      const r = await mod.handleApi('/api/import', { text, mode: mode || 'merge' });
+      const r = await mod.handleApi('/api/import', { text, mode: mode || 'merge' }, 'POST');
       console.log('已导入 ' + filePaths[0]);
       return { ok: true, path: filePaths[0], ...r };
     } catch (e) {
@@ -212,7 +220,8 @@ function registerIpcHandlers(mod) {
    * 收尾走 server.js 的 shutdown()（flush + 关通道窗口），但它可能卡在关窗口上，
    * 所以给 3 秒上限：宁可少关一个窗口，也不能让重启按钮变成死按钮。
    */
-  ipcMain.handle('restart', async () => {
+  ipcMain.handle('restart', async (e) => {
+    assertMainSender(e);
     console.log('[app] 收到重启请求');
     try {
       await Promise.race([
@@ -406,7 +415,8 @@ if (!app.requestSingleInstanceLock()) {
       await boot();
     } catch (e) {
       console.error('启动失败', e);
-      dialog.showErrorBox('启动失败', String(e?.stack || e));
+      // P2-22：面向用户的错误弹窗不暴露完整堆栈与本机路径，完整堆栈仍记入 app.log
+      dialog.showErrorBox('启动失败', `${e?.message || String(e)}\n\n详细排查信息已记录到 logs/app.log。`);
       app.quit();
     }
   });

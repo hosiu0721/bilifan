@@ -281,13 +281,31 @@ const routes = {
   }),
 };
 
-/** 供 IPC 复用的统一入口：按路径找路由，不关心 HTTP 方法 */
-export async function handleApi(rawPath, body = {}) {
+/**
+ * 供 IPC 复用的统一入口（P2-14）：
+ *   - 仅接受 /api/ 前缀的精确路由匹配（不再用 endsWith 模糊匹配）
+ *   - 显式传入 method（'GET'|'POST'）时强制校验方法一致性，方法不匹配返回 405
+ */
+export async function handleApi(rawPath, body = {}, method = null) {
   const [path, qs] = String(rawPath).split('?');
+  if (!path.startsWith('/api/')) throw Object.assign(new Error(`未知接口 ${path}`), { code: -404 });
   const query = qs ? Object.fromEntries(new URLSearchParams(qs)) : {};
-  const key = Object.keys(routes).find((k) => k.endsWith(' ' + path));
-  if (!key) throw Object.assign(new Error(`未知接口 ${path}`), { code: -404 });
-  return routes[key]({ ...query, ...(body ?? {}) });
+  let handler;
+  if (method) {
+    const m = String(method).toUpperCase();
+    handler = routes[`${m} ${path}`];
+    if (!handler) {
+      const other = m === 'GET' ? 'POST' : m === 'POST' ? 'GET' : null;
+      if (other && routes[`${other} ${path}`]) {
+        throw Object.assign(new Error(`${path} 只接受 ${other}（收到 ${m}）`), { code: 405 });
+      }
+      throw Object.assign(new Error(`未知接口 ${path}`), { code: -404 });
+    }
+  } else {
+    handler = routes[`GET ${path}`] ?? routes[`POST ${path}`];
+    if (!handler) throw Object.assign(new Error(`未知接口 ${path}`), { code: -404 });
+  }
+  return handler({ ...query, ...(body ?? {}) });
 }
 
 /* ---------------- HTTP 与安全校验 ---------------- */

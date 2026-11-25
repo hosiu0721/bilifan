@@ -9,7 +9,14 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('bili', {
   /** @param {string} path 例如 /api/status @param {object|null} body POST 用 */
-  api: (path, body) => ipcRenderer.invoke('api', path, body ?? null),
+  api: (path, body) => {
+    // P2-14：桥接层先做路径前缀校验，并按是否有请求体推导显式 HTTP 方法
+    if (typeof path !== 'string' || !path.startsWith('/api/')) {
+      return Promise.resolve({ ok: false, error: { code: -404, message: `非法接口路径 ${path}` } });
+    }
+    const method = body === null || body === undefined ? 'GET' : 'POST';
+    return ipcRenderer.invoke('api', path, body ?? null, method);
+  },
   /** 导出到用户选的文件（原生保存对话框，不经过浏览器下载目录） */
   exportData: () => ipcRenderer.invoke('export-data'),
   /** 选文件并导入 */

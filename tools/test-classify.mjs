@@ -302,5 +302,13 @@ eq('模板：数码UP', presetResult[2].primary, '科技数码');
   eq('分区名对不上分类时忽略', confOf(classifyUp({ ...tagged, tids: [{ tid: 999, name: '未知区', count: 9 }] }, c), '游戏'), before);
 }
 
+/* ---------------- P2-19：parseCategories 保留超长分类名不静默截断 ---------------- */
+{
+  const longName = '这是一个超过十六个字的超级长分类名称';
+  const parsed = parseCategories(`${longName}: 游戏, 攻略`);
+  eq('P2-19 parseCategories 保留完整超长名称不静默截断', parsed[0]?.name, longName);
+  ok('P2-19 超长名称长度 > 16 可触发预览标红与写回拦截', (parsed[0]?.name?.length ?? 0) > 16);
+}
+
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 if (fail) process.exit(1);

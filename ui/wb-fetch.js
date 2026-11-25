@@ -165,6 +165,7 @@ function renderStats({ ok = 0, fail = 0, videos = 0, cached = 0 } = {}) {
 
 export async function startFetch() {
   if (state.busy) return;
+  state.upsVersion += 1;
   state.running = true;
   state.slowdown = false;
   state.autoSwitched = false;
@@ -261,6 +262,7 @@ export async function startFetch() {
       cachePutFollowings(followRecord);
     }
 
+    state.upsVersion += 1;
     state.ups = followRecord.list.map((u) => ({ ...u, videos: [], ...parseOrigTag(u.tag) }));
     state.results = [];
     state.overrides = {};

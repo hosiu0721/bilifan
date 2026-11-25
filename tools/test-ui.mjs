@@ -193,6 +193,18 @@ try {
   }, tricky);
   const previewCats = await page.$$eval('#catPreview .cat-mini', (els) => els.map((e) => e.childNodes[0].textContent.trim()));
   eq('P1-27 前端实时预览过滤注释并去重', previewCats, ['游戏', '音乐']);
+  // P2-19：超长分类名不再静默截断，预览必须标红「名称超长」
+  await page.evaluate(() => {
+    const t = document.querySelector('#catInput');
+    t.value = '这是一个超过十六个字的超级长分类名称: 游戏';
+    t.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  ok('P2-19 超过 16 字的分类名在预览区触发 invalid 标红', await page.$eval('#catPreview .cat-mini', (el) => el.classList.contains('invalid') && el.textContent.includes('名称超长')));
+  await page.evaluate((txt) => {
+    const t = document.querySelector('#catInput');
+    t.value = txt;
+    t.dispatchEvent(new Event('input', { bubbles: true }));
+  }, tricky);
   await page.click('#btnClassify');
   await page.waitForFunction(() => document.querySelector('.panel.is-active')?.id === 'panel-4', { timeout: 20000 });
   const statusAfterTricky = await (await fetch(`${BASE}/api/status`)).json();

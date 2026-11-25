@@ -67,7 +67,8 @@ export function parseCategories(text) {
     const line = rawLine.trim();
     if (!line || line.startsWith('#') || line.startsWith('//')) continue;
     const m = line.split(/[:：]/);
-    const name = (m.length > 1 ? m[0] : line).trim().slice(0, 16);
+    // P2-19：解析时保留原分类名不静默截断，让前端预览标红、toast 提示与 plan.js:finalize 超长拦截真正生效
+    const name = (m.length > 1 ? m[0] : line).trim();
     if (!name) continue;
     const key = norm(name);
     if (seen.has(key)) continue;

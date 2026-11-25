@@ -295,16 +295,16 @@ B 站接口启用了 WBI 签名与风控校验，扩展页面直接跨站请求�
 ## 开发与测试
 
 ```bash
-node tools/validate.mjs        # manifest 完整性 + DOM 引用一致性 + ../src 护栏（59 项）
+node tools/validate.mjs        # manifest 完整性 + DOM 引用一致性 + ../src 护栏（64 项）
 node tools/test-api.mjs        # WBI 签名 + 限流取消 + 请求中止（81 项）
-node tools/test-classify.mjs   # 解析/归属唯一性/打分/两级候选（96 项）
+node tools/test-classify.mjs   # 解析/归属唯一性/打分/两级候选（98 项）
 node tools/test-plan.mjs       # 写回计划：分组上限、分批、特别关注（54 项）
 node tools/test-paginate.mjs   # 翻页去重、重复数据不停机、中途取消（29 项）
 node tools/smoke.mjs           # 端到端：真实 HTML + 真实模块 + 假数据（66 项）
 node tools/make-icons.mjs      # 重新生成图标
 ```
 
-完整 **18 个脚本 / 1257 条断言**（含桌面版的 store、通道、IPC、UI 测试）以及每个脚本的依赖要求，见 **[docs/接手说明.md](docs/接手说明.md)**。
+完整 **18 个脚本 / 1274 条断言**（含桌面版的 store、通道、IPC、UI 测试）以及每个脚本的依赖要求，见 **[docs/接手说明.md](docs/接手说明.md)**。
 
 `smoke.mjs` 需要 jsdom，但它**不在** `app/package.json` 的依赖里。解析顺序：仓库内 `app/node_modules` → 环境变量 `JSDOM_DIR` → 旧开发机全局路径；三者都没有会 exit 2 并打印怎么装。补一个即可：`npm --prefix app i -D jsdom`。
 其中「单个请求永久挂死不能拖垮整条流程」是回归用例，对应曾经的卡死问题。

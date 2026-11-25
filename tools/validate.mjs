@@ -295,6 +295,11 @@ ok('无硬编码密钥', !/SESSDATA\s*=\s*['"][A-Za-z0-9%]/.test(wb + read('src/
   ok('P2-16 双端 toast 管理内层 hide 定时器', /toastHideTimer/.test(read('app/ui/ui-core.js')) && /toastHideTimer/.test(wb));
   ok('P2-17 / P2-18 扩展版 CSS 含 [hidden] 规则且文案对齐软上限', /\[hidden\]\s*\{\s*display:\s*none\s*!important/.test(read('ui/workbench.css')) && !/最多\s*20\s*个分类/.test(html));
   ok('P2-21 清缓存同步清理 bf_undo 且 errorCode 已转义', /bf_undo/.test(read('ui/workbench.js')) && /esc\(u\.errorCode\)/.test(read('app/ui/ui-data.js')));
+  ok('P2-1 双端会话恢复与结果刷新带版本/序号防竞态', /upsVersion/.test(wb) && /resultsReqId/.test(read('app/ui/ui-results.js')));
+  ok('P2-7 store-io 原子写使用唯一临时文件名', /process\.pid/.test(read('app/store-io.js')) && /writeFileAtomic/.test(read('app/store.js')));
+  ok('P2-10 helper.js diag 无裸 catch 吞关注列表取样错误', !/catch\s*\{\s*\}/.test(helperSrc.slice(helperSrc.indexOf('diag:'))));
+  ok('P2-14 preload 校验 /api/ 前缀并传 method，main 校验主窗口来源', /startsWith\('\/api\/'\)/.test(read('app/electron/preload.cjs')) && /assertMainSender/.test(read('app/electron/main.js')));
+  ok('P2-22 启动失败弹窗不暴露完整堆栈', !/showErrorBox\([^)]*stack/.test(read('app/electron/main.js')));
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

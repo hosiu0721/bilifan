@@ -47,6 +47,7 @@ export const state = {
   refetchAllRunning: false,
   undoRunning: false,
   dataReqId: 0,
+  resultsReqId: 0,
   saveCatChain: Promise.resolve(),
   page: 1,
   pageSize: 50,

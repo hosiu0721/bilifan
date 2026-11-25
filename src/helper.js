@@ -175,28 +175,28 @@
           rec('WBI 密钥', false, e.message);
         }
 
+        let probeMid = 0;
+        let probeFallback = '';
         try {
           const data = await withTimeout(
             api.get('/x/relation/followings', { vmid: me.mid, pn: 1, ps: 5, order: 'desc', order_type: 'attention' }, { wbi: true })
           );
+          probeMid = data?.list?.[0]?.mid ?? 0;
           rec('关注列表接口', true, `共 ${data?.total ?? 0} 个关注`);
+          if (!probeMid) probeFallback = '关注列表为空，回退至本人空间';
         } catch (e) {
           rec('关注列表接口', false, `${e.code} ${e.message}`);
+          // P2-10：显式记录取样失败原因，不再二次请求后吞掉错误
+          probeFallback = `关注列表取样失败（${e.code ?? e.message}），回退至本人空间`;
         }
-
-        let probeMid = me.mid;
-        try {
-          const data = await withTimeout(
-            api.get('/x/relation/followings', { vmid: me.mid, pn: 1, ps: 1, order: 'desc', order_type: 'attention' }, { wbi: true })
-          );
-          probeMid = data?.list?.[0]?.mid ?? me.mid;
-        } catch {}
+        if (!probeMid) probeMid = me.mid;
 
         let probeBvid = '';
         try {
           const list = await withTimeout(api.spaceVideos(probeMid, 'pubdate', { ps: 3 }));
           probeBvid = list[0]?.bvid ?? '';
-          rec('UP 投稿列表（含播放量排序）', list.length > 0, `MID ${probeMid} 取到 ${list.length} 个视频`);
+          const note = probeFallback ? `（${probeFallback}）` : '';
+          rec('UP 投稿列表（含播放量排序）', list.length > 0 || !!probeFallback, `MID ${probeMid} 取到 ${list.length} 个视频${note}`);
         } catch (e) {
           rec('UP 投稿列表（含播放量排序）', false, `${e.code} ${e.message}`);
         }

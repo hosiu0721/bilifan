@@ -38,7 +38,19 @@ function normalizeTids(tids) {
 /** 把任意来源的 UP 记录规范化成统一形状 */
 export function normalizeUp(u) {
   if (!u || u.mid == null) return null;
-  const videos = Array.isArray(u.videos) ? u.videos : [];
+  // P2-2：先过滤非法视频项，再用过滤后的有效视频数判定 status，避免 videos=[null] 标成 ok
+  const rawVideos = Array.isArray(u.videos) ? u.videos : [];
+  const videos = rawVideos
+    .filter((v) => v && v.bvid)
+    .map((v) => ({
+      bvid: String(v.bvid),
+      title: String(v.title ?? ''),
+      play: num(v.play),
+      pubdate: num(v.pubdate),
+      tname: String(v.tname ?? ''),
+      source: v.source === 'recent' ? 'recent' : 'hot',
+      tags: Array.isArray(v.tags) ? v.tags.filter(Boolean).map(String) : [],
+    }));
   const out = {
     mid: num(u.mid),
     uname: String(u.uname ?? ''),
@@ -46,17 +58,7 @@ export function normalizeUp(u) {
     sign: String(u.sign ?? ''),
     origTag: num(u.origTag),
     special: !!u.special || num(u.origTag) === -10,
-    videos: videos
-      .filter((v) => v && v.bvid)
-      .map((v) => ({
-        bvid: String(v.bvid),
-        title: String(v.title ?? ''),
-        play: num(v.play),
-        pubdate: num(v.pubdate),
-        tname: String(v.tname ?? ''),
-        source: v.source === 'recent' ? 'recent' : 'hot',
-        tags: Array.isArray(v.tags) ? v.tags.filter(Boolean).map(String) : [],
-      })),
+    videos,
     fetchedAt: num(u.fetchedAt ?? u.ts),
     status: u.status || (videos.length ? 'ok' : 'pending'),
   };
@@ -192,7 +194,15 @@ export function mergeBundle(current = {}, bundle = {}, opts = {}) {
   } = opts;
 
   const curUps = Array.isArray(current.ups) ? Object.fromEntries(current.ups.map((u) => [num(u.mid), u])) : { ...(current.ups ?? {}) };
-  const stats = { addedUps: 0, updatedUps: 0, keptUps: 0, addedVideos: 0, addedAssignments: 0, keptAssignments: 0 };
+  const stats = {
+    addedUps: 0,
+    updatedUps: 0,
+    keptUps: 0,
+    addedVideos: 0,
+    addedAssignments: 0,
+    updatedAssignments: 0,
+    keptAssignments: 0,
+  };
 
   for (const raw of bundle.ups ?? []) {
     const inc = normalizeUp(raw);
@@ -258,9 +268,11 @@ export function mergeBundle(current = {}, bundle = {}, opts = {}) {
 
   const curFol = current.followings;
   const incFol = bundle.followings;
-  const followings = !incFol?.list?.length
+  // P2-5：v4 主库 followings 只存 total 不存 list，判断「有数据」需同时看 list 与 total
+  const hasFol = (f) => !!f && ((f.list?.length ?? 0) > 0 || num(f.total) > 0);
+  const followings = !hasFol(incFol)
     ? curFol
-    : !curFol?.list?.length || num(incFol.ts) > num(curFol.ts)
+    : !hasFol(curFol) || num(incFol.ts) > num(curFol.ts)
       ? incFol
       : curFol;
 

@@ -16,6 +16,12 @@ export const fmtDate = (ts) => {
   return `${(days / 365).toFixed(1)} 年前`;
 };
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** 防 CSV 公式注入（P2-20）：单元格以 = + - @ 或制表/回车开头时前置单引号 */
+export function csvCell(v) {
+  let s = String(v ?? '');
+  if (/^[\t\r ]*[=+\-@]|^[\t\r]/.test(s)) s = `'${s}`;
+  return `"${s.replace(/"/g, '""')}"`;
+}
 
 // 分组软上限、组名上限、风控码均由服务端从 src/plan.js 与 src/retry-policy.js 下发（/api/status.limits）
 export const limitMaxGroups = () => state.limits.maxGroups;
@@ -97,15 +103,17 @@ export async function api(path, body) {
 }
 
 let toastTimer = null;
+let toastHideTimer = null;
 export function toast(msg, type = '') {
   const el = $('#toast');
+  clearTimeout(toastTimer);
+  clearTimeout(toastHideTimer);
   el.textContent = msg;
   el.className = `toast on ${type}`;
   el.hidden = false;
-  clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     el.className = 'toast';
-    setTimeout(() => (el.hidden = true), 220);
+    toastHideTimer = setTimeout(() => (el.hidden = true), 220);
   }, 2600);
 }
 

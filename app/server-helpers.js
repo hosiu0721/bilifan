@@ -4,6 +4,22 @@
  * 独立拆出以控制单文件体积，并方便单测直接验证边界条件。
  */
 
+import { resolve, relative, isAbsolute } from 'node:path';
+
+/**
+ * 静态文件安全路径解析（P2-15）：用 path.relative 校验边界，防目录穿越与兄弟前缀绕过。
+ * 越界时返回 null。
+ */
+export function resolveSafePath(baseDir, relPath) {
+  const base = resolve(baseDir);
+  const target = resolve(base, String(relPath ?? '').replace(/^[/\\]+/, ''));
+  const rel = relative(base, target);
+  if (!rel || rel === '..' || rel.startsWith('../') || rel.startsWith('..\\') || isAbsolute(rel)) {
+    return null;
+  }
+  return target;
+}
+
 /**
  * 单例通道创建器（P1-19 / N-25）：并发调用共享同一个 in-flight Promise，避免同时创建多个通道与隐藏窗口；
  * 创建失败时清掉 pending，允许后续调用重试；reset()/use() 通过代数 token 丢弃过期 pending 的回写。

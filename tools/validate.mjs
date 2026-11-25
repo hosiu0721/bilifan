@@ -288,6 +288,13 @@ ok('无硬编码密钥', !/SESSDATA\s*=\s*['"][A-Za-z0-9%]/.test(wb + read('src/
   ok('P1-10 扩展工作台写回计划传入 primaryOf 走统一一对一裁决', /buildWritePlan\([^\n]*primaryOf/.test(wb));
   ok('P1-13 扩展工作台撤销接入共享层 runUndo / countUndoable / pruneUndoLog', /runUndo/.test(wb) && /countUndoable/.test(wb) && /pruneUndoLog/.test(wb));
   ok('阶段 36 server.js fetchUp 调用 ch.call 前剥离 AbortSignal', /stripFetchSignal\(opts\)/.test(read('app/server.js')));
+  const helperSrc = read('src/helper.js');
+  const bgSrc = read('src/background.js');
+  ok('P2-12 helper.js 用 Object.hasOwn 查指令并校验 sender', /Object\.hasOwn\(commands/.test(helperSrc) && /sender\?\.id/.test(helperSrc));
+  ok('P2-9 / P2-12 background.js 收窄通道域并校验 sender', /\^https:\\\/\\\/\(www\|space\)\\\.bilibili\\\.com\\\//.test(bgSrc) && /sender\?\.id/.test(bgSrc));
+  ok('P2-16 双端 toast 管理内层 hide 定时器', /toastHideTimer/.test(read('app/ui/ui-core.js')) && /toastHideTimer/.test(wb));
+  ok('P2-17 / P2-18 扩展版 CSS 含 [hidden] 规则且文案对齐软上限', /\[hidden\]\s*\{\s*display:\s*none\s*!important/.test(read('ui/workbench.css')) && !/最多\s*20\s*个分类/.test(html));
+  ok('P2-21 清缓存同步清理 bf_undo 且 errorCode 已转义', /bf_undo/.test(read('ui/workbench.js')) && /esc\(u\.errorCode\)/.test(read('app/ui/ui-data.js')));
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

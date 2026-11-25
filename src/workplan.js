@@ -42,13 +42,18 @@ const hasTags = (v) => Array.isArray(v?.tags) && v.tags.length > 0;
  * 兼容：老数据（迁移失败时仍带 videos）和测试里手写的 { videos: [...] } 走现场统计。
  */
 export function videoStatsOf(up) {
-  if (Number.isFinite(up?.videoCount)) {
+  // P2-3：兼容 JSON 往返后的字符串数字，与 portable.js:num() 口径一致
+  const rawVc = up?.videoCount;
+  const vcNum = rawVc === null || rawVc === undefined || rawVc === '' || typeof rawVc === 'boolean' ? NaN : Number(rawVc);
+  if (Number.isFinite(vcNum)) {
+    const rawTc = up?.taggedCount;
+    const tcNum = rawTc === null || rawTc === undefined || rawTc === '' || typeof rawTc === 'boolean' ? 0 : Number(rawTc);
     return {
-      count: up.videoCount,
-      tagged: up.taggedCount ?? 0,
+      count: Math.max(0, vcNum),
+      tagged: Number.isFinite(tcNum) ? Math.max(0, tcNum) : 0,
       missingTname: !!up.missingTname,
       hasPubdate: !!up.hasPubdate,
-      latestAt: up.latestAt ?? 0,
+      latestAt: Number(up.latestAt) || 0,
     };
   }
   const videos = Array.isArray(up?.videos) ? up.videos : [];
@@ -178,7 +183,8 @@ export function planAll(ups, target, { ttlHours = 0, limit = 0, now = Date.now()
   let considered = 0;
 
   for (const up of ups) {
-    if (only && !only.has(up.mid)) continue;
+    // P2-4：only 已统一转 Number，这里同步转 Number(up.mid) 避免字符串 mid 静默失配
+    if (only && !only.has(Number(up.mid))) continue;
     // 特别关注（tagid = -10）只是不参与写回，抓取照常 —— 否则这些 UP 永远没有数据
     considered += 1;
 

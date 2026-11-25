@@ -34,6 +34,7 @@ code {
 }
 .muted { color: var(--ink-3); font-size: 13px; }
 .hidden { display: none !important; }
+[hidden] { display: none !important; }
 
 /* ---------- 顶栏 ---------- */
 .topbar {

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../app/store.js';
 import { createCrawler } from '../app/crawler.js';
-import { planWork, planAll, normalizeTarget, MODE_RANK, SCOPES, matchScope } from '../src/workplan.js';
+import { planWork, planAll, normalizeTarget, videoStatsOf, MODE_RANK, SCOPES, matchScope } from '../src/workplan.js';
 
 let pass = 0;
 let fail = 0;
@@ -295,6 +295,22 @@ function mkCrawler(store, { fulls, fills }) {
   eq('强制重抓走全抓', fulls, [1]);
   eq('没有补抓', fills.length, 0);
   eq('完成 1 个', st.ok, 1);
+}
+
+/* ---------------- P2-3 / P2-4：字符串数字摘要与字符串 mid 过滤 ---------------- */
+{
+  const stStr = videoStatsOf({ videoCount: '5', taggedCount: '3', missingTname: false, hasPubdate: true, latestAt: '1700000000' });
+  eq('P2-3 videoStatsOf 兼容字符串数字 videoCount', stStr.count, 5);
+  eq('P2-3 videoStatsOf 兼容字符串数字 taggedCount', stStr.tagged, 3);
+  const stBlank = videoStatsOf({ videoCount: '', videos: [V('BV1', ['a'])] });
+  eq('P2-3 空字符串 videoCount 回退到 videos 数组统计', stBlank.count, 1);
+
+  const p = planAll(
+    [{ mid: '123', uname: '字符串mid', videos: [], fetchedAt: 0 }],
+    normalizeTarget(),
+    { mids: [123] }
+  );
+  eq('P2-4 planAll mids 过滤兼容字符串 up.mid', p.items.length, 1);
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

@@ -153,7 +153,7 @@ function dataRow(u) {
     : u.emptyKind === 'no-upload'
     ? '<span class="badge">确认无投稿</span>'
     : u.status === 'fail'
-    ? '<span class="badge err">接口返空' + (u.errorCode ? '（' + u.errorCode + '）' : '') + ' · 可重试</span>'
+    ? '<span class="badge err">接口返空' + (u.errorCode ? '（' + esc(u.errorCode) + '）' : '') + ' · 可重试</span>'
     : u.fetchedAt
     ? '<span class="badge warn">无视频</span>'
     : '<span class="badge">未抓取</span>';

@@ -272,5 +272,21 @@ eq('正常包通过', validateBundle({ schema: SCHEMA, ups: [] }).ok, true);
   eq('parseOrigTag [123, -10] 同时保留主组与特别关注', parseOrigTag([123, -10]), { origTag: 123, special: true });
 }
 
+/* ---------------- P2-2 / P2-5：normalizeUp 过滤后判状态 + mergeBundle 统计与 total 合并 ---------------- */
+{
+  const badVid = normalizeUp({ mid: 1, videos: [null, { title: '无 bvid' }] });
+  eq('P2-2 videos 过滤后为空时 status 不应标 ok', badVid.status, 'pending');
+  eq('P2-2 有效 videos 仍为空数组', badVid.videos, []);
+
+  const m1 = mergeBundle({ ups: {}, assignments: {} }, { schema: SCHEMA, ups: [], assignments: {} });
+  eq('P2-5 stats 初始化 updatedAssignments 为 0', m1.stats.updatedAssignments, 0);
+
+  const m2 = mergeBundle(
+    { ups: {}, followings: { total: 100, pages: 2, ts: 100 } },
+    { schema: SCHEMA, ups: [], followings: { total: 120, pages: 3, ts: 200 } }
+  );
+  eq('P2-5 followings 仅含 total（无 list）且更新时采纳 incoming', m2.data.followings.total, 120);
+}
+
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 if (fail) process.exit(1);

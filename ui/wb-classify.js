@@ -7,7 +7,7 @@ import { extractCandidates, categoriesFromSelection } from '../src/tagpool.js';
 import { PRESETS } from '../src/dict.js';
 import { buildWritePlan, MAX_GROUPS, MAX_NAME_LEN } from '../src/plan.js';
 import { pruneInvalidAssignments } from '../src/portable.js';
-import { $, $$, esc, fmtNum, state, toast, log } from './wb-core.js';
+import { $, $$, esc, fmtNum, csvCell, state, toast, log } from './wb-core.js';
 import { saveSettings } from './wb-cache.js';
 import { goStep, unlockSteps } from './wb-fetch.js';
 
@@ -320,7 +320,7 @@ export function exportCsv() {
       `https://space.bilibili.com/${r.mid}/upload/video`,
     ]);
   }
-  const csv = '\ufeff' + rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+  const csv = '\ufeff' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n');
   download(`bili-following-${Date.now()}.csv`, csv, 'text/csv;charset=utf-8');
   toast('已导出 CSV');
 }

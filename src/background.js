@@ -62,7 +62,8 @@ async function aliveTab() {
   if (!id) return null;
   try {
     const tab = await chrome.tabs.get(id);
-    if (tab && /bilibili\.com/.test(tab.url || tab.pendingUrl || '')) return tab;
+    // P2-9：与 manifest.json content_scripts 注入域对齐，只把 www/space 当成有效通道页
+    if (tab && /^https:\/\/(www|space)\.bilibili\.com\//.test(tab.url || tab.pendingUrl || '')) return tab;
   } catch {
     /* 已关闭 */
   }
@@ -175,6 +176,8 @@ async function callHelper(cmd, payload = {}) {
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || msg.ch !== CH || msg.dir !== 'call') return;
+  // P2-12：拒绝非本扩展来源的调用消息
+  if (sender?.id && sender.id !== chrome.runtime.id) return;
   keepAliveStart();
   (async () => {
     try {

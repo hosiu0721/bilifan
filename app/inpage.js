@@ -14,7 +14,13 @@
 (() => {
   const readCookie = (name) => {
     const m = document.cookie.match(new RegExp('(^|;\\s*)' + name + '=([^;]*)'));
-    return m ? decodeURIComponent(m[2]) : '';
+    if (!m) return '';
+    // P2-11：cookie 含裸 % 时避免抛 URIError，回退原始值
+    try {
+      return decodeURIComponent(m[2]);
+    } catch {
+      return m[2];
+    }
   };
 
   let api = null;
@@ -207,10 +213,9 @@
       return { ok: false, error: { code: -401, message: '调用凭据不匹配' } };
     }
     try {
-      const fn = commands[cmd];
-      // 未知指令也要走返回体，不能裸抛：调用方约定的是 {ok,error}，
-      // 抛出去会变成未处理 rejection
-      if (!fn) throw new Error('未知指令 ' + cmd);
+      // P2-12：用 Object.hasOwn 避免 constructor / toString 等原型属性绕过未知指令拦截
+      const fn = typeof cmd === 'string' && Object.hasOwn(commands, cmd) ? commands[cmd] : null;
+      if (!fn) throw Object.assign(new Error('未知指令 ' + cmd), { code: -404 });
       return { ok: true, data: await fn(args || {}) };
     } catch (e) {
       return { ok: false, error: { code: e && e.code, message: (e && e.message) || String(e) } };

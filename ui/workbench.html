@@ -143,7 +143,8 @@
         <textarea id="catInput" rows="7" spellcheck="false" placeholder="游戏: 单机, 实况, 攻略, 原神&#10;科技数码: 手机, 评测, 装机&#10;美食&#10;生活: vlog, 日常, 旅行"></textarea>
         <p class="hint">
           每行一个分类，写法 <code>分类名: 关键词1, 关键词2</code>；不写关键词就用分类名本身去匹配标题和标签。
-          分类名 ≤ 16 字（B站分组硬限制），最多 20 个分类。
+          分类名 ≤ 16 字。B 站对分组数量有上限，但具体数字随账号和版本变化（经验值 15~16 个），
+          超了建组会被接口拒绝——写回会在建组处中断，已完成的部分可以撤销。
         </p>
         <div class="preview" id="catPreview"></div>
       </div>

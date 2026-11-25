@@ -351,6 +351,7 @@ await tick(50);
 click($('#btnClearCache')); // confirm 已桩为 true
 await tick(300);
 eq('缓存已清空', $$('.up-card').length, 0);
+eq('P2-21 清缓存同步清掉 bf_undo', chrome.storage.local._data.bf_undo, undefined);
 
 MOCK.hang = UPS[0].mid;
 const beforeUp = calls.filter((c) => c.cmd === 'upVideos').length;

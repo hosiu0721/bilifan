@@ -158,11 +158,13 @@ function bindEvents() {
     if (!window.confirm('清空本地缓存？下次抓取会重新请求全部数据。')) return;
     await cacheClear();
     await cacheClearFollowings();
-    await chrome.storage.local.remove(['bf_meta']);
+    // P2-21：清缓存同步清掉撤销记录，避免「撤销上次写回」指向空数据
+    await chrome.storage.local.remove(['bf_meta', 'bf_undo', 'bf_undo_at']);
     state.ups = [];
     state.results = [];
     state.overrides = {};
     state.candidates = [];
+    state.lastWriteback = null;
     $('#cards').innerHTML = '';
     $('#groupNav').innerHTML = '';
     renderCacheStat(0);

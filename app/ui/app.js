@@ -6,6 +6,7 @@ import {
   $,
   $$,
   esc,
+  csvCell,
   state,
   setCoreHooks,
   api,
@@ -352,21 +353,25 @@ function bindEvents() {
 
   $('#btnExportJson').addEventListener('click', () => {
     const blob = new Blob([JSON.stringify(state.results, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
+    a.href = url;
     a.download = `bili-following-${Date.now()}.json`;
     a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
   });
   $('#btnExportCsv').addEventListener('click', () => {
     const rows = [['mid', 'UP名', '分类', '置信度', '命中标签']];
     for (const r of state.results) {
       rows.push([r.mid, r.uname, r.primary, (r.scores[0]?.conf ?? 0).toFixed(2), (r.scores[0]?.matchedTags ?? []).slice(0, 6).join('/')]);
     }
-    const csv = '\ufeff' + rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+    const csv = '\ufeff' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n');
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    a.href = url;
     a.download = `bili-following-${Date.now()}.csv`;
     a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
   });
   $('#btnWriteback').addEventListener('click', openWriteback);
 

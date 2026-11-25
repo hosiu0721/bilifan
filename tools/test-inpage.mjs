@@ -99,5 +99,31 @@ ok('popup 里有 esc 函数', /const esc = \(s\) =>/.test(popup));
 ok('uname 经过 esc', /esc\(meta\.bf_meta\.me\.uname\)/.test(popup));
 ok('没有裸的 uname 插值', !/\$\{meta\.bf_meta\.me\.uname\}/.test(popup));
 
+/* ---------------- P2-11 / P2-12 / P2-15 / P2-20 ---------------- */
+{
+  const protoCall = await sandbox.__bfCall('constructor', {}, 'n0nce');
+  eq('P2-12 inpage 原型属性 constructor 被拒（-404）', protoCall.ok, false);
+  eq('P2-12 inpage 原型属性返回 -404', protoCall.error?.code, -404);
+  const protoToStr = await sandbox.__bfCall('toString', {}, 'n0nce');
+  eq('P2-12 inpage 原型属性 toString 被拒', protoToStr.error?.code, -404);
+
+  sandbox.document.cookie = 'DedeUserID=123%ZZ; bili_jct=abc%E0';
+  const who = await sandbox.__bfCall('whoami', {}, 'n0nce');
+  eq('P2-11 cookie 含裸 % 时 readCookie 不抛 URIError', who.ok, true);
+
+  const { resolveSafePath } = await import('../app/server-helpers.js');
+  eq('P2-15 目录穿越 ../ 被拒', resolveSafePath('/app/ui', '../server.js'), null);
+  eq('P2-15 兄弟目录前缀绕过被拒', resolveSafePath('/app/ui', '../ui-secret/x.js'), null);
+  ok('P2-15 合法子路径通过', !!resolveSafePath('/app/ui', 'app.html'));
+
+  const { csvCell: appCsvCell } = await import('../app/ui/ui-core.js');
+  const { csvCell: wbCsvCell } = await import('../ui/wb-core.js');
+  for (const [label, fn] of [['桌面端', appCsvCell], ['扩展端', wbCsvCell]]) {
+    eq(`P2-20 ${label} CSV 公式 = 前置单引号`, fn('=HYPERLINK("http://x")'), `"'=HYPERLINK(""http://x"")"`);
+    eq(`P2-20 ${label} CSV 带前导空格公式防护`, fn(' +1+1'), `"' +1+1"`);
+    eq(`P2-20 ${label} CSV 普通文本不受影响`, fn('普通UP'), '"普通UP"');
+  }
+}
+
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 if (fail) process.exit(1);

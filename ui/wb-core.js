@@ -25,6 +25,12 @@ export const $$ = (sel) => [...document.querySelectorAll(sel)];
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const fmtNum = (n) => (n >= 10000 ? `${(n / 10000).toFixed(1)}万` : String(n));
+/** 防 CSV 公式注入（P2-20）：单元格以 = + - @ 或制表/回车开头时前置单引号 */
+export function csvCell(v) {
+  let s = String(v ?? '');
+  if (/^[\t\r ]*[=+\-@]|^[\t\r]/.test(s)) s = `'${s}`;
+  return `"${s.replace(/"/g, '""')}"`;
+}
 
 export const state = {
   me: null,
@@ -300,15 +306,17 @@ export function setPhase(p) {
 /* ============================ 提示 ============================ */
 
 let toastTimer = null;
+let toastHideTimer = null;
 export function toast(msg, type = '') {
   const el = $('#toast');
+  clearTimeout(toastTimer);
+  clearTimeout(toastHideTimer);
   el.textContent = msg;
   el.className = `toast on ${type}`;
   el.hidden = false;
-  clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     el.className = 'toast';
-    setTimeout(() => (el.hidden = true), 220);
+    toastHideTimer = setTimeout(() => (el.hidden = true), 220);
   }, 2600);
 }
 

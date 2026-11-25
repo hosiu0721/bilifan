@@ -15,7 +15,13 @@
 
   const readCookie = (name) => {
     const m = document.cookie.match(new RegExp(`(^|;\\s*)${name}=([^;]*)`));
-    return m ? decodeURIComponent(m[2]) : '';
+    if (!m) return '';
+    // P2-11：cookie 含裸 % 时 decodeURIComponent 会抛 URIError，回退原始值
+    try {
+      return decodeURIComponent(m[2]);
+    } catch {
+      return m[2];
+    }
   };
 
   async function getApi() {
@@ -229,7 +235,9 @@
 
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!msg || msg.ch !== CH || msg.dir !== 'req') return;
-    const fn = commands[msg.cmd];
+    // P2-12：仅接受来自本扩展的消息，且用 Object.hasOwn 防止 constructor 等原型属性命中
+    if (sender?.id && sender.id !== chrome.runtime.id) return;
+    const fn = typeof msg.cmd === 'string' && Object.hasOwn(commands, msg.cmd) ? commands[msg.cmd] : null;
     if (!fn) {
       sendResponse({ ok: false, error: { code: -404, message: `未知指令 ${msg.cmd}` } });
       return;

@@ -18,6 +18,7 @@ import { SRC_DIR, APP_DIR } from './paths.js';
 import {
   createChannelMemo,
   stripFetchSignal,
+  resolveSafePath,
   resolveFollowingsCache,
   MAX_BODY_BYTES,
   readBody,
@@ -33,6 +34,7 @@ import { createClassifyWritebackRoutes } from './server-routes-classify.js';
 export {
   createChannelMemo,
   stripFetchSignal,
+  resolveSafePath,
   resolveFollowingsCache,
   readBody,
   parsePositiveInt,
@@ -303,8 +305,9 @@ async function serveStatic(res, urlPath, injectToken = '') {
   ];
   for (const b of bases) {
     if (rel.startsWith(b.prefix) || b.prefix === '') {
-      const file = join(b.dir, b.prefix ? rel.slice(b.prefix.length) : rel);
-      if (!file.startsWith(b.dir)) continue; // 防目录穿越
+      const sub = b.prefix ? rel.slice(b.prefix.length) : rel;
+      const file = resolveSafePath(b.dir, sub);
+      if (!file) continue; // P2-15：path.relative 边界防目录穿越
       if (existsSync(file)) {
         if (injectToken && file.endsWith('app.html')) {
           const safe = String(injectToken)

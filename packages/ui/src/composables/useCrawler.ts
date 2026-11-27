@@ -1,0 +1,360 @@
+import { computed, reactive, ref } from 'vue';
+import type { AccountInfo, CrawlScope, FetchMode, UpSummary } from '@bilifan/host-contract';
+import {
+  collectFollowings,
+  isRiskCode,
+  normalizeTarget,
+  planAll,
+  sleep,
+  TAG_LIMIT_BY_MODE,
+} from '@bilifan/core';
+import type { HostEnv } from '../context/host.js';
+
+export interface CrawlLogLine {
+  id: number;
+  time: string;
+  level: 'info' | 'ok' | 'warn' | 'err';
+  text: string;
+}
+
+export interface CrawlConfig {
+  scope: CrawlScope;
+  mode: FetchMode;
+  speed: 'safe' | 'normal' | 'fast';
+  recentN: number;
+  hotN: number;
+  limit: number;
+  ttlHours: number;
+  withInfo: boolean;
+  withTname: boolean;
+}
+
+const SPEED_GAP: Record<CrawlConfig['speed'], { gapMs: number; interval: number; concurrency: number }> = {
+  safe: { gapMs: 1200, interval: 600, concurrency: 1 },
+  normal: { gapMs: 300, interval: 280, concurrency: 2 },
+  fast: { gapMs: 0, interval: 180, concurrency: 3 },
+};
+
+export function useCrawler(host: HostEnv, notify: (msg: string, level?: 'info' | 'ok' | 'warn' | 'err') => void) {
+  const account = ref<AccountInfo | null>(null);
+  const channelOk = ref(false);
+  const channelText = ref('通道未检测');
+  const ups = ref<UpSummary[]>([]);
+  const followingsTotal = ref(0);
+  const followingsTs = ref(0);
+
+  const config = reactive<CrawlConfig>({
+    scope: 'auto',
+    mode: 'standard',
+    speed: 'normal',
+    recentN: 5,
+    hotN: 5,
+    limit: 0,
+    ttlHours: 0,
+    withInfo: false,
+    withTname: false,
+  });
+
+  const running = ref(false);
+  const tidsRunning = ref(false);
+  const darkOverlay = ref(false);
+  const stopFlag = ref(false);
+  const progress = reactive({ done: 0, total: 0, ok: 0, filled: 0, fail: 0, skipped: 0, phase: '就绪' });
+  const tidsProgress = reactive({ done: 0, total: 0, ok: 0, fail: 0 });
+  const logs = ref<CrawlLogLine[]>([]);
+  let logSeq = 0;
+
+  function addLog(text: string, level: CrawlLogLine['level'] = 'info'): void {
+    const time = new Date().toTimeString().slice(0, 8);
+    logs.value = [{ id: ++logSeq, time, level, text }, ...logs.value].slice(0, 120);
+  }
+
+  const stats = computed(() => {
+    const list = ups.value;
+    const withVideos = list.filter((u) => u.videoCount > 0).length;
+    const videos = list.reduce((n, u) => n + (u.videoCount || 0), 0);
+    const failed = list.filter((u) => u.status === 'fail').length;
+    const noUpload = list.filter((u) => u.emptyKind === 'no-upload').length;
+    const missingTids = list.filter((u) => u.videoCount > 0 && !(u.tids?.length)).length;
+    return { ups: list.length, withVideos, videos, failed, noUpload, missingTids };
+  });
+
+  const planPreview = computed(() => {
+    const target = normalizeTarget({
+      mode: config.mode,
+      recentN: config.recentN,
+      hotN: config.hotN,
+      withTname: config.withTname,
+      withInfo: config.withInfo,
+    });
+    const ttl = config.scope === 'all' ? -1 : config.ttlHours;
+    return planAll(ups.value, target, { ttlHours: ttl, limit: config.limit, scope: config.scope });
+  });
+
+  async function refreshLocal(): Promise<void> {
+    const [acc, meta, list] = await Promise.all([
+      host.storage.getAccount(),
+      host.storage.getFollowingsMeta(),
+      host.storage.listUps(),
+    ]);
+    account.value = acc;
+    followingsTotal.value = meta?.total ?? list.length;
+    followingsTs.value = meta?.ts ?? 0;
+    ups.value = list;
+  }
+
+  async function checkChannel(): Promise<boolean> {
+    channelText.value = '连接中…';
+    try {
+      const me = await host.channel.self();
+      channelOk.value = !!me.isLogin;
+      if (me.isLogin) {
+        const info: AccountInfo = { mid: me.mid, uname: me.uname, face: me.face };
+        account.value = info;
+        await host.storage.setAccount(info);
+        channelText.value = me.csrf ? '通道就绪' : '通道就绪（缺 CSRF）';
+      } else {
+        channelText.value = '未登录 B 站';
+      }
+      return !!me.isLogin;
+    } catch (e) {
+      channelOk.value = false;
+      channelText.value = '通道异常';
+      addLog(`通道检查失败：${(e as Error).message}`, 'err');
+      return false;
+    }
+  }
+
+  async function syncFollowings(force = false): Promise<boolean> {
+    const meta = await host.storage.getFollowingsMeta();
+    const curUps = await host.storage.listUps();
+    const cacheValid = !force && meta && meta.total > 0 && curUps.length > 0 && Date.now() - meta.ts < 24 * 3600e3;
+    if (cacheValid) {
+      addLog(`复用本地关注列表（共 ${curUps.length} 个 UP）`);
+      return true;
+    }
+    const loggedIn = await checkChannel();
+    if (!loggedIn) {
+      notify('请先在浏览器中登录 B 站后再同步关注列表', 'warn');
+      return false;
+    }
+    progress.phase = '正在拉取关注列表…';
+    addLog('开始拉取关注列表…');
+    const collected = await collectFollowings({
+      ps: 50,
+      delay: 420,
+      shouldStop: () => stopFlag.value,
+      fetchPage: (pn) => host.channel.followings({ pn, ps: 50 }),
+      onProgress: ({ page, got, total }) => {
+        progress.phase = `关注列表第 ${page} 页（${got}/${total || '?'}）`;
+      },
+    });
+    if (!collected.list.length) {
+      notify('未拉取到任何关注，请检查 B 站登录态', 'err');
+      return false;
+    }
+    await host.storage.syncFollowings(
+      { total: collected.total || collected.list.length, pages: collected.pages, ts: Date.now() },
+      collected.list
+    );
+    await refreshLocal();
+    addLog(`关注列表同步完成：${collected.list.length} 个 UP（${collected.pages} 页）`, 'ok');
+    return true;
+  }
+
+  async function startCrawl(): Promise<void> {
+    if (running.value) return;
+    stopFlag.value = false;
+    running.value = true;
+    await host.platform.setBusyState?.(true, '正在抓取');
+    await host.platform.setKeepAwake?.(true);
+    try {
+      if (!ups.value.length) {
+        const okSync = await syncFollowings(false);
+        if (!okSync || stopFlag.value) return;
+      } else {
+        const loggedIn = await checkChannel();
+        if (!loggedIn) return;
+      }
+
+      const speedCfg = SPEED_GAP[config.speed];
+      await host.channel.config({ interval: speedCfg.interval, concurrency: speedCfg.concurrency });
+
+      let activeMode: FetchMode = config.mode;
+      const target = normalizeTarget({
+        mode: activeMode,
+        recentN: config.recentN,
+        hotN: config.hotN,
+        withTname: config.withTname,
+        withInfo: config.withInfo,
+      });
+      const ttl = config.scope === 'all' ? -1 : config.ttlHours;
+      const planned = planAll(ups.value, target, { ttlHours: ttl, limit: config.limit, scope: config.scope });
+
+      Object.assign(progress, {
+        done: 0,
+        total: planned.items.length,
+        ok: 0,
+        filled: 0,
+        fail: 0,
+        skipped: planned.stats.skip,
+        phase: planned.items.length ? `计划抓取 ${planned.items.length} 个 UP` : '全部已达标',
+      });
+      addLog(planned.stats.summary);
+      if (!planned.items.length) {
+        notify('当前范围内没有需要抓取的 UP', 'info');
+        return;
+      }
+
+      let failStreak = 0;
+      for (const { up, plan } of planned.items) {
+        if (stopFlag.value) break;
+        progress.phase = `处理 ${up.uname || up.mid}（${progress.done + 1}/${progress.total}）`;
+        try {
+          if (plan.action === 'fill') {
+            const videos = await host.storage.getVideos(up.mid);
+            const res = await host.channel.fillUp({
+              up: { ...up, videos },
+              plan,
+              target: { ...target, mode: activeMode, tagLimit: TAG_LIMIT_BY_MODE[activeMode] },
+            });
+            await host.storage.saveUpVideos(up.mid, {
+              videos: res.videos,
+              tids: res.tids,
+              fans: res.fans,
+              mode: activeMode,
+              tagLimit: TAG_LIMIT_BY_MODE[activeMode],
+              withTname: target.withTname,
+            });
+            progress.filled += 1;
+            failStreak = 0;
+            addLog(`补抓 ${up.uname}：+${res.filled.tags} 标签 / +${res.filled.list} 热门`, 'ok');
+          } else {
+            const res = await host.channel.upVideos({
+              mid: up.mid,
+              mode: activeMode,
+              recentN: target.recentN,
+              hotN: target.hotN,
+              tagLimit: TAG_LIMIT_BY_MODE[activeMode],
+              withTname: target.withTname,
+            });
+            await host.storage.saveUpVideos(up.mid, {
+              videos: res.videos,
+              emptyKind: res.emptyKind ?? null,
+              tids: res.tids,
+              fans: res.fans,
+              mode: activeMode,
+              tagLimit: TAG_LIMIT_BY_MODE[activeMode],
+              withTname: target.withTname,
+            });
+            progress.ok += 1;
+            failStreak = 0;
+            addLog(`抓取 ${up.uname}：${res.videos.length} 个视频`, 'ok');
+          }
+        } catch (e) {
+          const err = e as { code?: number; message?: string };
+          progress.fail += 1;
+          failStreak += 1;
+          await host.storage.failUp(up.mid, err?.message ?? String(e), err?.code);
+          addLog(`失败 ${up.uname}：${err?.message ?? String(e)}`, 'err');
+
+          if (isRiskCode(err?.code)) {
+            if (activeMode !== 'lite') {
+              activeMode = 'lite';
+              addLog('触发风控，自动降级为省流模式并冷却 8 秒', 'warn');
+            }
+            await sleep(8000);
+          } else if (failStreak >= 5) {
+            addLog('连续失败 5 次，自动暂停抓取，避免持续触发风控', 'warn');
+            break;
+          }
+        }
+        progress.done += 1;
+        if (progress.done % 5 === 0) await refreshLocal();
+        if (!stopFlag.value && speedCfg.gapMs > 0) await sleep(speedCfg.gapMs);
+      }
+
+      await refreshLocal();
+      progress.phase = stopFlag.value ? '已手动停止' : `抓取完成（成功 ${progress.ok + progress.filled}，失败 ${progress.fail}）`;
+      notify(progress.phase, progress.fail > 0 ? 'warn' : 'ok');
+    } finally {
+      running.value = false;
+      darkOverlay.value = false;
+      await host.platform.setKeepAwake?.(false);
+      await host.platform.setBusyState?.(false);
+    }
+  }
+
+  function stopCrawl(): void {
+    stopFlag.value = true;
+    progress.phase = '正在停止…';
+  }
+
+  async function fillMissingTids(): Promise<void> {
+    if (tidsRunning.value || running.value) return;
+    const todo = ups.value.filter((u) => u.videoCount > 0 && !(u.tids?.length));
+    if (!todo.length) {
+      notify('所有有视频的 UP 都已有分区分布', 'info');
+      return;
+    }
+    stopFlag.value = false;
+    tidsRunning.value = true;
+    Object.assign(tidsProgress, { done: 0, total: todo.length, ok: 0, fail: 0 });
+    await host.platform.setBusyState?.(true, '正在补分区');
+    try {
+      let streak = 0;
+      for (const up of todo) {
+        if (stopFlag.value) break;
+        try {
+          const r = await host.channel.upTids({ mid: up.mid });
+          if (r.tids.length) {
+            await host.storage.saveUpTids(up.mid, r.tids);
+            tidsProgress.ok += 1;
+            streak = 0;
+          } else {
+            tidsProgress.fail += 1;
+            streak += 1;
+          }
+        } catch (e) {
+          tidsProgress.fail += 1;
+          streak += 1;
+          if (isRiskCode((e as { code?: number })?.code) || streak >= 5) {
+            addLog(`补分区中止：${(e as Error).message}`, 'warn');
+            break;
+          }
+        }
+        tidsProgress.done += 1;
+        if (!stopFlag.value) await sleep(500);
+      }
+      await refreshLocal();
+      notify(`补分区结束：成功 ${tidsProgress.ok}/${tidsProgress.total}`, 'ok');
+    } finally {
+      tidsRunning.value = false;
+      await host.platform.setBusyState?.(false);
+    }
+  }
+
+  return {
+    account,
+    channelOk,
+    channelText,
+    ups,
+    followingsTotal,
+    followingsTs,
+    config,
+    running,
+    tidsRunning,
+    darkOverlay,
+    progress,
+    tidsProgress,
+    logs,
+    stats,
+    planPreview,
+    refreshLocal,
+    checkChannel,
+    syncFollowings,
+    startCrawl,
+    stopCrawl,
+    fillMissingTids,
+  };
+}

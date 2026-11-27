@@ -1,0 +1,257 @@
+import type {
+  ChannelCommandName,
+  DiagStep,
+  FetchUpOptions,
+  NormalizedTarget,
+  UpRecord,
+  WorkPlanItem,
+} from '@bilifan/host-contract';
+import { BiliApi } from './bili-api.js';
+import { createUpFetcher, type UpFetcher } from './fetch-up.js';
+
+/**
+ * inpage-runtime.ts — 三端同构的页面内 12 指令调度器
+ *
+ * 扩展端（WXT bili.content.ts）直接 import 打包；
+ * 桌面/Android 端（Tauri）由 vite.inpage.config.ts 构建为单文件 IIFE 注入同源 WebView。
+ * 补齐了原扩展端缺失的 upTids 与 fillUp，三端命令集 100% 对齐。
+ */
+
+export function readCookieFromString(cookieStr: string, name: string): string {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const m = String(cookieStr || '').match(new RegExp(`(^|;\\s*)${escaped}=([^;]*)`));
+  if (!m) return '';
+  const raw = m[2] ?? '';
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+export interface InpageDispatcherOptions {
+  getCookie?: (name: string) => string;
+  getHref?: () => string;
+  fetchImpl?: typeof fetch;
+  log?: (...args: unknown[]) => void;
+  defaultInterval?: number;
+  defaultConcurrency?: number;
+}
+
+export interface InpageResponse<T = unknown> {
+  ok: boolean;
+  data?: T;
+  error?: { code?: number; message: string };
+}
+
+export function createInpageDispatcher({
+  getCookie = (name) =>
+    typeof document !== 'undefined' ? readCookieFromString(document.cookie, name) : '',
+  getHref = () => (typeof location !== 'undefined' ? location.href : ''),
+  fetchImpl,
+  log = (...a) => console.debug('[bilifan]', ...a),
+  defaultInterval = 260,
+  defaultConcurrency = 2,
+}: InpageDispatcherOptions = {}) {
+  let api: BiliApi | null = null;
+  let fetchUp: UpFetcher | null = null;
+  let meCache: { isLogin: boolean; mid: number; uname: string; face: string } | null = null;
+  let meAt = 0;
+
+  function getApi(): BiliApi {
+    if (!api) {
+      api = new BiliApi({ getCookie, fetchImpl, log });
+      api.limiter.setOptions({ interval: defaultInterval, concurrency: defaultConcurrency });
+      fetchUp = createUpFetcher(api);
+    }
+    return api;
+  }
+
+  async function currentMe(fresh = false) {
+    if (!fresh && meCache && Date.now() - meAt < 5 * 60e3) return meCache;
+    const a = getApi();
+    meCache = await a.self();
+    meAt = Date.now();
+    return meCache;
+  }
+
+  const commands: Record<ChannelCommandName, (args: Record<string, unknown>) => Promise<unknown> | unknown> = {
+    ping: () => ({ ok: true, href: getHref(), injected: true }),
+
+    whoami: () => {
+      const mid = Number(getCookie('DedeUserID')) || 0;
+      return { mid, loggedIn: mid > 0 };
+    },
+
+    config: ({ interval, concurrency }) => {
+      const a = getApi();
+      a.limiter.setOptions({
+        interval: Number(interval) || defaultInterval,
+        concurrency: Math.min(6, Math.max(1, Number(concurrency) || defaultConcurrency)),
+      });
+      return { interval: a.limiter.interval, concurrency: a.limiter.concurrency };
+    },
+
+    self: async () => {
+      const a = getApi();
+      const me = await currentMe(true);
+      return { ...me, csrf: !!a.csrf, hasBuvid: !!getCookie('buvid3') };
+    },
+
+    followings: async ({ pn = 1, ps = 50 } = {}) => {
+      const a = getApi();
+      const me = await currentMe(false);
+      if (!me.isLogin) throw Object.assign(new Error('未登录 B 站，请先登录再重试'), { code: -101 });
+      let data: { total?: number; list?: Array<Record<string, unknown>> };
+      try {
+        data = await a.get(
+          '/x/relation/followings',
+          { vmid: me.mid, pn: Number(pn) || 1, ps: Number(ps) || 50, order: 'desc', order_type: 'attention' },
+          { wbi: true, timeout: 12000 }
+        );
+      } catch (e) {
+        if ((e as { code?: number })?.code === -101) meCache = null;
+        throw e;
+      }
+      return {
+        me,
+        total: Number(data?.total) || 0,
+        list: (data?.list ?? []).map((u) => ({
+          mid: Number(u.mid),
+          uname: String(u.uname ?? ''),
+          face: String(u.face ?? ''),
+          sign: String(u.sign ?? ''),
+          mtime: Number(u.mtime) || 0,
+          tag: (u.tag as number | number[] | null) ?? null,
+        })),
+      };
+    },
+
+    upVideos: (args) => {
+      getApi();
+      return fetchUp!(Number(args.mid), args as FetchUpOptions);
+    },
+
+    upTids: async ({ mid }) => {
+      const a = getApi();
+      const info = await a.spaceVideosInfo(Number(mid), 'pubdate', { ps: 1 });
+      return { tids: info.tids ?? [], count: info.count ?? null };
+    },
+
+    fillUp: ({ up, plan, target }) => {
+      getApi();
+      return fetchUp!.fill(up as UpRecord, plan as WorkPlanItem, target as NormalizedTarget);
+    },
+
+    groups: async () => {
+      const a = getApi();
+      return a.relationTags();
+    },
+
+    createGroup: async ({ name }) => {
+      const a = getApi();
+      const tagid = await a.createGroup(String(name ?? ''));
+      return { name: String(name ?? ''), tagid };
+    },
+
+    setGroup: async ({ fids, tagid }) => {
+      const a = getApi();
+      const list = Array.isArray(fids) ? (fids as number[]) : [];
+      await a.setUsersGroup(list, Number(tagid));
+      return { count: list.length, tagid: Number(tagid) };
+    },
+
+    diag: async () => {
+      const steps: DiagStep[] = [];
+      const a = getApi();
+      const t0 = Date.now();
+      const rec = (name: string, ok: boolean, detail: string) =>
+        steps.push({ name, ok, detail, ms: Date.now() - t0 });
+
+      try {
+        const me = await a.self();
+        rec('登录态', me.isLogin, me.isLogin ? `${me.uname}（${me.mid}）` : '未登录');
+        if (!me.isLogin) return { steps, me };
+
+        try {
+          const keys = await a.wbiKeys(true);
+          rec('WBI 密钥', !!keys.imgKey, `${keys.imgKey.slice(0, 12)}…`);
+        } catch (e) {
+          rec('WBI 密钥', false, (e as Error).message);
+        }
+
+        let probeMid = 0;
+        let probeFallback = '';
+        try {
+          const data = await a.get<{ total?: number; list?: Array<{ mid?: number }> }>(
+            '/x/relation/followings',
+            { vmid: me.mid, pn: 1, ps: 5, order: 'desc', order_type: 'attention' },
+            { wbi: true, timeout: 12000 }
+          );
+          probeMid = Number(data?.list?.[0]?.mid) || 0;
+          rec('关注列表接口', true, `共 ${data?.total ?? 0} 个关注`);
+          if (!probeMid) probeFallback = '关注列表为空，回退至本人空间';
+        } catch (e) {
+          const err = e as { code?: number; message?: string };
+          rec('关注列表接口', false, `${err.code ?? ''} ${err.message ?? String(e)}`.trim());
+          probeFallback = `关注列表取样失败（${err.code ?? err.message}），回退至本人空间`;
+        }
+        if (!probeMid) probeMid = me.mid;
+
+        let probeBvid = '';
+        try {
+          const list = await a.spaceVideos(probeMid, 'pubdate', { ps: 3 });
+          probeBvid = list[0]?.bvid ?? '';
+          const note = probeFallback ? `（${probeFallback}）` : '';
+          rec('UP 投稿列表', list.length > 0 || !!probeFallback, `MID ${probeMid} 取到 ${list.length} 个${note}`);
+        } catch (e) {
+          const err = e as { code?: number; message?: string };
+          rec('UP 投稿列表', false, `${err.code ?? ''} ${err.message ?? String(e)}`.trim());
+        }
+
+        if (probeBvid) {
+          try {
+            const tags = await a.videoTags(probeBvid);
+            rec('视频标签接口', true, tags.slice(0, 3).join('、') || '（无标签）');
+          } catch (e) {
+            const err = e as { code?: number; message?: string };
+            rec('视频标签接口', false, `${err.code ?? ''} ${err.message ?? String(e)}`.trim());
+          }
+        }
+
+        try {
+          const groups = await a.relationTags();
+          rec('关注分组读取', true, `现有 ${groups.length} 个`);
+        } catch (e) {
+          const err = e as { code?: number; message?: string };
+          rec('关注分组读取', false, `${err.code ?? ''} ${err.message ?? String(e)}`.trim());
+        }
+
+        rec('CSRF 令牌', !!a.csrf, a.csrf ? '已获取' : '缺失，写回会失败');
+        return { steps, me };
+      } catch (e) {
+        rec('初始化', false, (e as Error).message);
+        return { steps, me: null };
+      }
+    },
+  };
+
+  async function dispatch(cmd: unknown, args: Record<string, unknown> = {}): Promise<InpageResponse> {
+    try {
+      // 用 Object.hasOwn 防止 constructor / toString 等原型属性绕过未知指令拦截
+      const fn =
+        typeof cmd === 'string' && Object.hasOwn(commands, cmd)
+          ? commands[cmd as ChannelCommandName]
+          : null;
+      if (!fn) {
+        throw Object.assign(new Error(`未知指令 ${String(cmd)}`), { code: -404 });
+      }
+      return { ok: true, data: await fn(args || {}) };
+    } catch (e) {
+      const err = e as { code?: number; message?: string } | undefined;
+      return { ok: false, error: { code: err?.code ?? -1, message: err?.message ?? String(e) } };
+    }
+  }
+
+  return { dispatch, commands };
+}

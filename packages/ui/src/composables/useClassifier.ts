@@ -1,0 +1,247 @@
+import { computed, ref } from 'vue';
+import type { CategoryDef, ClassifyGroup, ClassifyResult } from '@bilifan/host-contract';
+import {
+  categoriesFromSelection,
+  classifyAll,
+  extractCandidates,
+  groupResults,
+  MAX_NAME_LEN,
+  parseCategories,
+  PRESETS,
+  pruneInvalidAssignments,
+  type CandidateItem,
+} from '@bilifan/core';
+import { csvCell, type HostEnv } from '../context/host.js';
+
+export function formatCategoriesText(cats: ReadonlyArray<CategoryDef>): string {
+  return cats
+    .map((c) => {
+      const kws = (c.keywords ?? []).filter(Boolean);
+      if (kws.length === 1 && kws[0] === c.name) return c.name;
+      return `${c.name}: ${kws.join(', ')}`;
+    })
+    .join('\n');
+}
+
+export function useClassifier(
+  host: HostEnv,
+  notify: (msg: string, level?: 'info' | 'ok' | 'warn' | 'err') => void
+) {
+  const catText = ref('');
+  const threshold = ref(0.3);
+  const multi = ref(true);
+  const goneMode = ref<'group' | 'last'>('group');
+  const candidates = ref<CandidateItem[]>([]);
+  const selectedGroups = ref<string[]>([]);
+  const keepBase = ref(true);
+
+  const results = ref<ClassifyResult[]>([]);
+  const groups = ref<ClassifyGroup[]>([]);
+  const assignments = ref<Record<string, string[]>>({});
+  const staleNotice = ref<{ count: number; names: string[] }>({ count: 0, names: [] });
+
+  const parsedCategories = computed(() => parseCategories(catText.value));
+  const overLenNames = computed(() =>
+    parsedCategories.value.filter((c) => c.name.length > MAX_NAME_LEN).map((c) => c.name)
+  );
+
+  async function loadSaved(): Promise<void> {
+    const [cats, assigns] = await Promise.all([host.storage.getCategories(), host.storage.getAssignments()]);
+    if (cats.length) catText.value = formatCategoriesText(cats);
+    assignments.value = assigns;
+    checkStale(assigns, cats.length ? cats : parsedCategories.value);
+  }
+
+  function checkStale(assigns: Record<string, string[]>, cats: ReadonlyArray<CategoryDef>): void {
+    const res = pruneInvalidAssignments(assigns, cats, { prune: true });
+    staleNotice.value = { count: res.pruned, names: res.staleNames };
+  }
+
+  async function pruneStale(): Promise<void> {
+    const cats = parsedCategories.value;
+    const res = await host.storage.pruneAssignments(cats);
+    assignments.value = await host.storage.getAssignments();
+    staleNotice.value = { count: 0, names: [] };
+    if (results.value.length) applyManualOverrides();
+    notify(`已清理 ${res.pruned} 条失效手动归属`, 'ok');
+  }
+
+  function applyPresets(names: string[]): void {
+    const picked = PRESETS.filter((p) => names.includes(p.name));
+    if (!picked.length) return;
+    catText.value = formatCategoriesText(picked);
+    notify(`已载入 ${picked.length} 个常用分类模板`, 'ok');
+  }
+
+  function fillExample(): void {
+    catText.value = formatCategoriesText(PRESETS.slice(0, 6));
+  }
+
+  async function analyzeCandidates(minUpCoverage = 2): Promise<void> {
+    const upsWithVideos = (await host.storage.listUpsWithVideos()).filter((u) => u.videos.length > 0);
+    if (!upsWithVideos.length) {
+      notify('还没有已抓取的视频数据，请先在步骤 1 抓取', 'warn');
+      return;
+    }
+    const extracted = extractCandidates(upsWithVideos, { minUpCoverage, maxTags: 30 });
+    candidates.value = extracted.candidates;
+    selectedGroups.value = extracted.candidates.slice(0, 8).map((c) => c.tag);
+    notify(`提取到 ${extracted.candidates.length} 个候选标签`, 'ok');
+  }
+
+  async function applyCandidates(): Promise<void> {
+    const base = keepBase.value ? parsedCategories.value : [];
+    const next = categoriesFromSelection({ groups: selectedGroups.value, base });
+    catText.value = formatCategoriesText(next);
+    await host.storage.setCategories(next);
+    notify(`已生成 ${next.length} 个分类标准`, 'ok');
+  }
+
+  async function importFromBiliGroups(mode: 'merge' | 'replace'): Promise<void> {
+    const raw = (await host.channel.groups()).filter((g) => Number(g.tagid) > 0);
+    if (!raw.length) {
+      notify('B 站账号下没有自定义分组', 'warn');
+      return;
+    }
+    const incoming: CategoryDef[] = raw.map((g) => ({ name: g.name.slice(0, MAX_NAME_LEN), keywords: [g.name] }));
+    const existing = parsedCategories.value;
+    const merged =
+      mode === 'replace'
+        ? incoming
+        : [...existing, ...incoming.filter((c) => !existing.some((e) => e.name === c.name))];
+    catText.value = formatCategoriesText(merged);
+    await host.storage.setCategories(merged);
+    notify(`已导入 ${raw.length} 个 B 站已有分组`, 'ok');
+  }
+
+  let baseResults: ClassifyResult[] = [];
+
+  function applyManualOverrides(): void {
+    const assigns = assignments.value;
+    const mapped = baseResults.map((r) => {
+      const forced = assigns[String(r.mid)];
+      if (!forced || !forced.length) {
+        return {
+          ...r,
+          categories: r.algoCategories ?? [],
+          primary: r.algoCategories?.[0] ?? r.primary,
+          manual: false,
+        };
+      }
+      return { ...r, categories: [...forced], primary: forced[0] ?? null, manual: true };
+    });
+    results.value = mapped;
+    groups.value = groupResults(mapped, { goneMode: goneMode.value });
+  }
+
+  async function runClassify(): Promise<boolean> {
+    const cats = parsedCategories.value;
+    if (!cats.length) {
+      notify('请先填写或选择至少一个分类标准', 'warn');
+      return false;
+    }
+    if (overLenNames.value.length) {
+      notify(`以下分类名超过 ${MAX_NAME_LEN} 字，写回时会被拦截：${overLenNames.value.join('、')}`, 'warn');
+    }
+    await host.storage.setCategories(cats);
+    const upsWithVideos = await host.storage.listUpsWithVideos();
+    if (!upsWithVideos.length) {
+      notify('暂无 UP 数据，请先抓取或导入数据包', 'warn');
+      return false;
+    }
+    const raw = classifyAll(upsWithVideos, cats, { threshold: threshold.value, multi: multi.value });
+    const infoMap = new Map(
+      upsWithVideos.map((u) => [
+        u.mid,
+        {
+          videoCount: u.videoCount ?? u.videos.length,
+          fans: u.fans ?? null,
+          latestAt: u.latestAt ?? 0,
+          gone: !u.uname || /注销/.test(u.uname),
+        },
+      ])
+    );
+
+    baseResults = raw.map((r) => {
+      const info = infoMap.get(r.mid) ?? { videoCount: 0, fans: null, latestAt: 0, gone: false };
+      const algoCats = [r.primary, ...(r.secondary ?? [])].filter((x): x is string => Boolean(x));
+      return {
+        ...r,
+        videoCount: info.videoCount,
+        fans: info.fans,
+        latestAt: info.latestAt,
+        gone: info.gone,
+        algoCategories: algoCats,
+        primary: r.primary ?? '未分类',
+        categories: algoCats,
+      };
+    });
+
+    assignments.value = await host.storage.getAssignments();
+    checkStale(assignments.value, cats);
+    applyManualOverrides();
+    notify(`分类完成：${results.value.length} 个 UP → ${groups.value.length} 个分组`, 'ok');
+    return true;
+  }
+
+  async function setManualCategory(mid: number, category: string): Promise<void> {
+    const next = category === '__auto__' ? [] : [category];
+    await host.storage.setAssignments(mid, next);
+    assignments.value = await host.storage.getAssignments();
+    applyManualOverrides();
+  }
+
+  async function exportResultsJson(): Promise<void> {
+    const text = JSON.stringify({ categories: parsedCategories.value, results: results.value }, null, 2);
+    await host.platform.saveFile(`bilifan-results-${new Date().toISOString().slice(0, 10)}.json`, text, 'application/json');
+  }
+
+  async function exportResultsCsv(): Promise<void> {
+    const header = ['UID', 'UP主', '主分类', '全部分类', '置信度', '视频数', '粉丝数', '来源', '依据'].map(csvCell).join(',');
+    const lines = results.value.map((r) =>
+      [
+        r.mid,
+        r.uname,
+        r.primary ?? '未分类',
+        (r.categories ?? []).join(' / '),
+        r.scores[0]?.conf ?? 0,
+        r.videoCount ?? 0,
+        r.fans ?? '',
+        r.manual ? '手动' : '算法',
+        r.reason,
+      ]
+        .map(csvCell)
+        .join(',')
+    );
+    const csv = '\uFEFF' + [header, ...lines].join('\r\n');
+    await host.platform.saveFile(`bilifan-results-${new Date().toISOString().slice(0, 10)}.csv`, csv, 'text/csv;charset=utf-8');
+  }
+
+  return {
+    catText,
+    threshold,
+    multi,
+    goneMode,
+    candidates,
+    selectedGroups,
+    keepBase,
+    results,
+    groups,
+    assignments,
+    staleNotice,
+    parsedCategories,
+    overLenNames,
+    loadSaved,
+    pruneStale,
+    applyPresets,
+    fillExample,
+    analyzeCandidates,
+    applyCandidates,
+    importFromBiliGroups,
+    runClassify,
+    applyManualOverrides,
+    setManualCategory,
+    exportResultsJson,
+    exportResultsCsv,
+  };
+}

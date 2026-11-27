@@ -1,0 +1,26 @@
+{
+  "name": "@bilifan/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./inpage-runtime": {
+      "types": "./src/inpage-runtime.ts",
+      "import": "./src/inpage-runtime.ts"
+    }
+  },
+  "dependencies": {
+    "@bilifan/host-contract": "workspace:*"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build:inpage": "vite build --config vite.inpage.config.ts",
+    "build:tsc": "tsc -p tsconfig.build.json",
+    "build": "pnpm run build:tsc && pnpm run build:inpage"
+  }
+}

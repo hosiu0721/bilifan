@@ -1,0 +1,234 @@
+<script setup lang="ts">
+import { onMounted, ref, watch } from 'vue';
+import type { DiagStep } from '@bilifan/host-contract';
+import { validateBundle } from '@bilifan/core';
+import { useHost } from './context/host.js';
+import { useToast } from './composables/useToast.js';
+import { useCrawler } from './composables/useCrawler.js';
+import { useClassifier } from './composables/useClassifier.js';
+import { useWriteback } from './composables/useWriteback.js';
+import TopStatusBar from './components/TopStatusBar.vue';
+import StepCrawlPanel from './components/StepCrawlPanel.vue';
+import StepCategoryPanel from './components/StepCategoryPanel.vue';
+import StepResultPanel from './components/StepResultPanel.vue';
+import WritebackDrawer from './components/WritebackDrawer.vue';
+import DiagModal from './components/DiagModal.vue';
+
+const host = useHost();
+const { toast, show: notify } = useToast();
+const crawler = useCrawler(host, notify);
+const classifier = useClassifier(host, notify);
+const writeback = useWriteback(host, notify);
+
+const step = ref<1 | 2 | 3>(1);
+
+const diagOpen = ref(false);
+const diagLoading = ref(false);
+const diagSteps = ref<DiagStep[]>([]);
+const diagError = ref('');
+
+async function runDiag(): Promise<void> {
+  diagOpen.value = true;
+  diagLoading.value = true;
+  diagError.value = '';
+  try {
+    const r = await host.channel.diag();
+    diagSteps.value = r.steps;
+  } catch (e) {
+    diagError.value = (e as Error).message;
+  } finally {
+    diagLoading.value = false;
+  }
+}
+
+async function handleExportBundle(): Promise<void> {
+  try {
+    const bundle = await host.storage.exportBundle(host.platform.capabilities.host);
+    const filename = `bilifan-data-${new Date().toISOString().slice(0, 10)}.json`;
+    const res = await host.platform.saveFile(filename, JSON.stringify(bundle), 'application/json');
+    if (!res.canceled) notify(`已导出 ${bundle.ups.length} 个 UP 的数据包`, 'ok');
+  } catch (e) {
+    notify(`导出失败：${(e as Error).message}`, 'err');
+  }
+}
+
+async function handleImportBundle(): Promise<void> {
+  try {
+    const picked = await host.platform.openJsonFile();
+    if (picked.canceled || !picked.text) return;
+    const raw = JSON.parse(picked.text);
+    const valid = validateBundle(raw);
+    if (!valid.ok) {
+      notify(valid.error, 'err');
+      return;
+    }
+    const stats = await host.storage.importBundle(raw, 'merge');
+    await crawler.refreshLocal();
+    await classifier.loadSaved();
+    if (classifier.parsedCategories.value.length && crawler.stats.value.ups > 0) {
+      await classifier.runClassify();
+    }
+    notify(`导入完成：新增 ${stats.addedUps} 个 UP、更新 ${stats.updatedUps} 个`, 'ok');
+  } catch (e) {
+    notify(`导入失败：${(e as Error).message}`, 'err');
+  }
+}
+
+async function handleClearCache(): Promise<void> {
+  if (typeof window !== 'undefined' && !window.confirm('确认清空本地缓存与撤销记录吗？不会影响 B 站账号上的现有分组。')) {
+    return;
+  }
+  await host.storage.clearAll();
+  await crawler.refreshLocal();
+  classifier.results.value = [];
+  classifier.groups.value = [];
+  notify('本地缓存已清空', 'ok');
+}
+
+async function handleRunClassify(): Promise<void> {
+  const ok = await classifier.runClassify();
+  if (ok) step.value = 3;
+}
+
+watch(
+  () => classifier.goneMode.value,
+  () => {
+    if (classifier.results.value.length) classifier.applyManualOverrides();
+  }
+);
+
+onMounted(async () => {
+  await Promise.all([crawler.refreshLocal(), classifier.loadSaved()]);
+  crawler.checkChannel();
+});
+</script>
+
+<template>
+  <div class="bf-shell">
+    <TopStatusBar
+      :account="crawler.account.value"
+      :channel-ok="crawler.channelOk.value"
+      :channel-text="crawler.channelText.value"
+      :host-kind="host.platform.capabilities.host"
+      :version="host.platform.version"
+      @check-channel="crawler.checkChannel()"
+      @open-diag="runDiag()"
+      @export-bundle="handleExportBundle()"
+      @import-bundle="handleImportBundle()"
+    />
+
+    <nav class="bf-steps" aria-label="工作流步骤">
+      <button type="button" class="bf-step" :class="{ 'is-active': step === 1 }" @click="step = 1">
+        <span class="bf-step-idx bf-num">1</span>
+        <span>抓取数据</span>
+      </button>
+      <button
+        type="button"
+        class="bf-step"
+        :class="{ 'is-active': step === 2 }"
+        :disabled="crawler.stats.value.ups === 0"
+        @click="step = 2"
+      >
+        <span class="bf-step-idx bf-num">2</span>
+        <span>分类标准</span>
+      </button>
+      <button
+        type="button"
+        class="bf-step"
+        :class="{ 'is-active': step === 3 }"
+        :disabled="classifier.results.value.length === 0"
+        @click="step = 3"
+      >
+        <span class="bf-step-idx bf-num">3</span>
+        <span>结果与写回</span>
+      </button>
+    </nav>
+
+    <main class="bf-main">
+      <StepCrawlPanel
+        v-show="step === 1"
+        :config="crawler.config"
+        :stats="crawler.stats.value"
+        :plan-summary="crawler.planPreview.value.stats.summary"
+        :running="crawler.running.value"
+        :tids-running="crawler.tidsRunning.value"
+        :dark-overlay="crawler.darkOverlay.value"
+        :supports-keep-awake="host.platform.capabilities.supportsKeepAwake"
+        :progress="crawler.progress"
+        :tids-progress="crawler.tidsProgress"
+        :logs="crawler.logs.value"
+        @sync-followings="crawler.syncFollowings(true)"
+        @start-crawl="crawler.startCrawl()"
+        @stop-crawl="crawler.stopCrawl()"
+        @fill-tids="crawler.fillMissingTids()"
+        @clear-cache="handleClearCache()"
+        @next-step="step = 2"
+        @update:dark-overlay="(v) => (crawler.darkOverlay.value = v)"
+      />
+
+      <StepCategoryPanel
+        v-show="step === 2"
+        v-model:cat-text="classifier.catText.value"
+        v-model:threshold="classifier.threshold.value"
+        v-model:multi="classifier.multi.value"
+        v-model:selected-groups="classifier.selectedGroups.value"
+        v-model:keep-base="classifier.keepBase.value"
+        :parsed-categories="classifier.parsedCategories.value"
+        :over-len-names="classifier.overLenNames.value"
+        :candidates="classifier.candidates.value"
+        :stale-notice="classifier.staleNotice.value"
+        :has-ups="crawler.stats.value.ups > 0"
+        @apply-presets="(names) => classifier.applyPresets(names)"
+        @fill-example="classifier.fillExample()"
+        @analyze-candidates="(m) => classifier.analyzeCandidates(m)"
+        @apply-candidates="classifier.applyCandidates()"
+        @import-groups="(m) => classifier.importFromBiliGroups(m)"
+        @prune-stale="classifier.pruneStale()"
+        @run-classify="handleRunClassify()"
+      />
+
+      <StepResultPanel
+        v-show="step === 3"
+        v-model:gone-mode="classifier.goneMode.value"
+        :results="classifier.results.value"
+        :groups="classifier.groups.value"
+        :categories="classifier.parsedCategories.value"
+        @change-category="(mid, cat) => classifier.setManualCategory(mid, cat)"
+        @open-space="(mid) => host.platform.openExternal(`https://space.bilibili.com/${mid}`)"
+        @export-json="classifier.exportResultsJson()"
+        @export-csv="classifier.exportResultsCsv()"
+        @open-writeback="writeback.openDrawer(classifier.groups.value, classifier.results.value, crawler.ups.value)"
+      />
+    </main>
+
+    <WritebackDrawer
+      :open="writeback.open.value"
+      :loading="writeback.loading.value"
+      :busy="writeback.busy.value"
+      v-model:confirmed="writeback.confirmed.value"
+      :existing-groups="writeback.existingGroups.value"
+      :plan="writeback.plan.value"
+      :active-special-count="writeback.activeSpecialCount.value"
+      :undo-count="writeback.undoCount.value"
+      :undo-special="writeback.undoSpecial.value"
+      :log-lines="writeback.logLines.value"
+      @close="writeback.open.value = false"
+      @change-target="(cat, val) => writeback.updateRowTarget(cat, val)"
+      @run-writeback="writeback.executeWriteback(crawler.ups.value)"
+      @run-undo="writeback.executeUndo()"
+    />
+
+    <DiagModal
+      :open="diagOpen"
+      :loading="diagLoading"
+      :steps="diagSteps"
+      :error="diagError"
+      @close="diagOpen = false"
+      @rerun="runDiag()"
+    />
+
+    <div v-if="toast.visible" class="bf-toast" :class="`is-${toast.level}`" role="status">
+      {{ toast.message }}
+    </div>
+  </div>
+</template>

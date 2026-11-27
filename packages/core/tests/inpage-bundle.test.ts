@@ -1,0 +1,157 @@
+import { readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+import { describe, expect, it } from 'vitest';
+import {
+  createInpageDispatcher,
+  readCookieFromString,
+  createOpenAiSemanticProvider,
+} from '../src/index.js';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const IIFE_PATH = join(__dirname, '..', 'dist', 'inpage-bundle.iife.js');
+
+function makeMockFetch() {
+  return (async (url: string) => {
+    const u = String(url);
+    const body = u.includes('/nav')
+      ? {
+          code: 0,
+          data: {
+            isLogin: true,
+            mid: 999,
+            uname: 'me',
+            face: '',
+            wbi_img: {
+              img_url: 'https://x/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png',
+              sub_url: 'https://x/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png',
+            },
+          },
+        }
+      : u.includes('/relation/followings')
+        ? { code: -400, message: 'probe failed' }
+        : u.includes('/space/wbi/arc/search')
+          ? {
+              code: 0,
+              data: {
+                list: { vlist: [], tlist: { 4: { tid: 4, name: '游戏', count: 12 } } },
+                page: { count: 0 },
+              },
+            }
+          : u.includes('/relation/tags')
+            ? { code: 0, data: [] }
+            : { code: 0, data: {} };
+    return { ok: true, status: 200, text: async () => JSON.stringify(body) };
+  }) as unknown as typeof fetch;
+}
+
+describe('inpage-runtime & built inpage-bundle.iife.js contract', () => {
+  it('supports all 12 commands including upTids & fillUp, rejects prototype keys, and decodes bare % cookies', async () => {
+    expect(readCookieFromString('DedeUserID=123%ZZ; bili_jct=abc%E0', 'DedeUserID')).toBe('123%ZZ');
+    expect(readCookieFromString('DedeUserID=456; bili_jct=tok', 'bili_jct')).toBe('tok');
+
+    const dispatcher = createInpageDispatcher({
+      getCookie: (name) => readCookieFromString('DedeUserID=999; bili_jct=tok; buvid3=b3', name),
+      getHref: () => 'https://space.bilibili.com/999/video',
+      fetchImpl: makeMockFetch(),
+    });
+
+    expect(Object.keys(dispatcher.commands).sort()).toEqual([
+      'config',
+      'createGroup',
+      'diag',
+      'fillUp',
+      'followings',
+      'groups',
+      'ping',
+      'self',
+      'setGroup',
+      'upTids',
+      'upVideos',
+      'whoami',
+    ]);
+
+    expect((await dispatcher.dispatch('ping')).ok).toBe(true);
+    expect((await dispatcher.dispatch('whoami')).data).toEqual({ mid: 999, loggedIn: true });
+    expect((await dispatcher.dispatch('constructor')).error?.code).toBe(-404);
+    expect((await dispatcher.dispatch('toString')).error?.code).toBe(-404);
+
+    // upTids（扩展端新增对齐）
+    const tidsRes = await dispatcher.dispatch('upTids', { mid: 42 });
+    expect(tidsRes.ok).toBe(true);
+    expect(tidsRes.data).toEqual({ tids: [{ tid: 4, name: '游戏', count: 12 }], count: 0 });
+
+    // diag 回退原因显式标注（P2-10）
+    const diagRes = await dispatcher.dispatch('diag');
+    expect(diagRes.ok).toBe(true);
+    const steps = (diagRes.data as { steps: Array<{ name: string; ok: boolean; detail: string }> }).steps;
+    const upStep = steps.find((s) => s.name === 'UP 投稿列表');
+    expect(upStep?.ok).toBe(true);
+    expect(upStep?.detail).toContain('回退至本人空间');
+  });
+
+  it('executes built dist/inpage-bundle.iife.js in isolated VM with nonce protection and zero constructor leak', async () => {
+    const bundle = readFileSync(IIFE_PATH, 'utf8');
+    expect(bundle).toContain('__BF_NONCE__');
+
+    const sandbox: Record<string, unknown> = {
+      document: { cookie: 'bili_jct=tok; DedeUserID=999; buvid3=b3' },
+      location: { href: 'https://space.bilibili.com/999/video' },
+      console,
+      setTimeout,
+      clearTimeout,
+      AbortController,
+      URL,
+      URLSearchParams,
+      TextEncoder,
+      fetch: makeMockFetch(),
+    };
+    sandbox.window = sandbox;
+    vm.createContext(sandbox);
+    vm.runInContext(bundle.replaceAll('__BF_NONCE__', 'secret-nonce-42'), sandbox);
+
+    expect(vm.runInContext('typeof BiliApi', sandbox)).toBe('undefined');
+    expect(vm.runInContext('typeof createUpFetcher', sandbox)).toBe('undefined');
+    expect(sandbox.__bfReady).toBe(true);
+
+    const bfCall = sandbox.__bfCall as (cmd: string, args?: Record<string, unknown>, nonce?: string) => Promise<{ ok: boolean; data?: unknown; error?: { code?: number; message?: string } }>;
+    expect((await bfCall('ping', {}, 'wrong')).error?.code).toBe(-401);
+    expect((await bfCall('ping', {})).error?.code).toBe(-401);
+    expect((await bfCall('constructor', {}, 'secret-nonce-42')).error?.code).toBe(-404);
+    expect((await bfCall('ping', {}, 'secret-nonce-42')).ok).toBe(true);
+    expect((await bfCall('upTids', { mid: 1 }, 'secret-nonce-42')).ok).toBe(true);
+  });
+
+  it('validates optional BYOK semantic provider filters suggestions to existing categories only', async () => {
+    const noKey = createOpenAiSemanticProvider({ endpoint: 'https://api.example/v1/chat/completions', apiKey: '', model: 'm' });
+    expect(await noKey.suggest([{ mid: 1, uname: 'A', videos: [] }], [{ name: '游戏', keywords: ['游戏'] }])).toEqual([]);
+
+    const provider = createOpenAiSemanticProvider(
+      { endpoint: 'https://api.example/v1/chat/completions', apiKey: 'sk-test', model: 'm' },
+      (async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  items: [
+                    { mid: 1, category: '游戏', confidence: 0.88, reason: '主攻独立游戏' },
+                    { mid: 2, category: '不存在的分类', confidence: 0.9, reason: '幻觉' },
+                  ],
+                }),
+              },
+            },
+          ],
+        }),
+      })) as unknown as typeof fetch
+    );
+    const out = await provider.suggest(
+      [{ mid: 1, uname: 'A', videos: [] }, { mid: 2, uname: 'B', videos: [] }],
+      [{ name: '游戏', keywords: ['游戏'] }]
+    );
+    expect(out).toEqual([{ mid: 1, category: '游戏', confidence: 0.88, reason: '主攻独立游戏' }]);
+  });
+});

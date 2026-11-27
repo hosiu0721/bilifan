@@ -1,0 +1,19 @@
+{
+  "name": "bilifan-monorepo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "pnpm -r run typecheck",
+    "test": "pnpm --filter @bilifan/core test && node tools/validate.mjs",
+    "build:core": "pnpm --filter @bilifan/core build",
+    "dev:ext": "pnpm --filter @bilifan/extension dev",
+    "build:ext": "pnpm --filter @bilifan/extension build",
+    "build": "pnpm --filter @bilifan/host-contract build && pnpm --filter @bilifan/core build && pnpm --filter @bilifan/ui build && pnpm --filter @bilifan/extension build"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.0",
+    "vite": "^6.2.0",
+    "vitest": "^3.1.0",
+    "vue-tsc": "^2.2.8"
+  }
+}

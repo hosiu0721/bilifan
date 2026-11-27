@@ -17,6 +17,7 @@ const SKIP_BASENAMES = new Set([
   'package-lock.json',
   'pnpm-lock.yaml',
   'yarn.lock',
+  'Cargo.lock',
   'CHANGELOG.md',
 ]);
 
@@ -29,7 +30,9 @@ const SKIP_EXTS = new Set([
 
 const SKIP_PATTERNS = [
   /^(?:dist|build|releases|node_modules)\//,
-  /^app\/node_modules\//,
+  /(?:^|\/)node_modules\//,
+  /^(?:packages|apps)\/[^/]+\/(?:dist|\.output|\.wxt)\//,
+  /^apps\/client\/src-tauri\/target\//,
   /^docs\/代码审查报告-.*\.md$/,
 ];
 

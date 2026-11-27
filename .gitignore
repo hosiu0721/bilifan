@@ -1,6 +1,8 @@
 # 依赖
 node_modules/
 app/node_modules/
+packages/*/node_modules/
+apps/*/node_modules/
 
 # 构建产物（体积大，随时可重新生成）
 build/
@@ -8,6 +10,11 @@ dist/
 dist-tmp/
 dist-verify/
 releases/
+packages/*/dist/
+apps/extension/.output/
+apps/extension/.wxt/
+apps/client/dist/
+apps/client/src-tauri/target/
 
 # 本地数据：可能包含你账号的抓取结果，不进仓库
 data/

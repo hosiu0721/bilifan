@@ -84,7 +84,6 @@ export function useWriteback(
     if (!plan.value || !plan.value.canRun || !confirmed.value || busy.value) return;
     busy.value = 'writeback';
     logLines.value = [];
-    await host.platform.setBusyState?.(true, '正在写回分组');
     const origMap = new Map(ups.map((u) => [u.mid, u.origTag ?? 0]));
     try {
       const res = await runWriteback(plan.value.rows, {
@@ -113,7 +112,6 @@ export function useWriteback(
       notify(`写回异常：${(e as Error).message}`, 'err');
     } finally {
       busy.value = null;
-      await host.platform.setBusyState?.(false);
     }
   }
 
@@ -143,7 +141,6 @@ export function useWriteback(
     const revBefore = undoRev;
     busy.value = 'undo';
     logLines.value = [];
-    await host.platform.setBusyState?.(true, '正在撤销写回');
     try {
       const res = await runUndo(entries, {
         setGroup: (fids, tagid) => host.channel.setGroup({ fids, tagid }),
@@ -168,7 +165,6 @@ export function useWriteback(
       notify(`撤销失败：${(e as Error).message}`, 'err');
     } finally {
       busy.value = null;
-      await host.platform.setBusyState?.(false);
     }
   }
 

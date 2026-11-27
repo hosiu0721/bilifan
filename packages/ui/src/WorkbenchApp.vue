@@ -25,7 +25,8 @@ const anyTaskBusy = computed(
   () => crawler.running.value || crawler.tidsRunning.value || crawler.syncing.value || Boolean(writeback.busy.value)
 );
 const busyTaskLabel = computed(() => {
-  if (writeback.busy.value) return '正在写回或撤销分组';
+  if (writeback.busy.value === 'undo') return '正在撤销写回';
+  if (writeback.busy.value === 'writeback') return '正在写回分组';
   if (crawler.running.value) return `正在抓取（${crawler.progress.done}/${crawler.progress.total}）`;
   if (crawler.tidsRunning.value) return `正在补分区（${crawler.tidsProgress.done}/${crawler.tidsProgress.total}）`;
   if (crawler.syncing.value) return '正在同步关注列表';

@@ -112,22 +112,24 @@ function createMockHost(overrides: {
     ...(overrides.channel ?? {}),
   };
 
+  const setBusyState = vi.fn(async () => {});
   const platform: PlatformPort = {
     capabilities: { host: 'extension', supportsTray: false, supportsKeepAwake: false, supportsLoginWindow: false },
     version: '2.0.0',
     openExternal: async () => {},
     saveFile: async () => ({}),
     openJsonFile: async () => ({ canceled: true }),
+    setBusyState,
   };
 
   const env: HostEnv = { channel, storage, platform };
-  return { env, getUndo: () => undoLog, setUndoDirectly: (e: UndoEntry[]) => (undoLog = e) };
+  return { env, setBusyState, getUndo: () => undoLog, setUndoDirectly: (e: UndoEntry[]) => (undoLog = e) };
 }
 
 describe('V2-2: useWriteback undoLog lifecycle & confirmation', () => {
   it('preserves previous undoLog when writeback fails before moving any UP (moved === 0)', async () => {
     const prev: UndoEntry[] = [{ fid: 88, tagid: 111 }];
-    const { env, getUndo } = createMockHost({
+    const { env, setBusyState, getUndo } = createMockHost({
       initialUndo: prev,
       channel: {
         createGroup: async () => {
@@ -145,6 +147,9 @@ describe('V2-2: useWriteback undoLog lifecycle & confirmation', () => {
     await wb.executeWriteback([]);
     expect(getUndo()).toEqual(prev);
     expect(wb.undoCount.value).toBe(1);
+    expect(wb.busy.value).toBeNull();
+    // M3-9：setBusyState 统一由 WorkbenchApp 聚合同步，composable 不直接调用
+    expect(setBusyState).not.toHaveBeenCalled();
   });
 
   it('requires window.confirm before undo and protects against concurrent undoLog replacement', async () => {

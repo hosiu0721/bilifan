@@ -18,7 +18,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "pnpm run build:inpage && vitest run",
     "build:inpage": "vite build --config vite.inpage.config.ts",
     "build:tsc": "tsc -p tsconfig.build.json",
     "build": "pnpm run build:tsc && pnpm run build:inpage"

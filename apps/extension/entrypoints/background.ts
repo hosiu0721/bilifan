@@ -8,7 +8,7 @@ const PING_TIMEOUT = 4000;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-function withTimeout<T>(promise: Promise<T>, ms: number, message: string, code = -992): Promise<T> {
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string, code = -995): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([
     promise,
@@ -162,7 +162,7 @@ export default defineBackground(() => {
 
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!msg || msg.ch !== CH || msg.dir !== 'call') return;
-    if (sender?.id && sender.id !== chrome.runtime.id) return;
+    if (sender?.id !== chrome.runtime.id) return;
     keepAliveStart();
     (async () => {
       try {

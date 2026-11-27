@@ -17,6 +17,40 @@ import { createUpFetcher, type UpFetcher } from './fetch-up.js';
  * 补齐了原扩展端缺失的 upTids 与 fillUp，三端命令集 100% 对齐。
  */
 
+export const INPAGE_NONCE_PLACEHOLDER = '__BF_NONCE__';
+export const NONCE_MISMATCH_CODE = -401;
+
+function randomNonceHex(byteLen = 16): string {
+  const bytes = new Uint8Array(byteLen);
+  if (globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < byteLen; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  let hex = '';
+  for (const b of bytes) hex += b.toString(16).padStart(2, '0');
+  return hex;
+}
+
+/**
+ * 准备待注入的同源页面脚本（V2-3）：
+ * 校验占位符存在 → 生成随机一次性 nonce → 全量替换 → fail-fast 断言无残留占位符。
+ */
+export function prepareInpageBundle(rawBundle: string, customNonce?: string): { code: string; nonce: string } {
+  if (typeof rawBundle !== 'string' || !rawBundle.includes(INPAGE_NONCE_PLACEHOLDER)) {
+    throw new Error(`注入脚本缺少凭据占位符 ${INPAGE_NONCE_PLACEHOLDER}`);
+  }
+  const nonce = customNonce ?? randomNonceHex(16);
+  if (typeof nonce !== 'string' || nonce.trim().length < 8 || nonce.includes(INPAGE_NONCE_PLACEHOLDER)) {
+    throw new Error('非法调用凭据：长度至少 8 位且不能包含占位符');
+  }
+  const code = rawBundle.replaceAll(INPAGE_NONCE_PLACEHOLDER, nonce);
+  if (code.includes(INPAGE_NONCE_PLACEHOLDER)) {
+    throw new Error('注入脚本替换后仍残留未替换的凭据占位符');
+  }
+  return { code, nonce };
+}
+
 export function readCookieFromString(cookieStr: string, name: string): string {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const m = String(cookieStr || '').match(new RegExp(`(^|;\\s*)${escaped}=([^;]*)`));

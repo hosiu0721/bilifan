@@ -7,6 +7,7 @@ defineProps<{
   channelText: string;
   hostKind: HostKind;
   version: string;
+  busy?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -42,7 +43,7 @@ const hostLabel: Record<HostKind, string> = {
       </button>
       <button type="button" class="bf-btn bf-btn-ghost" @click="emit('openDiag')">诊断</button>
       <button type="button" class="bf-btn bf-btn-ghost" @click="emit('exportBundle')">导出包</button>
-      <button type="button" class="bf-btn bf-btn-ghost" @click="emit('importBundle')">导入包</button>
+      <button type="button" class="bf-btn bf-btn-ghost" :disabled="!!busy" @click="emit('importBundle')">导入包</button>
     </div>
   </header>
 </template>

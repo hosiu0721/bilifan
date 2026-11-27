@@ -162,6 +162,10 @@ export function createDexieStorage(dbName = 'bilifan-v2'): StoragePort {
       const now = payload.fetchedAt ?? Date.now();
       await db.transaction('rw', db.ups, db.upVideos, async () => {
         const cur = await db.ups.get(id);
+        // V2-1：空视频覆盖保护（非明确 no-upload 时绝不把已有视频清空）
+        if (!videos.length && (cur?.videoCount ?? 0) > 0 && payload.emptyKind !== 'no-upload') {
+          return;
+        }
         const base: UpSummary = cur ?? {
           mid: id,
           uname: '',
@@ -321,10 +325,13 @@ export function createDexieStorage(dbName = 'bilifan-v2'): StoragePort {
         pruneAssignments: true,
       });
 
-      await db.transaction('rw', [db.meta, db.ups, db.upVideos, db.categories, db.assignments], async () => {
-        if (mode === 'replace') {
-          await Promise.all([db.ups.clear(), db.upVideos.clear()]);
-        }
+      await db.transaction(
+        'rw',
+        [db.meta, db.ups, db.upVideos, db.categories, db.assignments, db.undoLogs],
+        async () => {
+          if (mode === 'replace') {
+            await Promise.all([db.ups.clear(), db.upVideos.clear(), db.undoLogs.clear()]);
+          }
         if (data.followings) {
           await db.meta.put({
             key: 'followingsMeta',

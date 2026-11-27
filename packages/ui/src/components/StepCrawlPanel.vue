@@ -8,6 +8,7 @@ const props = defineProps<{
   stats: { ups: number; withVideos: number; videos: number; failed: number; noUpload: number; missingTids: number };
   planSummary: string;
   running: boolean;
+  syncing: boolean;
   tidsRunning: boolean;
   darkOverlay: boolean;
   supportsKeepAwake: boolean;
@@ -15,6 +16,8 @@ const props = defineProps<{
   tidsProgress: { done: number; total: number; ok: number; fail: number };
   logs: CrawlLogLine[];
 }>();
+
+const anyBusy = computed(() => props.running || props.syncing || props.tidsRunning);
 
 const emit = defineEmits<{
   syncFollowings: [];
@@ -129,17 +132,27 @@ const pct = computed(() => {
         </div>
 
         <div class="bf-actions-wrap">
-          <button type="button" class="bf-btn" :disabled="running" @click="emit('syncFollowings')">重新拉取关注列表</button>
+          <button type="button" class="bf-btn" :disabled="anyBusy" @click="emit('syncFollowings')">
+            {{ syncing ? '同步关注中…' : '重新拉取关注列表' }}
+          </button>
           <button
-            v-if="stats.missingTids > 0"
+            v-if="stats.missingTids > 0 && !tidsRunning"
             type="button"
             class="bf-btn"
-            :disabled="running || tidsRunning"
+            :disabled="anyBusy"
             @click="emit('fillTids')"
           >
-            {{ tidsRunning ? `补分区中 ${tidsProgress.done}/${tidsProgress.total}` : `补分区分布（${stats.missingTids}）` }}
+            补分区分布（{{ stats.missingTids }}）
           </button>
-          <button type="button" class="bf-btn bf-btn-ghost" :disabled="running" @click="emit('clearCache')">清空本地缓存</button>
+          <button
+            v-if="tidsRunning"
+            type="button"
+            class="bf-btn bf-btn-danger"
+            @click="emit('stopCrawl')"
+          >
+            停止补分区（{{ tidsProgress.done }}/{{ tidsProgress.total }}）
+          </button>
+          <button type="button" class="bf-btn bf-btn-ghost" :disabled="anyBusy" @click="emit('clearCache')">清空本地缓存</button>
         </div>
 
         <p class="bf-hint">
@@ -160,7 +173,7 @@ const pct = computed(() => {
           >
             暗屏省电
           </button>
-          <button v-if="!running" type="button" class="bf-btn bf-btn-primary" @click="emit('startCrawl')">开始抓取</button>
+          <button v-if="!running" type="button" class="bf-btn bf-btn-primary" :disabled="anyBusy" @click="emit('startCrawl')">开始抓取</button>
           <button v-else type="button" class="bf-btn bf-btn-danger" @click="emit('stopCrawl')">停止抓取</button>
           <button type="button" class="bf-btn" :disabled="stats.ups === 0" @click="emit('nextStep')">下一步：分类标准</button>
         </div>

@@ -56,13 +56,27 @@ export function useCrawler(host: HostEnv, notify: (msg: string, level?: 'info' |
   });
 
   const running = ref(false);
+  const syncing = ref(false);
   const tidsRunning = ref(false);
   const darkOverlay = ref(false);
   const stopFlag = ref(false);
+  let runAbort: AbortController | null = null;
   const progress = reactive({ done: 0, total: 0, ok: 0, filled: 0, fail: 0, skipped: 0, phase: '就绪' });
   const tidsProgress = reactive({ done: 0, total: 0, ok: 0, fail: 0 });
   const logs = ref<CrawlLogLine[]>([]);
   let logSeq = 0;
+
+  /** 可立即取消的等待（V2-7①）：点停止时通过 AbortController 毫秒级退出 */
+  async function waitAbortable(ms: number): Promise<boolean> {
+    if (ms <= 0) return !stopFlag.value;
+    if (stopFlag.value || runAbort?.signal.aborted) return false;
+    try {
+      await sleep(ms, runAbort?.signal);
+      return !stopFlag.value;
+    } catch {
+      return false;
+    }
+  }
 
   function addLog(text: string, level: CrawlLogLine['level'] = 'info'): void {
     const time = new Date().toTimeString().slice(0, 8);
@@ -125,7 +139,7 @@ export function useCrawler(host: HostEnv, notify: (msg: string, level?: 'info' |
     }
   }
 
-  async function syncFollowings(force = false): Promise<boolean> {
+  async function syncFollowingsInternal(force = false): Promise<boolean> {
     const meta = await host.storage.getFollowingsMeta();
     const curUps = await host.storage.listUps();
     const cacheValid = !force && meta && meta.total > 0 && curUps.length > 0 && Date.now() - meta.ts < 24 * 3600e3;
@@ -144,6 +158,9 @@ export function useCrawler(host: HostEnv, notify: (msg: string, level?: 'info' |
       ps: 50,
       delay: 420,
       shouldStop: () => stopFlag.value,
+      sleep: async (ms) => {
+        await waitAbortable(ms);
+      },
       fetchPage: (pn) => host.channel.followings({ pn, ps: 50 }),
       onProgress: ({ page, got, total }) => {
         progress.phase = `关注列表第 ${page} 页（${got}/${total || '?'}）`;
@@ -162,15 +179,30 @@ export function useCrawler(host: HostEnv, notify: (msg: string, level?: 'info' |
     return true;
   }
 
+  /** V2-5①：并发互斥 + 重置 stopFlag，避免连点重入或被上次停止标志秒断 */
+  async function syncFollowings(force = false): Promise<boolean> {
+    if (syncing.value || running.value || tidsRunning.value) return false;
+    syncing.value = true;
+    stopFlag.value = false;
+    runAbort = new AbortController();
+    try {
+      return await syncFollowingsInternal(force);
+    } finally {
+      syncing.value = false;
+      runAbort = null;
+    }
+  }
+
   async function startCrawl(): Promise<void> {
-    if (running.value) return;
+    if (running.value || syncing.value || tidsRunning.value) return;
     stopFlag.value = false;
     running.value = true;
+    runAbort = new AbortController();
     await host.platform.setBusyState?.(true, '正在抓取');
     await host.platform.setKeepAwake?.(true);
     try {
       if (!ups.value.length) {
-        const okSync = await syncFollowings(false);
+        const okSync = await syncFollowingsInternal(false);
         if (!okSync || stopFlag.value) return;
       } else {
         const loggedIn = await checkChannel();
@@ -263,7 +295,7 @@ export function useCrawler(host: HostEnv, notify: (msg: string, level?: 'info' |
               activeMode = 'lite';
               addLog('触发风控，自动降级为省流模式并冷却 8 秒', 'warn');
             }
-            await sleep(8000);
+            if (!(await waitAbortable(8000))) break;
           } else if (failStreak >= 5) {
             addLog('连续失败 5 次，自动暂停抓取，避免持续触发风控', 'warn');
             break;
@@ -271,7 +303,9 @@ export function useCrawler(host: HostEnv, notify: (msg: string, level?: 'info' |
         }
         progress.done += 1;
         if (progress.done % 5 === 0) await refreshLocal();
-        if (!stopFlag.value && speedCfg.gapMs > 0) await sleep(speedCfg.gapMs);
+        if (!stopFlag.value && speedCfg.gapMs > 0) {
+          if (!(await waitAbortable(speedCfg.gapMs))) break;
+        }
       }
 
       await refreshLocal();
@@ -280,6 +314,7 @@ export function useCrawler(host: HostEnv, notify: (msg: string, level?: 'info' |
     } finally {
       running.value = false;
       darkOverlay.value = false;
+      runAbort = null;
       await host.platform.setKeepAwake?.(false);
       await host.platform.setBusyState?.(false);
     }
@@ -287,11 +322,12 @@ export function useCrawler(host: HostEnv, notify: (msg: string, level?: 'info' |
 
   function stopCrawl(): void {
     stopFlag.value = true;
+    runAbort?.abort();
     progress.phase = '正在停止…';
   }
 
   async function fillMissingTids(): Promise<void> {
-    if (tidsRunning.value || running.value) return;
+    if (tidsRunning.value || running.value || syncing.value) return;
     const todo = ups.value.filter((u) => u.videoCount > 0 && !(u.tids?.length));
     if (!todo.length) {
       notify('所有有视频的 UP 都已有分区分布', 'info');
@@ -299,6 +335,7 @@ export function useCrawler(host: HostEnv, notify: (msg: string, level?: 'info' |
     }
     stopFlag.value = false;
     tidsRunning.value = true;
+    runAbort = new AbortController();
     Object.assign(tidsProgress, { done: 0, total: todo.length, ok: 0, fail: 0 });
     await host.platform.setBusyState?.(true, '正在补分区');
     try {
@@ -324,12 +361,20 @@ export function useCrawler(host: HostEnv, notify: (msg: string, level?: 'info' |
           }
         }
         tidsProgress.done += 1;
-        if (!stopFlag.value) await sleep(500);
+        if (!stopFlag.value) {
+          if (!(await waitAbortable(500))) break;
+        }
       }
       await refreshLocal();
-      notify(`补分区结束：成功 ${tidsProgress.ok}/${tidsProgress.total}`, 'ok');
+      notify(
+        stopFlag.value
+          ? `补分区已停止：完成 ${tidsProgress.ok}/${tidsProgress.total}`
+          : `补分区结束：成功 ${tidsProgress.ok}/${tidsProgress.total}`,
+        'ok'
+      );
     } finally {
       tidsRunning.value = false;
+      runAbort = null;
       await host.platform.setBusyState?.(false);
     }
   }
@@ -343,6 +388,7 @@ export function useCrawler(host: HostEnv, notify: (msg: string, level?: 'info' |
     followingsTs,
     config,
     running,
+    syncing,
     tidsRunning,
     darkOverlay,
     progress,

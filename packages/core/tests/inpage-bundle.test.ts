@@ -7,6 +7,9 @@ import {
   createInpageDispatcher,
   readCookieFromString,
   createOpenAiSemanticProvider,
+  prepareInpageBundle,
+  INPAGE_NONCE_PLACEHOLDER,
+  NONCE_MISMATCH_CODE,
 } from '../src/index.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -93,7 +96,40 @@ describe('inpage-runtime & built inpage-bundle.iife.js contract', () => {
 
   it('executes built dist/inpage-bundle.iife.js in isolated VM with nonce protection and zero constructor leak', async () => {
     const bundle = readFileSync(IIFE_PATH, 'utf8');
-    expect(bundle).toContain('__BF_NONCE__');
+    expect(bundle).toContain(INPAGE_NONCE_PLACEHOLDER);
+
+    // V2-3①：未替换占位符时，即使传入字面量 '__BF_NONCE__' 也必须拒绝（-401）
+    const unreplacedBox: Record<string, unknown> = {
+      document: { cookie: 'bili_jct=tok; DedeUserID=999; buvid3=b3' },
+      location: { href: 'https://space.bilibili.com/999/video' },
+      console,
+      setTimeout,
+      clearTimeout,
+      AbortController,
+      URL,
+      URLSearchParams,
+      TextEncoder,
+      fetch: makeMockFetch(),
+    };
+    unreplacedBox.window = unreplacedBox;
+    vm.createContext(unreplacedBox);
+    vm.runInContext(bundle, unreplacedBox);
+    const unreplacedCall = unreplacedBox.__bfCall as (
+      cmd: string,
+      args?: Record<string, unknown>,
+      nonce?: string
+    ) => Promise<{ ok: boolean; error?: { code?: number } }>;
+    expect((await unreplacedCall('ping', {}, INPAGE_NONCE_PLACEHOLDER)).error?.code).toBe(NONCE_MISMATCH_CODE);
+
+    // V2-3②：prepareInpageBundle fail-fast 与正常替换
+    expect(() => prepareInpageBundle('no placeholder here')).toThrow(/占位符/);
+    expect(() => prepareInpageBundle(bundle, 'short')).toThrow(/非法调用凭据/);
+    expect(() => prepareInpageBundle(bundle, `bad${INPAGE_NONCE_PLACEHOLDER}`)).toThrow(/非法调用凭据/);
+    const prepared1 = prepareInpageBundle(bundle);
+    const prepared2 = prepareInpageBundle(bundle);
+    expect(prepared1.code).not.toContain(INPAGE_NONCE_PLACEHOLDER);
+    expect(prepared1.nonce.length).toBeGreaterThanOrEqual(16);
+    expect(prepared1.nonce).not.toBe(prepared2.nonce);
 
     const sandbox: Record<string, unknown> = {
       document: { cookie: 'bili_jct=tok; DedeUserID=999; buvid3=b3' },
@@ -109,18 +145,23 @@ describe('inpage-runtime & built inpage-bundle.iife.js contract', () => {
     };
     sandbox.window = sandbox;
     vm.createContext(sandbox);
-    vm.runInContext(bundle.replaceAll('__BF_NONCE__', 'secret-nonce-42'), sandbox);
+    vm.runInContext(prepared1.code, sandbox);
 
     expect(vm.runInContext('typeof BiliApi', sandbox)).toBe('undefined');
     expect(vm.runInContext('typeof createUpFetcher', sandbox)).toBe('undefined');
     expect(sandbox.__bfReady).toBe(true);
 
-    const bfCall = sandbox.__bfCall as (cmd: string, args?: Record<string, unknown>, nonce?: string) => Promise<{ ok: boolean; data?: unknown; error?: { code?: number; message?: string } }>;
+    const bfCall = sandbox.__bfCall as (
+      cmd: string,
+      args?: Record<string, unknown>,
+      nonce?: string
+    ) => Promise<{ ok: boolean; data?: unknown; error?: { code?: number; message?: string } }>;
     expect((await bfCall('ping', {}, 'wrong')).error?.code).toBe(-401);
+    expect((await bfCall('ping', {}, INPAGE_NONCE_PLACEHOLDER)).error?.code).toBe(-401);
     expect((await bfCall('ping', {})).error?.code).toBe(-401);
-    expect((await bfCall('constructor', {}, 'secret-nonce-42')).error?.code).toBe(-404);
-    expect((await bfCall('ping', {}, 'secret-nonce-42')).ok).toBe(true);
-    expect((await bfCall('upTids', { mid: 1 }, 'secret-nonce-42')).ok).toBe(true);
+    expect((await bfCall('constructor', {}, prepared1.nonce)).error?.code).toBe(-404);
+    expect((await bfCall('ping', {}, prepared1.nonce)).ok).toBe(true);
+    expect((await bfCall('upTids', { mid: 1 }, prepared1.nonce)).ok).toBe(true);
   });
 
   it('validates optional BYOK semantic provider filters suggestions to existing categories only', async () => {

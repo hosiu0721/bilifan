@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "typecheck": "pnpm -r run typecheck",
-    "test": "pnpm --filter @bilifan/core test && node tools/validate.mjs",
+    "test": "pnpm --filter @bilifan/core test && pnpm --filter @bilifan/ui test && node tools/validate.mjs",
     "build:core": "pnpm --filter @bilifan/core build",
     "dev:ext": "pnpm --filter @bilifan/extension dev",
     "build:ext": "pnpm --filter @bilifan/extension build",

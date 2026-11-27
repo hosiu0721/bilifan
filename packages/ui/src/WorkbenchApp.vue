@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import type { DiagStep } from '@bilifan/host-contract';
 import { validateBundle } from '@bilifan/core';
 import { useHost } from './context/host.js';
@@ -21,6 +21,9 @@ const classifier = useClassifier(host, notify);
 const writeback = useWriteback(host, notify);
 
 const step = ref<1 | 2 | 3>(1);
+const anyTaskBusy = computed(
+  () => crawler.running.value || crawler.tidsRunning.value || crawler.syncing.value || Boolean(writeback.busy.value)
+);
 
 const diagOpen = ref(false);
 const diagLoading = ref(false);
@@ -53,6 +56,10 @@ async function handleExportBundle(): Promise<void> {
 }
 
 async function handleImportBundle(): Promise<void> {
+  if (anyTaskBusy.value) {
+    notify('后台任务正在运行，请先停止后再导入数据包', 'warn');
+    return;
+  }
   try {
     const picked = await host.platform.openJsonFile();
     if (picked.canceled || !picked.text) return;
@@ -65,6 +72,7 @@ async function handleImportBundle(): Promise<void> {
     const stats = await host.storage.importBundle(raw, 'merge');
     await crawler.refreshLocal();
     await classifier.loadSaved();
+    await writeback.refreshUndoCount();
     if (classifier.parsedCategories.value.length && crawler.stats.value.ups > 0) {
       await classifier.runClassify();
     }
@@ -75,13 +83,24 @@ async function handleImportBundle(): Promise<void> {
 }
 
 async function handleClearCache(): Promise<void> {
+  if (anyTaskBusy.value) {
+    notify('后台任务正在运行，请先停止后再清空缓存', 'warn');
+    return;
+  }
   if (typeof window !== 'undefined' && !window.confirm('确认清空本地缓存与撤销记录吗？不会影响 B 站账号上的现有分组。')) {
     return;
   }
   await host.storage.clearAll();
   await crawler.refreshLocal();
+  // V2-5②：同步清空所有内存态，防止残留旧分类/归属/候选/撤销计数
+  classifier.catText.value = '';
+  classifier.assignments.value = {};
+  classifier.staleNotice.value = { count: 0, names: [] };
+  classifier.candidates.value = [];
+  classifier.selectedGroups.value = [];
   classifier.results.value = [];
   classifier.groups.value = [];
+  await writeback.refreshUndoCount();
   notify('本地缓存已清空', 'ok');
 }
 
@@ -111,6 +130,7 @@ onMounted(async () => {
       :channel-text="crawler.channelText.value"
       :host-kind="host.platform.capabilities.host"
       :version="host.platform.version"
+      :busy="anyTaskBusy"
       @check-channel="crawler.checkChannel()"
       @open-diag="runDiag()"
       @export-bundle="handleExportBundle()"
@@ -151,6 +171,7 @@ onMounted(async () => {
         :stats="crawler.stats.value"
         :plan-summary="crawler.planPreview.value.stats.summary"
         :running="crawler.running.value"
+        :syncing="crawler.syncing.value"
         :tids-running="crawler.tidsRunning.value"
         :dark-overlay="crawler.darkOverlay.value"
         :supports-keep-awake="host.platform.capabilities.supportsKeepAwake"

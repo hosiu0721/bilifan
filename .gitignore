@@ -11,6 +11,7 @@ dist-tmp/
 dist-verify/
 releases/
 packages/*/dist/
+*.tsbuildinfo
 apps/extension/.output/
 apps/extension/.wxt/
 apps/client/dist/

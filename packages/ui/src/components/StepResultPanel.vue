@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import type { CategoryDef, ClassifyGroup, ClassifyResult } from '@bilifan/host-contract';
 import UpCardList from './UpCardList.vue';
 
@@ -20,6 +20,16 @@ const emit = defineEmits<{
 }>();
 
 const activeGroup = ref('__all__');
+
+// V2-5④：分组变化时若当前激活分组已消失，自动回退全部视图
+watch(
+  () => props.groups,
+  (next) => {
+    if (activeGroup.value !== '__all__' && !next.some((g) => g.name === activeGroup.value)) {
+      activeGroup.value = '__all__';
+    }
+  }
+);
 const search = ref('');
 const sortBy = ref<'conf' | 'fans' | 'latest' | 'name'>('conf');
 const desc = ref(true);

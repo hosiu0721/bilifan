@@ -98,20 +98,25 @@ export function useClassifier(
   }
 
   async function importFromBiliGroups(mode: 'merge' | 'replace'): Promise<void> {
-    const raw = (await host.channel.groups()).filter((g) => Number(g.tagid) > 0);
-    if (!raw.length) {
-      notify('B 站账号下没有自定义分组', 'warn');
-      return;
+    try {
+      const raw = (await host.channel.groups()).filter((g) => Number(g.tagid) > 0);
+      if (!raw.length) {
+        notify('B 站账号下没有自定义分组', 'warn');
+        return;
+      }
+      // V2-5③：保留原始分组名不静默截断，与 P2-19 保持一致
+      const incoming: CategoryDef[] = raw.map((g) => ({ name: g.name, keywords: [g.name] }));
+      const existing = parsedCategories.value;
+      const merged =
+        mode === 'replace'
+          ? incoming
+          : [...existing, ...incoming.filter((c) => !existing.some((e) => e.name === c.name))];
+      catText.value = formatCategoriesText(merged);
+      await host.storage.setCategories(merged);
+      notify(`已导入 ${raw.length} 个 B 站已有分组`, 'ok');
+    } catch (e) {
+      notify(`导入 B 站分组失败：${(e as Error).message}`, 'err');
     }
-    const incoming: CategoryDef[] = raw.map((g) => ({ name: g.name.slice(0, MAX_NAME_LEN), keywords: [g.name] }));
-    const existing = parsedCategories.value;
-    const merged =
-      mode === 'replace'
-        ? incoming
-        : [...existing, ...incoming.filter((c) => !existing.some((e) => e.name === c.name))];
-    catText.value = formatCategoriesText(merged);
-    await host.storage.setCategories(merged);
-    notify(`已导入 ${raw.length} 个 B 站已有分组`, 'ok');
   }
 
   let baseResults: ClassifyResult[] = [];

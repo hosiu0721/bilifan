@@ -1,7 +1,15 @@
 import { computed, ref } from 'vue';
-import type { BiliRelationTag, ClassifyGroup, ClassifyResult, UpSummary, WritePlan } from '@bilifan/host-contract';
+import type { BiliRelationTag, ClassifyGroup, ClassifyResult, UndoEntry, UpSummary, WritePlan } from '@bilifan/host-contract';
 import { buildWritePlan, countUndoable, finalize, pruneUndoLog, runUndo, runWriteback, sleep } from '@bilifan/core';
 import type { HostEnv } from '../context/host.js';
+
+function isSameUndoLog(a: readonly UndoEntry[], b: readonly UndoEntry[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i]?.fid !== b[i]?.fid || a[i]?.tagid !== b[i]?.tagid) return false;
+  }
+  return true;
+}
 
 export function useWriteback(
   host: HostEnv,
@@ -17,6 +25,7 @@ export function useWriteback(
   const undoCount = ref(0);
   const undoSpecial = ref(0);
   const logLines = ref<string[]>([]);
+  let undoRev = 0;
 
   const activeSpecialCount = computed(() => {
     if (!plan.value) return 0;
@@ -87,7 +96,11 @@ export function useWriteback(
           logLines.value = [...logLines.value, msg];
         },
       });
-      await host.storage.setUndoLog(res.undo.slice(-5000));
+      // V2-2①：仅在本轮确实移动了 UP（res.undo.length > 0）时覆盖撤销记录，首步失败不清空历史记录
+      if (res.undo.length > 0) {
+        undoRev += 1;
+        await host.storage.setUndoLog(res.undo.slice(-5000));
+      }
       await refreshUndoCount();
       if (res.ok) {
         notify(`写回完成，共移动 ${res.moved} 个 UP`, 'ok');
@@ -111,6 +124,23 @@ export function useWriteback(
       notify('没有可撤销的写回记录', 'info');
       return;
     }
+    const counts = countUndoable(entries);
+    if (!counts.undoable) {
+      notify('没有可自动撤销的普通分组记录（特别关注需手动处理）', 'info');
+      return;
+    }
+    // V2-2③：撤销会向 B 站发真实 setGroup，必须二次确认防误触
+    const specialTip =
+      counts.special > 0
+        ? `\n\n注意：另有 ${counts.special} 个「特别关注（-10）」不会自动恢复，需手动处理。`
+        : '';
+    if (
+      typeof window !== 'undefined' &&
+      !window.confirm(`确认将 ${counts.undoable} 个 UP 主移回写回前的原分组吗？${specialTip}`)
+    ) {
+      return;
+    }
+    const revBefore = undoRev;
     busy.value = 'undo';
     logLines.value = [];
     await host.platform.setBusyState?.(true, '正在撤销写回');
@@ -122,8 +152,16 @@ export function useWriteback(
           logLines.value = [...logLines.value, msg];
         },
       });
-      const remaining = pruneUndoLog(entries, entries, res.consumed) ?? [];
-      await host.storage.setUndoLog(remaining);
+      // V2-2②：落盘前重新读取存储并核对修订号，防止撤销期间被新写回/导入替换后误裁剪（N-8）
+      const latest = await host.storage.getUndoLog();
+      const unchanged = revBefore === undoRev && isSameUndoLog(latest, entries);
+      const remaining = pruneUndoLog(unchanged ? entries : latest, entries, res.consumed);
+      if (remaining !== null) {
+        undoRev += 1;
+        await host.storage.setUndoLog(remaining);
+      } else {
+        logLines.value = [...logLines.value, '· 撤销期间存储中的撤销记录已被其他操作更新，跳过裁剪'];
+      }
       await refreshUndoCount();
       notify(res.ok ? `撤销完成：已移回 ${res.restored} 个 UP` : `撤销中断：已移回 ${res.restored}/${res.total}`, res.ok ? 'ok' : 'warn');
     } catch (e) {
@@ -145,6 +183,7 @@ export function useWriteback(
     undoCount,
     undoSpecial,
     logLines,
+    refreshUndoCount,
     openDrawer,
     updateRowTarget,
     executeWriteback,

@@ -15,11 +15,13 @@ declare global {
 }
 
 const BF_NONCE = '__BF_NONCE__';
+// 运行期拼出未替换哨兵，避免打包器常量折叠后被 replaceAll 一并替换（V2-3）
+const UNREPLACED_NONCE = ['__BF', 'NONCE__'].join('_');
 const dispatcher = createInpageDispatcher();
 
 if (typeof window !== 'undefined') {
   window.__bfCall = async (cmd: string, args: Record<string, unknown> = {}, nonce?: string) => {
-    if (nonce !== BF_NONCE) {
+    if (!BF_NONCE || BF_NONCE === UNREPLACED_NONCE || nonce !== BF_NONCE) {
       return { ok: false, error: { code: -401, message: '调用凭据不匹配' } };
     }
     return dispatcher.dispatch(cmd, args);

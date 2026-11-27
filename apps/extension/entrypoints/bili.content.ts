@@ -14,8 +14,8 @@ export default defineContentScript({
 
     chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (!msg || msg.ch !== CH || msg.dir !== 'req') return;
-      // 仅接受来自本扩展的消息
-      if (sender?.id && sender.id !== chrome.runtime.id) return;
+      // 严格仅接受来自本扩展的消息（V2-6）
+      if (sender?.id !== chrome.runtime.id) return;
       dispatcher.dispatch(msg.cmd, msg.args || {}).then(sendResponse);
       return true;
     });

@@ -35,15 +35,19 @@ export function createExtensionPlatform(): PlatformPort {
     },
 
     openJsonFile(): Promise<{ canceled?: boolean; text?: string; filename?: string }> {
-      return new Promise((resolve) => {
+      return new Promise((resolve, reject) => {
         const input = document.createElement('input');
         input.type = 'file';
         input.accept = '.json,application/json';
         input.onchange = async () => {
-          const file = input.files?.[0];
-          if (!file) return resolve({ canceled: true });
-          const text = await file.text();
-          resolve({ canceled: false, text, filename: file.name });
+          try {
+            const file = input.files?.[0];
+            if (!file) return resolve({ canceled: true });
+            const text = await file.text();
+            resolve({ canceled: false, text, filename: file.name });
+          } catch (e) {
+            reject(e instanceof Error ? e : new Error(String(e)));
+          }
         };
         input.oncancel = () => resolve({ canceled: true });
         input.click();

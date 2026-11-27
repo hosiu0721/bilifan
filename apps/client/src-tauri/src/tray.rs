@@ -1,8 +1,8 @@
 use crate::channel::close_aux_windows;
 use crate::db::{ensure_main_window, DbState};
-use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
+use rfd::{AsyncMessageDialog, MessageButtons, MessageDialogResult, MessageLevel};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -20,6 +20,7 @@ pub struct TrayRuntime {
     busy: Mutex<BusySnapshot>,
     quitting: AtomicBool,
     tray_available: AtomicBool,
+    dialog_open: Arc<AtomicBool>,
 }
 
 impl Default for TrayRuntime {
@@ -28,7 +29,16 @@ impl Default for TrayRuntime {
             busy: Mutex::new(BusySnapshot::default()),
             quitting: AtomicBool::new(false),
             tray_available: AtomicBool::new(false),
+            dialog_open: Arc::new(AtomicBool::new(false)),
         }
+    }
+}
+
+struct DialogGuard(Arc<AtomicBool>);
+
+impl Drop for DialogGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
     }
 }
 
@@ -46,6 +56,14 @@ impl TrayRuntime {
 
     pub fn is_tray_available(&self) -> bool {
         self.tray_available.load(Ordering::SeqCst)
+    }
+
+    /// 尝试获取弹窗防重入锁（M3-6）：已存在弹窗时返回 None，避免多次连点叠加多个确认框
+    fn try_acquire_dialog(&self) -> Option<DialogGuard> {
+        self.dialog_open
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .ok()
+            .map(|_| DialogGuard(self.dialog_open.clone()))
     }
 }
 
@@ -73,18 +91,24 @@ pub fn quit_app(app: &AppHandle) {
 }
 
 fn confirm_quit_from_tray(app: AppHandle) {
-    let (busy, label) = app.state::<TrayRuntime>().snapshot();
+    let rt = app.state::<TrayRuntime>();
+    let (busy, label) = rt.snapshot();
     if !busy {
         quit_app(&app);
         return;
     }
-    std::thread::spawn(move || {
+    let Some(guard) = rt.try_acquire_dialog() else {
+        return;
+    };
+    // M3-6：使用 AsyncMessageDialog 避免在 macOS 子线程调用同步 NSAlert 崩溃
+    tauri::async_runtime::spawn(async move {
+        let _dialog_guard = guard;
         let desc = if label.is_empty() {
             "当前有后台任务正在运行，确定要中断并彻底退出吗？".to_string()
         } else {
             format!("当前「{label}」，确定要中断并彻底退出吗？")
         };
-        let res = MessageDialog::new()
+        let res = AsyncMessageDialog::new()
             .set_level(MessageLevel::Warning)
             .set_title("B站关注整理器")
             .set_description(&desc)
@@ -92,7 +116,8 @@ fn confirm_quit_from_tray(app: AppHandle) {
                 "彻底退出".into(),
                 "继续运行".into(),
             ))
-            .show();
+            .show()
+            .await;
         let should_quit = matches!(res, MessageDialogResult::Ok)
             || matches!(res, MessageDialogResult::Custom(ref s) if s == "彻底退出");
         if should_quit {
@@ -171,11 +196,15 @@ pub fn handle_main_window_event(win: &WebviewWindow, event: &WindowEvent) {
     }
 
     api.prevent_close();
+    let Some(guard) = rt.try_acquire_dialog() else {
+        return;
+    };
     let (busy, label) = rt.snapshot();
     let has_tray = rt.is_tray_available();
     let win_clone = win.clone();
 
-    std::thread::spawn(move || {
+    tauri::async_runtime::spawn(async move {
+        let _dialog_guard = guard;
         if has_tray {
             let desc = if busy {
                 format!(
@@ -189,7 +218,7 @@ pub fn handle_main_window_event(win: &WebviewWindow, event: &WindowEvent) {
             } else {
                 "最小化到系统托盘后可随时从右下角图标重新打开，或选择彻底退出。".to_string()
             };
-            let res = MessageDialog::new()
+            let res = AsyncMessageDialog::new()
                 .set_level(if busy {
                     MessageLevel::Warning
                 } else {
@@ -202,7 +231,8 @@ pub fn handle_main_window_event(win: &WebviewWindow, event: &WindowEvent) {
                     "彻底退出".into(),
                     "取消".into(),
                 ))
-                .show();
+                .show()
+                .await;
             match res {
                 MessageDialogResult::Yes => {
                     let _ = win_clone.hide();
@@ -228,7 +258,7 @@ pub fn handle_main_window_event(win: &WebviewWindow, event: &WindowEvent) {
             } else {
                 "系统托盘不可用，关闭窗口将彻底退出程序。确定退出吗？".to_string()
             };
-            let res = MessageDialog::new()
+            let res = AsyncMessageDialog::new()
                 .set_level(MessageLevel::Warning)
                 .set_title("退出确认")
                 .set_description(&desc)
@@ -236,7 +266,8 @@ pub fn handle_main_window_event(win: &WebviewWindow, event: &WindowEvent) {
                     "彻底退出".into(),
                     "继续使用".into(),
                 ))
-                .show();
+                .show()
+                .await;
             let should_quit = matches!(res, MessageDialogResult::Ok)
                 || matches!(res, MessageDialogResult::Custom(ref s) if s == "彻底退出");
             if should_quit {
@@ -263,4 +294,21 @@ pub fn set_busy_state(
         };
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dialog_reentry_guard_blocks_overlap_and_releases_on_drop() {
+        let rt = TrayRuntime::default();
+        let g1 = rt.try_acquire_dialog();
+        assert!(g1.is_some());
+        // 弹窗打开期间禁止重入叠窗
+        assert!(rt.try_acquire_dialog().is_none());
+        drop(g1);
+        // 弹窗关闭后自动复位，可再次打开
+        assert!(rt.try_acquire_dialog().is_some());
+    }
 }

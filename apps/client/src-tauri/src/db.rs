@@ -49,14 +49,6 @@ fn sql_to_json(v: rusqlite::types::ValueRef<'_>) -> Value {
     }
 }
 
-fn is_readonly_query(sql: &str) -> bool {
-    let trimmed = sql.trim_start().to_ascii_uppercase();
-    trimmed.starts_with("SELECT ")
-        || trimmed.starts_with("SELECT\n")
-        || trimmed.starts_with("WITH ")
-        || trimmed.starts_with("PRAGMA ")
-}
-
 impl DbState {
     pub fn open(path: &Path) -> Result<Self, String> {
         if let Some(parent) = path.parent() {
@@ -76,11 +68,12 @@ impl DbState {
     }
 
     pub fn select(&self, sql: &str, params: &[Value]) -> Result<Vec<Value>, String> {
-        if !is_readonly_query(sql) {
-            return Err("sql_select 仅允许只读查询语句".to_string());
-        }
         let conn = self.conn.lock().map_err(|_| "数据库锁已损坏".to_string())?;
         let mut stmt = conn.prepare(sql).map_err(|e| format!("SQL 预处理失败: {e}"))?;
+        // M3-4：基于 sqlite3_stmt_readonly 强校验，拦截写型 PRAGMA / INSERT RETURNING / DELETE 等一切写操作
+        if !stmt.readonly() {
+            return Err("sql_select 仅允许只读语句".to_string());
+        }
         let col_names: Vec<String> = stmt
             .column_names()
             .iter()
@@ -169,7 +162,7 @@ mod tests {
         let state = DbState::open(&db_path).expect("open db");
 
         let mode = state
-            .select("PRAGMA journal_mode", &[])
+            .select("SELECT journal_mode FROM pragma_journal_mode", &[])
             .expect("query journal_mode");
         assert_eq!(
             mode[0]["journal_mode"].as_str().unwrap_or("").to_ascii_lowercase(),
@@ -208,10 +201,36 @@ mod tests {
     }
 
     #[test]
-    fn reject_write_in_sql_select() {
+    fn reject_write_and_mutating_pragma_in_sql_select() {
         let dir = std::env::temp_dir().join(format!("bilifan-db-ro-{}", uuid::Uuid::new_v4()));
         let state = DbState::open(&dir.join("bilifan.db")).expect("open db");
+        state
+            .batch(&[SqlStatement {
+                sql: "CREATE TABLE meta (key TEXT PRIMARY KEY, value_json TEXT NOT NULL)".into(),
+                params: vec![],
+            }])
+            .expect("create meta");
+
         assert!(state.select("DELETE FROM meta", &[]).is_err());
+        assert!(state
+            .select("INSERT INTO meta VALUES ('k', 'v') RETURNING key", &[])
+            .is_err());
+        assert!(state.select("PRAGMA user_version = 9", &[]).is_err());
+        assert!(state.select("PRAGMA journal_mode = DELETE", &[]).is_err());
+
+        // 纯只读 SELECT（含表值 pragma_* 只读函数）正常放行
+        let mode = state
+            .select("SELECT journal_mode FROM pragma_journal_mode", &[])
+            .expect("readonly pragma_journal_mode");
+        assert_eq!(
+            mode[0]["journal_mode"].as_str().unwrap_or("").to_ascii_lowercase(),
+            "wal"
+        );
+        let ver = state
+            .select("SELECT user_version FROM pragma_user_version", &[])
+            .expect("readonly pragma_user_version");
+        assert_eq!(ver[0]["user_version"].as_i64(), Some(0));
+
         drop(state);
         let _ = std::fs::remove_dir_all(&dir);
     }

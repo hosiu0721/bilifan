@@ -1,4 +1,5 @@
 mod channel;
+mod channel_policy;
 mod db;
 mod legacy;
 mod platform;

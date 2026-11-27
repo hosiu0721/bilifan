@@ -1,6 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { ChannelCommandName, ChannelPort } from '@bilifan/host-contract';
-import { canReplay } from '@bilifan/core';
 
 interface ChannelEnvelope<T = unknown> {
   ok: boolean;
@@ -16,7 +15,12 @@ class ChannelCallError extends Error {
   }
 }
 
-async function rawInvoke<T>(cmd: ChannelCommandName, args: Record<string, unknown> = {}): Promise<T> {
+/**
+ * Tauri 隐藏通道适配器（M3-7）：
+ * 只读重试策略统一收口于 Rust channel_call 层（can_replay_command），
+ * 前端适配层保持纯单次透传，避免双层叠加重试；写命令 createGroup / setGroup 全链路严格 0 重放。
+ */
+async function callChannel<T>(cmd: ChannelCommandName, args: Record<string, unknown> = {}): Promise<T> {
   let resp: ChannelEnvelope<T>;
   try {
     resp = await invoke<ChannelEnvelope<T>>('channel_call', { cmd, args });
@@ -30,38 +34,20 @@ async function rawInvoke<T>(cmd: ChannelCommandName, args: Record<string, unknow
   return resp.data as T;
 }
 
-/**
- * Tauri 隐藏通道适配器：
- * 严格遵循 @bilifan/core 的 canReplay —— createGroup / setGroup 绝不自动重建或重放，
- * 仅允许安全只读命令在非风控、非超时可重试错误时重连一次。
- */
 export function createTauriChannel(): ChannelPort {
-  async function call<T>(cmd: ChannelCommandName, args: Record<string, unknown> = {}): Promise<T> {
-    try {
-      return await rawInvoke<T>(cmd, args);
-    } catch (e) {
-      const code = (e as { code?: number })?.code ?? -1;
-      if (!canReplay(cmd, code)) {
-        throw e;
-      }
-      await invoke('channel_reset').catch(() => {});
-      return rawInvoke<T>(cmd, args);
-    }
-  }
-
   return {
-    ping: () => call('ping'),
-    whoami: () => call('whoami'),
-    self: () => call('self'),
-    config: (opts) => call('config', opts),
-    followings: (opts = {}) => call('followings', opts),
-    upVideos: (opts) => call('upVideos', opts as unknown as Record<string, unknown>),
-    fillUp: (payload) => call('fillUp', payload as unknown as Record<string, unknown>),
-    upTids: (opts) => call('upTids', opts),
-    groups: () => call('groups'),
-    createGroup: (opts) => call('createGroup', opts),
-    setGroup: (opts) => call('setGroup', opts),
-    diag: () => call('diag'),
+    ping: () => callChannel('ping'),
+    whoami: () => callChannel('whoami'),
+    self: () => callChannel('self'),
+    config: (opts) => callChannel('config', opts),
+    followings: (opts = {}) => callChannel('followings', opts),
+    upVideos: (opts) => callChannel('upVideos', opts as unknown as Record<string, unknown>),
+    fillUp: (payload) => callChannel('fillUp', payload as unknown as Record<string, unknown>),
+    upTids: (opts) => callChannel('upTids', opts),
+    groups: () => callChannel('groups'),
+    createGroup: (opts) => callChannel('createGroup', opts),
+    setGroup: (opts) => callChannel('setGroup', opts),
+    diag: () => callChannel('diag'),
     resetChannel: () => invoke<void>('channel_reset'),
     switchChannel: (opts) => invoke<void>('channel_switch', { mid: opts.mid ?? null }),
     closeChannel: () => invoke<void>('channel_close'),

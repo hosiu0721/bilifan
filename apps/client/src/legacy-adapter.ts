@@ -10,9 +10,21 @@ export interface LegacyDbShape {
   assignments?: Record<string, string | string[]>;
 }
 
+export interface LegacyRawPayload {
+  rawDb: LegacyDbShape;
+  externalVideos: Record<string, unknown[]>;
+  path: string;
+}
+
+function parseFiniteInt(v: unknown): number | null {
+  if (v == null || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
 /**
  * 将旧版 Electron 桌面端 db.json（v2 内嵌视频 或 v3/v4 外置 videos/<mid>.json）
- * 无损转为标准 bilifan/1 PortableBundle（纯函数，只读输入）。
+ * 无损转为标准 bilifan/1 PortableBundle（唯一生产转换实现，纯函数、只读输入）。
  */
 export function convertLegacyStoreToBundle(
   rawDb: LegacyDbShape,
@@ -37,9 +49,10 @@ export function convertLegacyStoreToBundle(
       if (Array.isArray(ext) && ext.length) videos = ext;
     }
 
+    const parsedOrig = parseFiniteInt(item.origTag);
     const parsed =
-      item.origTag != null || item.special != null
-        ? { origTag: Number(item.origTag) || 0, special: Boolean(item.special) || Number(item.origTag) === -10 }
+      parsedOrig !== null || item.special != null
+        ? { origTag: parsedOrig ?? 0, special: Boolean(item.special) || parsedOrig === -10 }
         : parseOrigTag(item.tag);
 
     upsWithVideos.push({
@@ -73,6 +86,18 @@ export function convertLegacyStoreToBundle(
       ? { total: activeList.length, pages: 1, ts: Date.now(), list: activeList }
       : null;
 
+  const normalizedCategories = (rawDb.categories ?? [])
+    .map((c) => {
+      const name = String(c?.name ?? '').trim();
+      if (!name) return null;
+      const keywords =
+        Array.isArray(c?.keywords) && c.keywords.length
+          ? c.keywords.map((k) => String(k ?? '').trim()).filter(Boolean)
+          : [name];
+      return { name, keywords: keywords.length ? keywords : [name] };
+    })
+    .filter((c): c is { name: string; keywords: string[] } => c !== null);
+
   return buildBundle({
     account: rawDb.account
       ? {
@@ -83,11 +108,17 @@ export function convertLegacyStoreToBundle(
       : null,
     followings,
     ups: upsWithVideos,
-    categories: (rawDb.categories ?? []).map((c) => ({
-      name: String(c?.name ?? ''),
-      keywords: Array.isArray(c?.keywords) ? c.keywords.map(String) : [String(c?.name ?? '')],
-    })),
+    categories: normalizedCategories,
     assignments: rawDb.assignments ?? {},
     source: 'legacy-electron',
   });
+}
+
+export function convertLegacyRawPayload(payload: LegacyRawPayload): { bundle: PortableBundle; path: string } {
+  const extMap = payload.externalVideos ?? {};
+  const bundle = convertLegacyStoreToBundle(payload.rawDb, (mid) => {
+    const arr = extMap[String(mid)];
+    return Array.isArray(arr) ? arr : null;
+  });
+  return { bundle, path: payload.path };
 }

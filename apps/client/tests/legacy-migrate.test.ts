@@ -3,12 +3,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { validateBundle } from '@bilifan/core';
-import { convertLegacyStoreToBundle, type LegacyDbShape } from '../src/legacy-adapter.js';
+import {
+  convertLegacyRawPayload,
+  convertLegacyStoreToBundle,
+  type LegacyDbShape,
+} from '../src/legacy-adapter.js';
 import { createSqliteStorage } from '../src/storage-sqlite.js';
 import { createNodeSqliteDriver } from './sqlite-driver.js';
 
-describe('legacy Electron store lossless migration -> SQLite', () => {
-  it('migrates legacy v2 (inline videos) without data loss', async () => {
+describe('legacy Electron store lossless migration -> SQLite (single production path)', () => {
+  it('migrates legacy v2 (inline videos), string origTag, and categories without keywords', async () => {
     const legacyV2: LegacyDbShape = {
       schemaVersion: 2,
       account: { mid: 42, uname: '老用户v2', face: '' },
@@ -19,7 +23,7 @@ describe('legacy Electron store lossless migration -> SQLite', () => {
           uname: '内嵌视频UP',
           face: 'f.jpg',
           sign: 's',
-          origTag: 55,
+          origTag: '55' as unknown as number,
           special: true,
           status: 'ok',
           fetchedAt: 1700000001000,
@@ -28,12 +32,14 @@ describe('legacy Electron store lossless migration -> SQLite', () => {
           ],
         },
       },
-      categories: [{ name: '数码', keywords: ['科技', '数码'] }],
+      categories: [{ name: '数码' }],
       assignments: { '701': '数码' },
     };
 
     const bundle = convertLegacyStoreToBundle(legacyV2);
     expect(validateBundle(bundle)).toEqual({ ok: true });
+    expect(bundle.categories).toEqual([{ name: '数码', keywords: ['数码'] }]);
+    expect(bundle.followings?.list?.[0]?.tag).toEqual([55, -10]);
 
     const { driver, close } = createNodeSqliteDriver(':memory:');
     try {
@@ -51,7 +57,7 @@ describe('legacy Electron store lossless migration -> SQLite', () => {
     }
   });
 
-  it('migrates legacy v3/v4 (db.json summary + external videos/<mid>.json) read-only', async () => {
+  it('migrates legacy v3/v4 via production convertLegacyRawPayload read-only', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'bilifan-legacy-v4-'));
     const videosDir = join(dir, 'videos');
     mkdirSync(videosDir, { recursive: true });
@@ -99,14 +105,13 @@ describe('legacy Electron store lossless migration -> SQLite', () => {
 
     const { driver, close } = createNodeSqliteDriver(':memory:');
     try {
-      const parsed = JSON.parse(readFileSync(dbFile, 'utf8')) as LegacyDbShape;
-      const bundle = convertLegacyStoreToBundle(parsed, (mid) => {
-        try {
-          return JSON.parse(readFileSync(join(videosDir, `${mid}.json`), 'utf8')) as unknown[];
-        } catch {
-          return null;
-        }
-      });
+      const rawDb = JSON.parse(readFileSync(dbFile, 'utf8')) as LegacyDbShape;
+      const externalVideos: Record<string, unknown[]> = {
+        '801': JSON.parse(readFileSync(vidFile, 'utf8')) as unknown[],
+      };
+      // 直接覆盖 platform-tauri.ts 使用的同一生产转换入口
+      const { bundle, path } = convertLegacyRawPayload({ rawDb, externalVideos, path: dbFile });
+      expect(path).toBe(dbFile);
       expect(validateBundle(bundle)).toEqual({ ok: true });
 
       const storage = createSqliteStorage(driver);

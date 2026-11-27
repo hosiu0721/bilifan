@@ -35,20 +35,28 @@ jobs:
         run: |
           pnpm test
           node tools/validate.mjs
-      - name: Check source file size limit (<= 20KB)
+      - name: Check v2 source file size limit (<= 20KB)
         run: |
           node -e "
             const fs = require('node:fs');
+            const path = require('node:path');
             const cp = require('node:child_process');
             const files = cp.execFileSync('git', ['ls-files'], { encoding: 'utf8' }).split(/\r?\n/).filter(Boolean);
-            const skip = [/^docs\/代码审查报告-/, /Cargo\.lock$/, /pnpm-lock\.yaml$/, /CHANGELOG\.md$/, /\.(png|ico|icns|jpg|svg|webp)$/i];
+            const managed = /^(?:packages|apps|\.github)\//;
+            const skipBase = new Set(['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'Cargo.lock', 'CHANGELOG.md']);
+            const skipExt = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.icns', '.svg', '.woff', '.woff2', '.ttf', '.eot', '.pdf', '.zip', '.exe', '.dll', '.asar']);
+            const skipPat = [/(?:^|\/)node_modules\//, /^(?:packages|apps)\/[^/]+\/(?:dist|\.output|\.wxt)\//, /^apps\/client\/src-tauri\/(?:target|gen)\//];
             const bad = [];
             for (const f of files) {
-              if (skip.some((r) => r.test(f))) continue;
+              if (!managed.test(f)) continue;
+              if (skipBase.has(path.basename(f))) continue;
+              if (skipExt.has(path.extname(f).toLowerCase())) continue;
+              if (skipPat.some((r) => r.test(f))) continue;
               const size = fs.statSync(f).size;
               if (Math.ceil(size / 4) > 5000) bad.push({ f, size });
             }
             if (bad.length) { console.error('Oversized files:', bad); process.exit(1); }
+            console.log('v2 file size check passed');
           "
 
   build-extension:

@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { LegacyStoreInfo, PlatformPort, PortableBundle } from '@bilifan/host-contract';
+import { convertLegacyRawPayload, type LegacyRawPayload } from './legacy-adapter.js';
 
 export function createTauriPlatform(): PlatformPort {
   return {
@@ -36,7 +37,9 @@ export function createTauriPlatform(): PlatformPort {
     },
 
     async importLegacyStore(): Promise<{ bundle: PortableBundle; path: string } | null> {
-      return invoke<{ bundle: PortableBundle; path: string } | null>('load_legacy_bundle');
+      const raw = await invoke<LegacyRawPayload | null>('load_legacy_bundle');
+      if (!raw) return null;
+      return convertLegacyRawPayload(raw);
     },
   };
 }

@@ -198,7 +198,6 @@ export function useCrawler(host: HostEnv, notify: (msg: string, level?: 'info' |
     stopFlag.value = false;
     running.value = true;
     runAbort = new AbortController();
-    await host.platform.setBusyState?.(true, '正在抓取');
     await host.platform.setKeepAwake?.(true);
     try {
       if (!ups.value.length) {
@@ -316,7 +315,6 @@ export function useCrawler(host: HostEnv, notify: (msg: string, level?: 'info' |
       darkOverlay.value = false;
       runAbort = null;
       await host.platform.setKeepAwake?.(false);
-      await host.platform.setBusyState?.(false);
     }
   }
 
@@ -337,7 +335,6 @@ export function useCrawler(host: HostEnv, notify: (msg: string, level?: 'info' |
     tidsRunning.value = true;
     runAbort = new AbortController();
     Object.assign(tidsProgress, { done: 0, total: todo.length, ok: 0, fail: 0 });
-    await host.platform.setBusyState?.(true, '正在补分区');
     try {
       let streak = 0;
       for (const up of todo) {
@@ -375,7 +372,6 @@ export function useCrawler(host: HostEnv, notify: (msg: string, level?: 'info' |
     } finally {
       tidsRunning.value = false;
       runAbort = null;
-      await host.platform.setBusyState?.(false);
     }
   }
 

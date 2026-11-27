@@ -1,0 +1,22 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main-ui",
+  "description": "主工作台窗口权限：仅授予本地 main 窗口全部桌面命令",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "allow-sql-select",
+    "allow-sql-batch",
+    "allow-channel-call",
+    "allow-channel-reset",
+    "allow-channel-switch",
+    "allow-channel-close",
+    "allow-open-bili-login",
+    "allow-set-busy-state",
+    "allow-open-external-url",
+    "allow-save-text-file",
+    "allow-open-json-file",
+    "allow-detect-legacy-store",
+    "allow-load-legacy-bundle"
+  ]
+}

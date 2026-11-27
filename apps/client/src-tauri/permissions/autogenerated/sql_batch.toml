@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sql-batch"
+description = "Enables the sql_batch command without any pre-configured scope."
+commands.allow = ["sql_batch"]
+
+[[permission]]
+identifier = "deny-sql-batch"
+description = "Denies the sql_batch command without any pre-configured scope."
+commands.deny = ["sql_batch"]

@@ -4,11 +4,13 @@
   "type": "module",
   "scripts": {
     "typecheck": "pnpm -r run typecheck",
-    "test": "pnpm --filter @bilifan/core test && pnpm --filter @bilifan/ui test && node tools/validate.mjs",
+    "test": "pnpm --filter @bilifan/core test && pnpm --filter @bilifan/ui test && pnpm --filter @bilifan/client test && node tools/validate.mjs",
     "build:core": "pnpm --filter @bilifan/core build",
     "dev:ext": "pnpm --filter @bilifan/extension dev",
     "build:ext": "pnpm --filter @bilifan/extension build",
-    "build": "pnpm --filter @bilifan/host-contract build && pnpm --filter @bilifan/core build && pnpm --filter @bilifan/ui build && pnpm --filter @bilifan/extension build"
+    "dev:client": "pnpm --filter @bilifan/client dev",
+    "build:client": "pnpm --filter @bilifan/client build",
+    "build": "pnpm --filter @bilifan/host-contract build && pnpm --filter @bilifan/core build && pnpm --filter @bilifan/ui build && pnpm --filter @bilifan/extension build && pnpm --filter @bilifan/client build"
   },
   "devDependencies": {
     "typescript": "^5.8.0",

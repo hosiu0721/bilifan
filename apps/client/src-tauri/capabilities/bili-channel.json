@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "bili-channel",
+  "description": "B站隐藏同源通道最小权限：仅允许向主进程回传通道结果，零数据库/文件/外部命令权限",
+  "windows": ["bili-channel"],
+  "remote": {
+    "urls": [
+      "https://www.bilibili.com/*",
+      "https://space.bilibili.com/*"
+    ]
+  },
+  "permissions": [
+    "allow-bf-channel-reply"
+  ]
+}

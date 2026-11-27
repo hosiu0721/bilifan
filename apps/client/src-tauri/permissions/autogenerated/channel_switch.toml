@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-channel-switch"
+description = "Enables the channel_switch command without any pre-configured scope."
+commands.allow = ["channel_switch"]
+
+[[permission]]
+identifier = "deny-channel-switch"
+description = "Denies the channel_switch command without any pre-configured scope."
+commands.deny = ["channel_switch"]

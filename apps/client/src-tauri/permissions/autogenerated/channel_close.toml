@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-channel-close"
+description = "Enables the channel_close command without any pre-configured scope."
+commands.allow = ["channel_close"]
+
+[[permission]]
+identifier = "deny-channel-close"
+description = "Denies the channel_close command without any pre-configured scope."
+commands.deny = ["channel_close"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-bf-channel-reply"
+description = "Enables the bf_channel_reply command without any pre-configured scope."
+commands.allow = ["bf_channel_reply"]
+
+[[permission]]
+identifier = "deny-bf-channel-reply"
+description = "Denies the bf_channel_reply command without any pre-configured scope."
+commands.deny = ["bf_channel_reply"]

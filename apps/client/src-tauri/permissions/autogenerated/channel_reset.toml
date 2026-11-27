@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-channel-reset"
+description = "Enables the channel_reset command without any pre-configured scope."
+commands.allow = ["channel_reset"]
+
+[[permission]]
+identifier = "deny-channel-reset"
+description = "Denies the channel_reset command without any pre-configured scope."
+commands.deny = ["channel_reset"]

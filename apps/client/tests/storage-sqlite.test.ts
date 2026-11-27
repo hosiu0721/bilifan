@@ -1,0 +1,139 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { createSqliteStorage } from '../src/storage-sqlite.js';
+import { createNodeSqliteDriver } from './sqlite-driver.js';
+
+describe('storage-sqlite (real node:sqlite DatabaseSync)', () => {
+  it('enables WAL on file DB and rolls back entire batch transaction on error', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bilifan-sqlite-'));
+    const file = join(dir, 'bilifan.db');
+    const { driver, db, close } = createNodeSqliteDriver(file);
+    try {
+      const modeRows = await driver.select<{ journal_mode: string }>('PRAGMA journal_mode');
+      expect(modeRows[0]?.journal_mode?.toLowerCase()).toBe('wal');
+
+      const storage = createSqliteStorage(driver);
+      await storage.setAccount({ mid: 1001, uname: '测试号', face: '' });
+      expect((await storage.getAccount())?.mid).toBe(1001);
+
+      // 故意在 batch 第二条 SQL 写非法语法，验证第一条插入完整回滚
+      await expect(
+        driver.batch([
+          { sql: 'INSERT INTO meta (key, value_json) VALUES (?, ?)', params: ['tx_probe', '"should_rollback"'] },
+          { sql: 'INSERT INTO non_existent_table_xyz VALUES (1)' },
+        ])
+      ).rejects.toThrow();
+
+      const probe = db.prepare('SELECT value_json FROM meta WHERE key = ?').all('tx_probe');
+      expect(probe).toHaveLength(0);
+    } finally {
+      close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('syncs followings, guards empty video overwrites (V2-1), and preserves ok status on failUp', async () => {
+    const { driver, close } = createNodeSqliteDriver(':memory:');
+    try {
+      const storage = createSqliteStorage(driver);
+      await storage.syncFollowings({ total: 2, pages: 1, ts: 1000 }, [
+        { mid: 101, uname: '特关普通组UP', face: 'a.jpg', sign: 'hello', tag: [200, -10] },
+        { mid: 102, uname: '普通UP', face: 'b.jpg', sign: 'world', tag: [] },
+      ]);
+
+      const list1 = await storage.listUps();
+      expect(list1).toHaveLength(2);
+      const u101 = list1.find((u) => u.mid === 101)!;
+      expect(u101.origTag).toBe(200);
+      expect(u101.special).toBe(true);
+
+      // 保存真实视频
+      await storage.saveUpVideos(101, {
+        videos: [
+          { bvid: 'BV1xx', title: '测试视频', play: 100, pubdate: 1700000000, tname: '知识', source: 'recent', tags: ['科普'] },
+        ],
+        tids: [{ tid: 36, name: '知识', count: 10 }],
+        fans: 9999,
+        mode: 'standard',
+      });
+      expect((await storage.getVideos(101)).length).toBe(1);
+
+      // V2-1：非 no-upload 的空视频不能覆盖已有视频
+      await storage.saveUpVideos(101, { videos: [], emptyKind: 'blocked' });
+      expect((await storage.getVideos(101)).length).toBe(1);
+      expect((await storage.listUps()).find((u) => u.mid === 101)?.videoCount).toBe(1);
+
+      // failUp 对已有视频 UP 不破坏 status='ok'
+      await storage.failUp(101, '限流 -412', -412);
+      const afterFail101 = (await storage.listUps()).find((u) => u.mid === 101)!;
+      expect(afterFail101.status).toBe('ok');
+      expect(afterFail101.errorCode).toBe(-412);
+
+      // failUp 对无视频 UP 标 fail + blocked
+      await storage.failUp(102, '抓取失败', -352);
+      const afterFail102 = (await storage.listUps()).find((u) => u.mid === 102)!;
+      expect(afterFail102.status).toBe('fail');
+      expect(afterFail102.emptyKind).toBe('blocked');
+
+      // 明确 no-upload 允许清空并置 empty
+      await storage.saveUpVideos(101, { videos: [], emptyKind: 'no-upload' });
+      expect((await storage.getVideos(101)).length).toBe(0);
+      expect((await storage.listUps()).find((u) => u.mid === 101)?.status).toBe('empty');
+
+      // 再次同步仅剩 101 → 102 标 removed=true
+      await storage.syncFollowings({ total: 1, pages: 1, ts: 2000 }, [
+        { mid: 101, uname: '特关普通组UP', face: 'a.jpg', sign: 'hello', tag: [200, -10] },
+      ]);
+      expect((await storage.listUps()).map((u) => u.mid)).toEqual([101]);
+      expect((await storage.listUps({ includeRemoved: true })).length).toBe(2);
+    } finally {
+      close();
+    }
+  });
+
+  it('round-trips exportBundle/importBundle with serializeOrigTag and clears undo_logs on replace', async () => {
+    const { driver: d1, close: c1 } = createNodeSqliteDriver(':memory:');
+    const { driver: d2, close: c2 } = createNodeSqliteDriver(':memory:');
+    try {
+      const s1 = createSqliteStorage(d1);
+      await s1.setAccount({ mid: 9, uname: '导出者', face: '' });
+      await s1.syncFollowings({ total: 1, pages: 1, ts: 5000 }, [
+        { mid: 301, uname: '双标记UP', face: '', tag: [88, -10] },
+      ]);
+      await s1.saveUpVideos(301, {
+        videos: [{ bvid: 'BV2yy', title: '游戏解说', play: 500, pubdate: 1700001000, tname: '游戏', source: 'hot', tags: ['单机'] }],
+        fetchedAt: 6000,
+      });
+      await s1.setCategories([{ name: '游戏', keywords: ['单机'] }]);
+      await s1.setAssignments(301, ['游戏']);
+
+      const bundle = await s1.exportBundle('desktop');
+      expect(bundle.followings?.list?.[0]?.tag).toEqual([88, -10]);
+
+      const s2 = createSqliteStorage(d2);
+      await s2.setUndoLog([{ fid: 999, tagid: 10 }]);
+      await s2.importBundle(bundle, 'replace');
+
+      expect(await s2.getUndoLog()).toEqual([]);
+      const imported = await s2.listUpsWithVideos();
+      expect(imported).toHaveLength(1);
+      expect(imported[0]?.origTag).toBe(88);
+      expect(imported[0]?.special).toBe(true);
+      expect(imported[0]?.videos[0]?.bvid).toBe('BV2yy');
+      expect(await s2.getCategories()).toEqual([{ name: '游戏', keywords: ['单机'] }]);
+      expect(await s2.getAssignments()).toEqual({ '301': ['游戏'] });
+
+      // clearAll 清空全部 6 张表
+      await s2.clearAll();
+      expect(await s2.listUps({ includeRemoved: true })).toEqual([]);
+      expect(await s2.getCategories()).toEqual([]);
+      expect(await s2.getAssignments()).toEqual({});
+      expect(await s2.getAccount()).toBeNull();
+    } finally {
+      c1();
+      c2();
+    }
+  });
+});

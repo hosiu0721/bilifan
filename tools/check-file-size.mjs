@@ -22,7 +22,7 @@ const SKIP_BASENAMES = new Set([
 ]);
 
 const SKIP_EXTS = new Set([
-  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.svg',
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.icns', '.svg',
   '.woff', '.woff2', '.ttf', '.eot',
   '.pdf', '.docx', '.zip', '.tar', '.gz', '.7z',
   '.exe', '.dll', '.asar',
@@ -32,7 +32,7 @@ const SKIP_PATTERNS = [
   /^(?:dist|build|releases|node_modules)\//,
   /(?:^|\/)node_modules\//,
   /^(?:packages|apps)\/[^/]+\/(?:dist|\.output|\.wxt)\//,
-  /^apps\/client\/src-tauri\/target\//,
+  /^apps\/client\/src-tauri\/(?:target|gen)\//,
   /^docs\/代码审查报告-.*\.md$/,
 ];
 

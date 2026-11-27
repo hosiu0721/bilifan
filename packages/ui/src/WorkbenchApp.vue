@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
-import type { DiagStep } from '@bilifan/host-contract';
+import type { DiagStep, LegacyStoreInfo } from '@bilifan/host-contract';
 import { validateBundle } from '@bilifan/core';
 import { useHost } from './context/host.js';
 import { useToast } from './composables/useToast.js';
@@ -24,11 +24,86 @@ const step = ref<1 | 2 | 3>(1);
 const anyTaskBusy = computed(
   () => crawler.running.value || crawler.tidsRunning.value || crawler.syncing.value || Boolean(writeback.busy.value)
 );
+const busyTaskLabel = computed(() => {
+  if (writeback.busy.value) return '正在写回或撤销分组';
+  if (crawler.running.value) return `正在抓取（${crawler.progress.done}/${crawler.progress.total}）`;
+  if (crawler.tidsRunning.value) return `正在补分区（${crawler.tidsProgress.done}/${crawler.tidsProgress.total}）`;
+  if (crawler.syncing.value) return '正在同步关注列表';
+  return '';
+});
+
+watch(
+  [anyTaskBusy, busyTaskLabel],
+  ([busy, label]) => {
+    void host.platform.setBusyState?.(busy, label || undefined);
+  },
+  { immediate: true }
+);
+
+const loginBusy = ref(false);
+const legacyInfo = ref<LegacyStoreInfo | null>(null);
+const legacyImporting = ref(false);
 
 const diagOpen = ref(false);
 const diagLoading = ref(false);
 const diagSteps = ref<DiagStep[]>([]);
 const diagError = ref('');
+
+async function handleLogin(): Promise<void> {
+  if (!host.platform.login) return;
+  if (anyTaskBusy.value) {
+    notify('后台任务正在运行，请先停止后再切换账号', 'warn');
+    return;
+  }
+  loginBusy.value = true;
+  try {
+    const res = await host.platform.login();
+    if (res.loggedIn) {
+      await crawler.checkChannel();
+      notify(res.mid ? `已登录 B 站账号（UID ${res.mid}）` : '已登录 B 站账号', 'ok');
+    } else {
+      notify('登录窗口已关闭，未检测到新登录态', 'info');
+    }
+  } catch (e) {
+    notify(`登录失败：${(e as Error).message}`, 'err');
+  } finally {
+    loginBusy.value = false;
+  }
+}
+
+async function handleImportLegacy(): Promise<void> {
+  if (!host.platform.importLegacyStore) return;
+  if (anyTaskBusy.value) {
+    notify('后台任务正在运行，请先停止后再导入旧版数据', 'warn');
+    return;
+  }
+  legacyImporting.value = true;
+  try {
+    const res = await host.platform.importLegacyStore();
+    if (!res) {
+      notify('未找到可导入的旧版桌面数据', 'warn');
+      return;
+    }
+    const valid = validateBundle(res.bundle);
+    if (!valid.ok) {
+      notify(`旧版数据格式校验失败：${valid.error}`, 'err');
+      return;
+    }
+    const stats = await host.storage.importBundle(res.bundle, 'merge');
+    await crawler.refreshLocal();
+    await classifier.loadSaved();
+    await writeback.refreshUndoCount();
+    if (classifier.parsedCategories.value.length && crawler.stats.value.ups > 0) {
+      await classifier.runClassify();
+    }
+    legacyInfo.value = null;
+    notify(`已只读导入旧版数据：新增 ${stats.addedUps} 个 UP、更新 ${stats.updatedUps} 个`, 'ok');
+  } catch (e) {
+    notify(`导入旧版数据失败：${(e as Error).message}`, 'err');
+  } finally {
+    legacyImporting.value = false;
+  }
+}
 
 async function runDiag(): Promise<void> {
   diagOpen.value = true;
@@ -119,6 +194,14 @@ watch(
 onMounted(async () => {
   await Promise.all([crawler.refreshLocal(), classifier.loadSaved()]);
   crawler.checkChannel();
+  if (host.platform.detectLegacyStore) {
+    host.platform
+      .detectLegacyStore()
+      .then((info) => {
+        legacyInfo.value = info?.found ? info : null;
+      })
+      .catch(() => {});
+  }
 });
 </script>
 
@@ -131,7 +214,13 @@ onMounted(async () => {
       :host-kind="host.platform.capabilities.host"
       :version="host.platform.version"
       :busy="anyTaskBusy"
+      :supports-login-window="host.platform.capabilities.supportsLoginWindow"
+      :login-busy="loginBusy"
+      :legacy-info="legacyInfo"
+      :legacy-importing="legacyImporting"
       @check-channel="crawler.checkChannel()"
+      @open-login="handleLogin()"
+      @import-legacy="handleImportLegacy()"
       @open-diag="runDiag()"
       @export-bundle="handleExportBundle()"
       @import-bundle="handleImportBundle()"

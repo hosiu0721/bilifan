@@ -1,4 +1,4 @@
-import type { HostKind } from './types.js';
+import type { HostKind, PortableBundle } from './types.js';
 
 export interface PlatformCapabilities {
   host: HostKind;
@@ -7,8 +7,14 @@ export interface PlatformCapabilities {
   supportsLoginWindow: boolean;
 }
 
+export interface LegacyStoreInfo {
+  found: boolean;
+  path?: string;
+  upCount?: number;
+}
+
 /**
- * 宿主平台能力桥接（文件导入导出、扫码登录入口、常亮锁等）
+ * 宿主平台能力桥接（文件导入导出、扫码登录入口、旧版数据只读导入、常亮锁等）
  */
 export interface PlatformPort {
   readonly capabilities: PlatformCapabilities;
@@ -19,4 +25,6 @@ export interface PlatformPort {
   openJsonFile(): Promise<{ canceled?: boolean; text?: string; filename?: string }>;
   setKeepAwake?(enabled: boolean): Promise<void>;
   setBusyState?(busy: boolean, label?: string): Promise<void>;
+  detectLegacyStore?(): Promise<LegacyStoreInfo>;
+  importLegacyStore?(): Promise<{ bundle: PortableBundle; path: string } | null>;
 }

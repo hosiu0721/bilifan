@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-open-bili-login"
+description = "Enables the open_bili_login command without any pre-configured scope."
+commands.allow = ["open_bili_login"]
+
+[[permission]]
+identifier = "deny-open-bili-login"
+description = "Denies the open_bili_login command without any pre-configured scope."
+commands.deny = ["open_bili_login"]

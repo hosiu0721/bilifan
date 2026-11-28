@@ -19,6 +19,7 @@ apps/client/src-tauri/target/
 apps/client/src-tauri/gen/
 apps/client/src-tauri/plugins/*/android/build/
 apps/client/src-tauri/plugins/*/android/.gradle/
+apps/client/src-tauri/plugins/*/android/.tauri/
 local.properties
 **/build/
 **/.gradle/

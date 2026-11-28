@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import type { CategoryDef, ClassifyResult } from '@bilifan/host-contract';
 import { useHost } from '../context/host.js';
 import { useSemanticAssist } from '../composables/useSemanticAssist.js';
@@ -17,6 +17,14 @@ const emit = defineEmits<{
 const host = useHost();
 const assist = useSemanticAssist(host.storage, props.notify);
 const expanded = ref(false);
+
+watch(
+  [() => props.categories, () => props.results],
+  () => {
+    assist.pruneSuggestions(props.results, props.categories);
+  },
+  { deep: false }
+);
 
 const unclassifiedCount = computed(
   () => props.results.filter((r) => !r.manual && !r.gone && (!r.primary || r.primary === '未分类')).length

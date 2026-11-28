@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/mobile-schema.json",
   "identifier": "mobile-ui",
-  "description": "Android 主工作台最小权限集（不含桌面远端回包命令）",
+  "description": "Android 主工作台最小权限集（不含桌面远端回包与桌面旧库迁移命令）",
   "platforms": ["android", "iOS"],
   "windows": ["main"],
   "permissions": [
@@ -17,8 +17,6 @@
     "allow-set-keep-awake",
     "allow-open-external-url",
     "allow-save-text-file",
-    "allow-open-json-file",
-    "allow-detect-legacy-store",
-    "allow-load-legacy-bundle"
+    "allow-open-json-file"
   ]
 }

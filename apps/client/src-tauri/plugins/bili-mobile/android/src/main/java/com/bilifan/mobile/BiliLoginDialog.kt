@@ -49,7 +49,9 @@ object BiliLoginDialog {
 
                 val dialog = Dialog(activity, android.R.style.Theme_DeviceDefault_Light_NoActionBar_Fullscreen)
                 val wv = WebView(activity)
-                WebView.setWebContentsDebuggingEnabled(false)
+                if (!isAppDebuggable(activity)) {
+                    WebView.setWebContentsDebuggingEnabled(false)
+                }
                 wv.settings.apply {
                     javaScriptEnabled = true
                     domStorageEnabled = true
@@ -115,15 +117,32 @@ object BiliLoginDialog {
                 dialog.setCancelable(true)
                 dialog.setOnDismissListener {
                     if (!finished) {
-                        val shouldReset = sawLogout && currentMid == 0L
-                        if (shouldReset) cm.flush()
-                        finishOnce(
-                            MobileLoginOutcome(
-                                loggedIn = false,
-                                mid = null,
-                                shouldResetChannel = shouldReset
+                        // M4-4：关窗时实时复读一次最新 Cookie，消除 500ms 轮询间隙关窗导致的误判
+                        val latestMid = readDedeUserId()
+                        currentMid = latestMid
+                        if (initialMid > 0L && latestMid == 0L) {
+                            sawLogout = true
+                        }
+                        if (evaluateLoginTransition(initialMid, latestMid, sawLogout)) {
+                            cm.flush()
+                            finishOnce(
+                                MobileLoginOutcome(
+                                    loggedIn = true,
+                                    mid = latestMid,
+                                    shouldResetChannel = true
+                                )
                             )
-                        )
+                        } else {
+                            val shouldReset = sawLogout && latestMid == 0L
+                            if (shouldReset) cm.flush()
+                            finishOnce(
+                                MobileLoginOutcome(
+                                    loggedIn = false,
+                                    mid = null,
+                                    shouldResetChannel = shouldReset
+                                )
+                            )
+                        }
                     }
                 }
 

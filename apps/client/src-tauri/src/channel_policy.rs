@@ -83,6 +83,7 @@ pub fn build_init_script(
 
     Ok(format!(
         r#"(() => {{
+  'use strict';
   if (window.__bfBridgeInstalled) return;
   Object.defineProperty(window, '__bfBridgeInstalled', {{
     value: true,
@@ -98,7 +99,10 @@ pub fn build_init_script(
       : null;
   {replaced}
   const origCall = typeof window.__bfCall === 'function' ? window.__bfCall : null;
-  try {{ delete window.__bfCall; }} catch {{ window.__bfCall = undefined; }}
+  try {{ delete window.__bfCall; }} catch {{}}
+  if (window.__bfCall !== undefined) {{
+    try {{ window.__bfCall = undefined; }} catch {{}}
+  }}
   Object.defineProperty(window, '__bfDispatch', {{
     value: async function (reqId, cmd, args, nonce) {{
       if (nonce !== CALL_NONCE) return;
@@ -153,6 +157,7 @@ pub fn build_mobile_init_script(
 
     Ok(format!(
         r#"(() => {{
+  'use strict';
   if (window.__bfBridgeInstalled) return;
   Object.defineProperty(window, '__bfBridgeInstalled', {{
     value: true,
@@ -164,10 +169,16 @@ pub fn build_mobile_init_script(
   const REPLY_SECRET = {reply_secret_js};
   const bridge = window.__bfAndroidBridge;
   const postReply = bridge && typeof bridge.postReply === 'function' ? bridge.postReply.bind(bridge) : null;
-  try {{ delete window.__bfAndroidBridge; }} catch {{ window.__bfAndroidBridge = undefined; }}
+  try {{ delete window.__bfAndroidBridge; }} catch {{}}
+  if (window.__bfAndroidBridge !== undefined) {{
+    try {{ window.__bfAndroidBridge = undefined; }} catch {{}}
+  }}
   {replaced}
   const origCall = typeof window.__bfCall === 'function' ? window.__bfCall : null;
-  try {{ delete window.__bfCall; }} catch {{ window.__bfCall = undefined; }}
+  try {{ delete window.__bfCall; }} catch {{}}
+  if (window.__bfCall !== undefined) {{
+    try {{ window.__bfCall = undefined; }} catch {{}}
+  }}
   Object.defineProperty(window, '__bfDispatch', {{
     value: async function (reqId, cmd, args, nonce) {{
       if (nonce !== CALL_NONCE) return;
@@ -238,7 +249,9 @@ mod tests {
         )
         .expect("build init script");
         assert!(!script.contains("__BF_NONCE__"));
+        assert!(script.contains("'use strict';"));
         assert!(script.contains("delete window.__bfCall"));
+        assert!(script.contains("window.__bfCall !== undefined"));
         assert!(script.contains("if (nonce !== CALL_NONCE) return;"));
         assert!(!script.contains("getInvoke"));
         assert!(script.contains("defineProperty(window, '__bfBridgeInstalled'"));
@@ -251,7 +264,9 @@ mod tests {
         )
         .expect("build mobile init script");
         assert!(!mobile_script.contains("__BF_NONCE__"));
+        assert!(mobile_script.contains("'use strict';"));
         assert!(mobile_script.contains("delete window.__bfAndroidBridge"));
+        assert!(mobile_script.contains("window.__bfAndroidBridge !== undefined"));
         assert!(mobile_script.contains("delete window.__bfCall"));
         assert!(mobile_script.contains("if (nonce !== CALL_NONCE) return;"));
     }

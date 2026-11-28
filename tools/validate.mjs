@@ -91,8 +91,10 @@ const mainCap = JSON.parse(read('apps/client/src-tauri/capabilities/main-ui.json
 const mobileCap = JSON.parse(read('apps/client/src-tauri/capabilities/mobile-ui.json'));
 check(
   !(mainCap.permissions ?? []).includes('allow-bf-channel-reply') &&
-    !(mobileCap.permissions ?? []).includes('allow-bf-channel-reply'),
-  'main-ui.json 与 mobile-ui.json 不授予隐藏通道回包命令'
+    !(mobileCap.permissions ?? []).includes('allow-bf-channel-reply') &&
+    !(mobileCap.permissions ?? []).includes('allow-detect-legacy-store') &&
+    !(mobileCap.permissions ?? []).includes('allow-load-legacy-bundle'),
+  'main-ui.json 与 mobile-ui.json 遵守最小权限（不含远端回包；移动端不含桌面旧库迁移）'
 );
 
 /* ---------------- 3. 数据库只读守卫与桌面/Android 隔离 ---------------- */
@@ -106,8 +108,10 @@ const kotlinChannel = stripComments(
   read('apps/client/src-tauri/plugins/bili-mobile/android/src/main/java/com/bilifan/mobile/BiliChannelWebView.kt')
 );
 check(
-  kotlinChannel.includes('View.INVISIBLE') && !kotlinChannel.includes('View.GONE'),
-  'BiliChannelWebView.kt：隐藏子 WebView 使用 View.INVISIBLE（禁止 View.GONE）'
+  kotlinChannel.includes('View.INVISIBLE') &&
+    !kotlinChannel.includes('View.GONE') &&
+    kotlinChannel.includes('userAgentString = DESKTOP_CHROME_UA'),
+  'BiliChannelWebView.kt：使用 View.INVISIBLE 且设置桌面 Chrome UA（防 302 跳转 m.bilibili.com）'
 );
 check(
   kotlinChannel.includes('allowFileAccess = false') &&
@@ -152,8 +156,10 @@ check(
   `tauri.conf.json 元信息与版本号合法（v${tauriConf.version}）`
 );
 check(
-  String(tauriConf?.app?.security?.csp ?? '').includes("connect-src 'self' https: http://localhost:* http://127.0.0.1:*"),
-  'tauri.conf.json：CSP connect-src 与 BYOK 安全端点白名单一致'
+  String(tauriConf?.app?.security?.csp ?? '').includes(
+    "connect-src 'self' https: http://localhost:* http://127.0.0.1:* http://[::1]:*"
+  ),
+  'tauri.conf.json：CSP connect-src 与 BYOK 安全端点白名单（含 IPv6 [::1]）一致'
 );
 
 const wxtConf = read('apps/extension/wxt.config.ts');

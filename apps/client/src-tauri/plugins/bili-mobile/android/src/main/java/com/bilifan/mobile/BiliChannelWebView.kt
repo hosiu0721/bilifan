@@ -1,6 +1,7 @@
 package com.bilifan.mobile
 
 import android.app.Activity
+import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -23,6 +24,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
+private const val DESKTOP_CHROME_UA =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
 internal fun isAllowedChannelUrl(raw: String?): Boolean {
     if (raw.isNullOrBlank()) return false
     val uri = Uri.parse(raw)
@@ -37,6 +41,10 @@ internal fun isAllowedLoginUrl(raw: String?): Boolean {
     if (!"https".equals(uri.scheme, ignoreCase = true)) return false
     val host = uri.host?.lowercase() ?: return false
     return host == "bilibili.com" || host.endsWith(".bilibili.com")
+}
+
+internal fun isAppDebuggable(activity: Activity): Boolean {
+    return (activity.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
 }
 
 internal fun readDedeUserId(): Long {
@@ -98,6 +106,16 @@ class BiliChannelWebView(private val activity: Activity) {
         return JSONObject().put("ok", false).put("error", err).toString()
     }
 
+    private fun destroyWebViewInstance(target: WebView) {
+        try {
+            (target.parent as? ViewGroup)?.removeView(target)
+            target.stopLoading()
+            target.removeJavascriptInterface("__bfAndroidBridge")
+            target.destroy()
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun destroyLocked() {
         ready = false
         callNonce = ""
@@ -105,17 +123,15 @@ class BiliChannelWebView(private val activity: Activity) {
         initScript = ""
         currentUrl = ""
         val aborted = errorEnvelope(-992, "通道已重置或关闭")
-        for ((k, fut) in pending) {
+        for ((k, _) in pending) {
             pending.remove(k)?.complete(aborted)
         }
         val old = webView
         webView = null
         if (old != null) {
-            runOnUiSync {
-                (old.parent as? ViewGroup)?.removeView(old)
-                old.stopLoading()
-                old.removeJavascriptInterface("__bfAndroidBridge")
-                old.destroy()
+            try {
+                runOnUiSync { destroyWebViewInstance(old) }
+            } catch (_: Throwable) {
             }
         }
     }
@@ -129,73 +145,100 @@ class BiliChannelWebView(private val activity: Activity) {
                 throw IllegalArgumentException("目标地址不在隐藏通道 HTTPS 白名单内")
             }
             destroyLocked()
-            callNonce = nonce
-            replySecret = secret
-            initScript = script
-            currentUrl = targetUrl
+            try {
+                callNonce = nonce
+                replySecret = secret
+                initScript = script
+                // M4-1：加载前不预设 currentUrl，必须等待白名单主文档真实触发导航回调后才放行回包
+                currentUrl = ""
 
-            val wv = runOnUiSync {
-                val created = WebView(activity)
-                WebView.setWebContentsDebuggingEnabled(false)
-                created.settings.apply {
-                    javaScriptEnabled = true
-                    domStorageEnabled = true
-                    allowFileAccess = false
-                    allowContentAccess = false
-                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                }
-                val cm = CookieManager.getInstance()
-                cm.setAcceptCookie(true)
-                cm.setAcceptThirdPartyCookies(created, true)
-
-                created.alpha = 0f
-                // 严禁使用 View.GONE，防止部分国产 Chromium WebView 冻结回调
-                created.visibility = View.INVISIBLE
-                created.addJavascriptInterface(ReplyBridge(), "__bfAndroidBridge")
-                created.webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                        val dest = request?.url?.toString()
-                        return !isAllowedChannelUrl(dest)
-                    }
-
-                    override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
-                        if (url != null) currentUrl = url
-                        if (isAllowedChannelUrl(url)) {
-                            view?.evaluateJavascript(initScript, null)
+                val wv = runOnUiSync {
+                    val created = WebView(activity)
+                    try {
+                        // M4-7：仅在 Release 非调试包禁用调试，保留 Debug 包主窗口联调能力
+                        if (!isAppDebuggable(activity)) {
+                            WebView.setWebContentsDebuggingEnabled(false)
                         }
-                    }
-
-                    override fun onPageFinished(view: WebView?, url: String?) {
-                        if (url != null) currentUrl = url
-                        if (isAllowedChannelUrl(url)) {
-                            view?.evaluateJavascript(initScript, null)
+                        created.settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            // M4-1：显式设置桌面 Chrome UA，防止 B 站 302 重定向到 m.bilibili.com 触发窄白名单拦截
+                            userAgentString = DESKTOP_CHROME_UA
+                            allowFileAccess = false
+                            allowContentAccess = false
+                            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                         }
+                        val cm = CookieManager.getInstance()
+                        cm.setAcceptCookie(true)
+                        cm.setAcceptThirdPartyCookies(created, true)
+
+                        created.alpha = 0f
+                        // 严禁使用 View.GONE，防止部分国产 Chromium WebView 冻结回调
+                        created.visibility = View.INVISIBLE
+                        created.addJavascriptInterface(ReplyBridge(), "__bfAndroidBridge")
+                        created.webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): Boolean {
+                                val dest = request?.url?.toString()
+                                return !isAllowedChannelUrl(dest)
+                            }
+
+                            override fun onPageStarted(
+                                view: WebView?,
+                                url: String?,
+                                favicon: android.graphics.Bitmap?
+                            ) {
+                                if (isAllowedChannelUrl(url)) {
+                                    currentUrl = url!!
+                                    view?.evaluateJavascript(initScript, null)
+                                } else {
+                                    currentUrl = ""
+                                }
+                            }
+
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                if (isAllowedChannelUrl(url)) {
+                                    currentUrl = url!!
+                                    view?.evaluateJavascript(initScript, null)
+                                } else {
+                                    currentUrl = ""
+                                }
+                            }
+                        }
+                        val root = activity.window?.decorView as? ViewGroup
+                            ?: throw IllegalStateException("无法获取 Activity 根视图")
+                        root.addView(created, FrameLayout.LayoutParams(1, 1))
+                        created.loadUrl(targetUrl)
+                        created
+                    } catch (t: Throwable) {
+                        destroyWebViewInstance(created)
+                        throw t
                     }
                 }
-                val root = activity.window?.decorView as? ViewGroup
-                    ?: throw IllegalStateException("无法获取 Activity 根视图")
-                root.addView(created, FrameLayout.LayoutParams(1, 1))
-                created.loadUrl(targetUrl)
-                created
-            }
-            webView = wv
+                webView = wv
 
-            for (attempt in 0 until 20) {
-                val probeStr = dispatchInternal(wv, "ping", "{}", 500L)
-                val ok = try {
-                    JSONObject(probeStr).optBoolean("ok", false)
-                } catch (_: Throwable) {
-                    false
+                for (attempt in 0 until 20) {
+                    val probeStr = dispatchInternal(wv, "ping", "{}", 500L)
+                    val ok = try {
+                        JSONObject(probeStr).optBoolean("ok", false)
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    if (ok) {
+                        ready = true
+                        return
+                    }
+                    Thread.sleep(250L)
                 }
-                if (ok) {
-                    ready = true
-                    return
-                }
-                Thread.sleep(250L)
-            }
 
-            destroyLocked()
-            throw IllegalStateException("隐藏数据通道初始化超时")
+                throw IllegalStateException("隐藏数据通道初始化超时")
+            } catch (t: Throwable) {
+                // M4-3：任意建窗/加载/探测异常路径统一销毁半成品 WebView 并清空脏密钥
+                destroyLocked()
+                throw t
+            }
         }
     }
 

@@ -1,6 +1,7 @@
 package com.bilifan.mobile
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import androidx.activity.result.ActivityResult
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
@@ -11,6 +12,7 @@ import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import org.json.JSONObject
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 @InvokeArg
@@ -49,6 +51,7 @@ class BiliMobilePlugin(private val activity: Activity) : Plugin(activity) {
     private val worker = Executors.newCachedThreadPool()
     private val channel = BiliChannelWebView(activity)
     private val pendingSaveContent = AtomicReference<String?>(null)
+    private val filePickerBusy = AtomicBoolean(false)
 
     @Command
     fun ensureChannel(invoke: Invoke) {
@@ -101,10 +104,8 @@ class BiliMobilePlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun openLogin(invoke: Invoke) {
+        // M4-2：不在此处异步触发 channel.close()，统一交由 Rust channel_android.rs 在 lifecycle_lock 下同步关闭
         BiliLoginDialog.show(activity) { outcome ->
-            if (outcome.shouldResetChannel) {
-                worker.execute { channel.close() }
-            }
             val ret = JSObject()
                 .put("loggedIn", outcome.loggedIn)
                 .put("shouldResetChannel", outcome.shouldResetChannel)
@@ -129,25 +130,42 @@ class BiliMobilePlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun openExternalUrl(invoke: Invoke) {
         val args = invoke.parseArgs(ExternalUrlArgs::class.java)
-        try {
-            BiliSafHelper.openExternalUrl(activity, args.url)
-            invoke.resolve(JSObject().put("ok", true))
-        } catch (t: Throwable) {
-            invoke.reject(t.message ?: "打开外部链接失败")
+        worker.execute {
+            try {
+                BiliSafHelper.openExternalUrl(activity, args.url)
+                invoke.resolve(JSObject().put("ok", true))
+            } catch (t: Throwable) {
+                invoke.reject(t.message ?: "打开外部链接失败")
+            }
         }
     }
 
     @Command
     fun saveTextFile(invoke: Invoke) {
         val args = invoke.parseArgs(SaveTextFileArgs::class.java)
+        if (!filePickerBusy.compareAndSet(false, true)) {
+            invoke.reject("已有文件选择器正在运行，请先完成当前操作")
+            return
+        }
         pendingSaveContent.set(args.content)
         val intent = BiliSafHelper.createSaveDocumentIntent(args.filename)
-        startActivityForResult(invoke, intent, "onSaveTextResult")
+        try {
+            startActivityForResult(invoke, intent, "onSaveTextResult")
+        } catch (_: ActivityNotFoundException) {
+            pendingSaveContent.set(null)
+            filePickerBusy.set(false)
+            invoke.reject("当前系统未提供文件保存选择器")
+        } catch (t: Throwable) {
+            pendingSaveContent.set(null)
+            filePickerBusy.set(false)
+            invoke.reject(t.message ?: "打开系统文件保存选择器失败")
+        }
     }
 
     @ActivityCallback
     fun onSaveTextResult(invoke: Invoke, result: ActivityResult) {
         val content = pendingSaveContent.getAndSet(null)
+        filePickerBusy.set(false)
         val uri = if (result.resultCode == Activity.RESULT_OK) result.data?.data else null
         if (uri == null || content == null) {
             invoke.resolve(JSObject().put("canceled", true))
@@ -165,12 +183,25 @@ class BiliMobilePlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun openJsonFile(invoke: Invoke) {
+        if (!filePickerBusy.compareAndSet(false, true)) {
+            invoke.reject("已有文件选择器正在运行，请先完成当前操作")
+            return
+        }
         val intent = BiliSafHelper.createOpenJsonIntent()
-        startActivityForResult(invoke, intent, "onOpenJsonResult")
+        try {
+            startActivityForResult(invoke, intent, "onOpenJsonResult")
+        } catch (_: ActivityNotFoundException) {
+            filePickerBusy.set(false)
+            invoke.reject("当前系统未提供文件读取选择器")
+        } catch (t: Throwable) {
+            filePickerBusy.set(false)
+            invoke.reject(t.message ?: "打开系统文件读取选择器失败")
+        }
     }
 
     @ActivityCallback
     fun onOpenJsonResult(invoke: Invoke, result: ActivityResult) {
+        filePickerBusy.set(false)
         val uri = if (result.resultCode == Activity.RESULT_OK) result.data?.data else null
         if (uri == null) {
             invoke.resolve(JSObject().put("canceled", true))

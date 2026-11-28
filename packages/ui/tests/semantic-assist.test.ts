@@ -76,6 +76,7 @@ describe('M4 BYOK semantic assist security & adoption flow', () => {
     expect(validateByokEndpoint('https://api.openai.com/v1/chat/completions').ok).toBe(true);
     expect(validateByokEndpoint('http://localhost:11434/v1/chat/completions').ok).toBe(true);
     expect(validateByokEndpoint('http://127.0.0.1:8080/v1/chat/completions').ok).toBe(true);
+    expect(validateByokEndpoint('http://[::1]:11434/v1/chat/completions').ok).toBe(true);
     expect(validateByokEndpoint('http://api.example.com/v1/chat/completions').ok).toBe(false);
     expect(validateByokEndpoint('file:///etc/passwd').ok).toBe(false);
     expect(validateByokEndpoint('javascript:alert(1)').ok).toBe(false);
@@ -139,6 +140,64 @@ describe('M4 BYOK semantic assist security & adoption flow', () => {
     // 经人工点选采纳后写入本地手动归属
     await assist.adoptOne(101, (mid, cat) => storage.setAssignments(mid, [cat]));
     expect(assignments['101']).toEqual(['编程']);
+    expect(assist.suggestions.value).toHaveLength(0);
+  });
+
+  it('prevents concurrent requestSuggestions re-entry and prunes stale suggestions on category/result change', async () => {
+    const { storage } = createFakeStorage();
+    let fetchCalls = 0;
+    const mockFetch = vi.fn(async () => {
+      fetchCalls += 1;
+      await new Promise((r) => setTimeout(r, 30));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  items: [
+                    { mid: 201, category: '编程', confidence: 0.9, reason: 'r1' },
+                    { mid: 202, category: '数码', confidence: 0.85, reason: 'r2' },
+                  ],
+                }),
+              },
+            },
+          ],
+        }),
+      };
+    }) as unknown as typeof fetch;
+
+    const assist = useSemanticAssist(storage, () => {}, mockFetch);
+    assist.cfg.endpoint = 'http://[::1]:11434/v1/chat/completions';
+    assist.cfg.apiKey = 'sk-local';
+    assist.cfg.model = 'qwen2.5';
+
+    const cats: CategoryDef[] = [
+      { name: '编程', keywords: ['代码'] },
+      { name: '数码', keywords: ['硬件'] },
+    ];
+    const results: ClassifyResult[] = [
+      { mid: 201, uname: 'U201', face: '', primary: '未分类', secondary: [], status: 'ok', scores: [], reason: '' },
+      { mid: 202, uname: 'U202', face: '', primary: '未分类', secondary: [], status: 'ok', scores: [], reason: '' },
+    ];
+
+    const [r1, r2] = await Promise.all([
+      assist.requestSuggestions(results, cats),
+      assist.requestSuggestions(results, cats),
+    ]);
+    expect(fetchCalls).toBe(1);
+    expect(r1).toHaveLength(2);
+    expect(r2).toHaveLength(0);
+
+    // 删除「数码」分类并将 201 标记为手动归属后，两条过期建议自动清空
+    const nextCats: CategoryDef[] = [{ name: '编程', keywords: ['代码'] }];
+    const nextResults: ClassifyResult[] = [
+      { mid: 201, uname: 'U201', face: '', primary: '编程', secondary: [], manual: true, status: 'ok', scores: [], reason: '' },
+      { mid: 202, uname: 'U202', face: '', primary: '未分类', secondary: [], status: 'ok', scores: [], reason: '' },
+    ];
+    assist.pruneSuggestions(nextResults, nextCats);
     expect(assist.suggestions.value).toHaveLength(0);
   });
 });

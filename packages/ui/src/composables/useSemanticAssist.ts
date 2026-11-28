@@ -95,6 +95,8 @@ export function useSemanticAssist(
     categories: ReadonlyArray<CategoryDef>,
     batchLimit = 20
   ): Promise<PendingSemanticItem[]> {
+    // M4-6：防并发连点重复触发多次 LLM 请求
+    if (loading.value) return [];
     errorText.value = '';
     if (!categories.length) {
       errorText.value = '请先配置至少一个分类标准';
@@ -192,6 +194,26 @@ export function useSemanticAssist(
     return list.length;
   }
 
+  /** M4-6：分类或结果变化（删除分类、清缓存、已手动归属）时自动过滤失效建议 */
+  function pruneSuggestions(
+    results: ReadonlyArray<ClassifyResult>,
+    categories: ReadonlyArray<CategoryDef>
+  ): void {
+    if (!suggestions.value.length) return;
+    const validCats = new Set(categories.map((c) => c.name));
+    const activeUnclassified = new Set(
+      results
+        .filter((r) => !r.manual && !r.gone && (!r.primary || r.primary === '未分类'))
+        .map((r) => r.mid)
+    );
+    const next = suggestions.value.filter(
+      (s) => validCats.has(s.category) && activeUnclassified.has(s.mid)
+    );
+    if (next.length !== suggestions.value.length) {
+      suggestions.value = next;
+    }
+  }
+
   return {
     cfg,
     loading,
@@ -200,6 +222,7 @@ export function useSemanticAssist(
     persistConfig,
     resetKey,
     requestSuggestions,
+    pruneSuggestions,
     adoptOne,
     dismissOne,
     adoptAll,

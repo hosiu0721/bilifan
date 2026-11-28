@@ -1,27 +1,44 @@
 package com.bilifan.mobile
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.view.WindowManager
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 
 object BiliSafHelper {
     fun isSafeExternalUrl(raw: String?): Boolean {
         if (raw.isNullOrBlank()) return false
-        val scheme = Uri.parse(raw).scheme?.lowercase() ?: return false
-        return scheme == "http" || scheme == "https"
+        val uri = Uri.parse(raw)
+        val scheme = uri.scheme?.lowercase() ?: return false
+        if (scheme != "http" && scheme != "https") return false
+        return !uri.host.isNullOrBlank()
     }
 
     fun openExternalUrl(activity: Activity, url: String) {
         if (!isSafeExternalUrl(url)) {
-            throw IllegalArgumentException("仅允许打开 http/https 外部链接")
+            throw IllegalArgumentException("仅允许打开含有效域名的 http/https 外部链接")
         }
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        activity.startActivity(intent)
+        val fut = CompletableFuture<Throwable?>()
+        activity.runOnUiThread {
+            try {
+                activity.startActivity(intent)
+                fut.complete(null)
+            } catch (e: ActivityNotFoundException) {
+                fut.complete(IllegalStateException("未找到可打开外部链接的系统浏览器"))
+            } catch (t: Throwable) {
+                fut.complete(t)
+            }
+        }
+        val err = fut.get(10, TimeUnit.SECONDS)
+        if (err != null) throw err
     }
 
     fun setKeepAwake(activity: Activity, enabled: Boolean) {

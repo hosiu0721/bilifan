@@ -151,6 +151,12 @@ code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size
 .bf-toast.is-warn { background: var(--bf-warn); }
 
 .bf-dark-overlay { position: fixed; inset: 0; background: #000; color: #9ca3af; display: grid; place-items: center; z-index: 80; text-align: center; padding: 24px; }
+.bf-ai-box { margin-bottom: 12px; padding: 12px 14px; }
+.bf-ai-toggle { display: flex; width: 100%; justify-content: space-between; align-items: center; gap: 8px; padding: 0; border: none; background: transparent; color: var(--bf-text); font: inherit; cursor: pointer; text-align: left; }
+.bf-ai-body { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--bf-border); }
+.bf-ai-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.bf-ai-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border: 1px solid var(--bf-border); border-radius: 6px; background: var(--bf-bg); }
+.bf-ai-info { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; }
 
 /* 移动端窄屏自适应（< 768px）：底部固定步骤导航 + 单栏流 + 底部抽屉 + >=44px 触控热区 */
 @media (max-width: 767px) {

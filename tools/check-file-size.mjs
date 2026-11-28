@@ -25,11 +25,11 @@ const SKIP_EXTS = new Set([
   '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.icns', '.svg',
   '.woff', '.woff2', '.ttf', '.eot',
   '.pdf', '.docx', '.zip', '.tar', '.gz', '.7z',
-  '.exe', '.dll', '.asar',
+  '.exe', '.dll', '.asar', '.jar', '.apk', '.aab',
 ]);
 
 const SKIP_PATTERNS = [
-  /^(?:dist|build|releases|node_modules)\//,
+  /^(?:dist|build|releases|node_modules|legacy)\//,
   /(?:^|\/)node_modules\//,
   /^(?:packages|apps)\/[^/]+\/(?:dist|\.output|\.wxt)\//,
   /^apps\/client\/src-tauri\/(?:target|gen)\//,

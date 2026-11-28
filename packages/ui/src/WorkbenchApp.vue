@@ -304,6 +304,7 @@ onMounted(async () => {
         :results="classifier.results.value"
         :groups="classifier.groups.value"
         :categories="classifier.parsedCategories.value"
+        :notify="notify"
         @change-category="(mid, cat) => classifier.setManualCategory(mid, cat)"
         @open-space="(mid) => host.platform.openExternal(`https://space.bilibili.com/${mid}`)"
         @export-json="classifier.exportResultsJson()"

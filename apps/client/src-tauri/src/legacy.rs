@@ -24,45 +24,52 @@ pub struct LegacyRawPayload {
 }
 
 fn default_legacy_dir() -> Option<PathBuf> {
-    if let Ok(custom) = std::env::var("BF_LEGACY_DATA") {
-        let p = PathBuf::from(custom.trim());
-        if !p.as_os_str().is_empty() {
-            return Some(p);
-        }
-    }
-    #[cfg(target_os = "windows")]
+    #[cfg(target_os = "android")]
     {
-        if let Ok(appdata) = std::env::var("APPDATA") {
-            return Some(PathBuf::from(appdata).join("BiliFollowing").join("data"));
-        }
+        return None;
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "android"))]
     {
-        if let Ok(home) = std::env::var("HOME") {
-            return Some(
-                PathBuf::from(home)
-                    .join("Library")
-                    .join("Application Support")
-                    .join("BiliFollowing")
-                    .join("data"),
-            );
+        if let Ok(custom) = std::env::var("BF_LEGACY_DATA") {
+            let p = PathBuf::from(custom.trim());
+            if !p.as_os_str().is_empty() {
+                return Some(p);
+            }
         }
+        #[cfg(target_os = "windows")]
+        {
+            if let Ok(appdata) = std::env::var("APPDATA") {
+                return Some(PathBuf::from(appdata).join("BiliFollowing").join("data"));
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(home) = std::env::var("HOME") {
+                return Some(
+                    PathBuf::from(home)
+                        .join("Library")
+                        .join("Application Support")
+                        .join("BiliFollowing")
+                        .join("data"),
+                );
+            }
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+                return Some(PathBuf::from(xdg).join("BiliFollowing").join("data"));
+            }
+            if let Ok(home) = std::env::var("HOME") {
+                return Some(
+                    PathBuf::from(home)
+                        .join(".config")
+                        .join("BiliFollowing")
+                        .join("data"),
+                );
+            }
+        }
+        None
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-            return Some(PathBuf::from(xdg).join("BiliFollowing").join("data"));
-        }
-        if let Ok(home) = std::env::var("HOME") {
-            return Some(
-                PathBuf::from(home)
-                    .join(".config")
-                    .join("BiliFollowing")
-                    .join("data"),
-            );
-        }
-    }
-    None
 }
 
 fn parse_json_strip_bom(text: &str) -> Result<Value, serde_json::Error> {

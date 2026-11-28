@@ -1,7 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main-ui",
-  "description": "主工作台窗口权限：仅授予本地 main 窗口全部桌面命令",
+  "description": "桌面端主工作台窗口权限：仅授予本地 main 窗口全部桌面命令",
+  "platforms": ["linux", "macOS", "windows"],
   "windows": ["main"],
   "permissions": [
     "core:default",
@@ -13,6 +14,7 @@
     "allow-channel-close",
     "allow-open-bili-login",
     "allow-set-busy-state",
+    "allow-set-keep-awake",
     "allow-open-external-url",
     "allow-save-text-file",
     "allow-open-json-file",

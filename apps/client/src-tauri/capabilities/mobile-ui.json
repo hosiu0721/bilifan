@@ -1,0 +1,24 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "mobile-ui",
+  "description": "Android 主工作台最小权限集（不含桌面远端回包命令）",
+  "platforms": ["android", "iOS"],
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "allow-sql-select",
+    "allow-sql-batch",
+    "allow-channel-call",
+    "allow-channel-reset",
+    "allow-channel-switch",
+    "allow-channel-close",
+    "allow-open-bili-login",
+    "allow-set-busy-state",
+    "allow-set-keep-awake",
+    "allow-open-external-url",
+    "allow-save-text-file",
+    "allow-open-json-file",
+    "allow-detect-legacy-store",
+    "allow-load-legacy-bundle"
+  ]
+}

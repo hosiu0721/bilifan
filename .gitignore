@@ -17,6 +17,16 @@ apps/extension/.wxt/
 apps/client/dist/
 apps/client/src-tauri/target/
 apps/client/src-tauri/gen/
+apps/client/src-tauri/plugins/*/android/build/
+apps/client/src-tauri/plugins/*/android/.gradle/
+local.properties
+**/build/
+**/.gradle/
+**/.cxx/
+*.apk
+*.aab
+*.jks
+*.keystore
 
 # 本地数据：可能包含你账号的抓取结果，不进仓库
 data/

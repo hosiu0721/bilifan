@@ -8,6 +8,7 @@ const COMMANDS: &[&str] = &[
     "bf_channel_reply",
     "open_bili_login",
     "set_busy_state",
+    "set_keep_awake",
     "open_external_url",
     "save_text_file",
     "open_json_file",

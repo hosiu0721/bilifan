@@ -2,12 +2,14 @@
 import { computed, ref, watch } from 'vue';
 import type { CategoryDef, ClassifyGroup, ClassifyResult } from '@bilifan/host-contract';
 import UpCardList from './UpCardList.vue';
+import SemanticAssistBox from './SemanticAssistBox.vue';
 
 const props = defineProps<{
   results: ClassifyResult[];
   groups: ClassifyGroup[];
   categories: CategoryDef[];
   goneMode: 'group' | 'last';
+  notify: (msg: string, level?: 'info' | 'ok' | 'warn' | 'err') => void;
 }>();
 
 const emit = defineEmits<{
@@ -113,6 +115,13 @@ const filtered = computed(() => {
           <button type="button" class="bf-btn bf-btn-ghost" @click="emit('exportCsv')">导出 CSV</button>
           <button type="button" class="bf-btn bf-btn-primary" @click="emit('openWriteback')">写回 B 站分组</button>
         </div>
+
+        <SemanticAssistBox
+          :results="results"
+          :categories="categories"
+          :notify="notify"
+          @change-category="(mid, cat) => emit('changeCategory', mid, cat)"
+        />
 
         <UpCardList
           :items="filtered"

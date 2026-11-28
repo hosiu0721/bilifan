@@ -31,7 +31,7 @@ jobs:
         run: pnpm --filter @bilifan/core build:inpage
       - name: Run typecheck across all packages
         run: pnpm run typecheck
-      - name: Run unit tests & repo guardrails
+      - name: Run unit tests & v2 guardrails
         run: |
           pnpm test
           node tools/validate.mjs
@@ -44,8 +44,8 @@ jobs:
             const files = cp.execFileSync('git', ['ls-files'], { encoding: 'utf8' }).split(/\r?\n/).filter(Boolean);
             const managed = /^(?:packages|apps|\.github)\//;
             const skipBase = new Set(['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'Cargo.lock', 'CHANGELOG.md']);
-            const skipExt = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.icns', '.svg', '.woff', '.woff2', '.ttf', '.eot', '.pdf', '.zip', '.exe', '.dll', '.asar']);
-            const skipPat = [/(?:^|\/)node_modules\//, /^(?:packages|apps)\/[^/]+\/(?:dist|\.output|\.wxt)\//, /^apps\/client\/src-tauri\/(?:target|gen)\//];
+            const skipExt = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.icns', '.svg', '.woff', '.woff2', '.ttf', '.eot', '.pdf', '.zip', '.exe', '.dll', '.asar', '.jar', '.apk', '.aab']);
+            const skipPat = [/^legacy\//, /(?:^|\/)node_modules\//, /^(?:packages|apps)\/[^/]+\/(?:dist|\.output|\.wxt)\//, /^apps\/client\/src-tauri\/(?:target|gen)\//];
             const bad = [];
             for (const f of files) {
               if (!managed.test(f)) continue;
@@ -132,4 +132,47 @@ jobs:
             apps/client/src-tauri/target/release/bundle/dmg/*.dmg
             apps/client/src-tauri/target/release/bundle/deb/*.deb
             apps/client/src-tauri/target/release/bundle/appimage/*.AppImage
+          if-no-files-found: warn
+
+  build-android:
+    name: Build Tauri Android APK (aarch64)
+    needs: verify
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK 36 & NDK 27
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platform-tools" "platforms;android-36" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "NDK_HOME=${ANDROID_HOME}/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - name: Setup Rust toolchain (aarch64-linux-android)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: apps/client/src-tauri -> target
+      - run: pnpm install --frozen-lockfile
+      - name: Build @bilifan/core IIFE & client frontend
+        run: pnpm --filter @bilifan/client build
+      - name: Init & build Tauri Android APK
+        run: |
+          pnpm --filter @bilifan/client exec tauri android init --ci
+          pnpm --filter @bilifan/client exec tauri android build --apk --target aarch64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bilifan-android-aarch64
+          path: apps/client/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
           if-no-files-found: warn

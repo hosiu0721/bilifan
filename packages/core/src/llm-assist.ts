@@ -6,7 +6,8 @@ import type { CategoryDef, VideoItem } from '@bilifan/host-contract';
  * 原则（D5）：
  *   1. 默认零网络请求、零开发者密钥、0 持续成本；
  *   2. 仅当用户显式填入 OpenAI 兼容端点与 Key 并触发时，针对未分类或低置信度 UP 在给定分类集合内推荐归属；
- *   3. 严格限定输出必须在已有 categories 集合内，人工确认后再参与写回。
+ *   3. 严格限定输出必须在已有 categories 集合内，人工确认后再参与写回；
+ *   4. 端点强校验仅允许 https:// 或本机回环 http://localhost / 127.0.0.1 / [::1]，防止公网明文传输密钥。
  */
 
 export interface ByokConfig {
@@ -38,6 +39,35 @@ export interface SemanticAssistProvider {
   ): Promise<SemanticSuggestion[]>;
 }
 
+const LOCAL_LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * 校验 BYOK 接口地址：
+ * - 允许任意 https:// 端点；
+ * - 仅允许本机回环 http://localhost / http://127.0.0.1 / http://[::1]（供本地 Ollama / LM Studio 使用）；
+ * - 拒绝公网明文 http:// 及其他非 HTTP 协议，防止 API Key 明文泄漏。
+ */
+export function validateByokEndpoint(endpoint: string): { ok: true; url: string } | { ok: false; error: string } {
+  const trimmed = String(endpoint ?? '').trim();
+  if (!trimmed) return { ok: false, error: '请填写接口地址（Endpoint）' };
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, error: '接口地址格式不正确' };
+  }
+  if (parsed.protocol === 'https:') {
+    return { ok: true, url: parsed.toString() };
+  }
+  if (parsed.protocol === 'http:' && LOCAL_LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
+    return { ok: true, url: parsed.toString() };
+  }
+  return {
+    ok: false,
+    error: '安全限制：接口地址仅允许 https:// 或本机 http://localhost / http://127.0.0.1',
+  };
+}
+
 export function createOpenAiSemanticProvider(
   cfg: ByokConfig,
   fetchImpl: typeof fetch = (...a) => globalThis.fetch(...a)
@@ -46,6 +76,10 @@ export function createOpenAiSemanticProvider(
     async suggest(ups, categories, signal) {
       if (!cfg.apiKey?.trim() || !cfg.endpoint?.trim() || !ups.length || !categories.length) {
         return [];
+      }
+      const checked = validateByokEndpoint(cfg.endpoint);
+      if (!checked.ok) {
+        throw new Error(checked.error);
       }
       const validNames = new Set(categories.map((c) => c.name));
       const payload = {
@@ -82,7 +116,7 @@ export function createOpenAiSemanticProvider(
       signal?.addEventListener('abort', onExt, { once: true });
       const timer = setTimeout(() => ac.abort(), cfg.timeoutMs ?? 25000);
       try {
-        const res = await fetchImpl(cfg.endpoint, {
+        const res = await fetchImpl(checked.url, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -110,4 +144,18 @@ export function createOpenAiSemanticProvider(
       }
     },
   };
+}
+
+export async function suggestCategoriesByLlm(
+  cfg: ByokConfig,
+  ups: ReadonlyArray<SemanticUpBrief>,
+  categories: ReadonlyArray<CategoryDef>,
+  opts: { fetchImpl?: typeof fetch; signal?: AbortSignal } = {}
+): Promise<SemanticSuggestion[]> {
+  const checked = validateByokEndpoint(cfg.endpoint);
+  if (!checked.ok) {
+    throw new Error(checked.error);
+  }
+  const provider = createOpenAiSemanticProvider({ ...cfg, endpoint: checked.url }, opts.fetchImpl);
+  return provider.suggest(ups, categories, opts.signal);
 }

@@ -1,9 +1,34 @@
+#[cfg(not(target_os = "android"))]
 mod channel;
+#[cfg(target_os = "android")]
+#[path = "channel_android.rs"]
+mod channel;
+
 mod channel_policy;
 mod db;
 mod legacy;
 mod platform;
+
+#[cfg(not(target_os = "android"))]
 mod tray;
+#[cfg(target_os = "android")]
+mod tray {
+    use crate::db::ensure_main_window;
+    use tauri::Webview;
+
+    #[derive(Default)]
+    pub struct TrayRuntime;
+
+    #[tauri::command]
+    pub fn set_busy_state(
+        webview: Webview,
+        _busy: bool,
+        _label: Option<String>,
+    ) -> Result<(), String> {
+        ensure_main_window(&webview)?;
+        Ok(())
+    }
+}
 
 use channel::ChannelState;
 use db::DbState;
@@ -34,6 +59,11 @@ pub fn run() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             tray::show_main_window(app);
         }));
+    }
+
+    #[cfg(target_os = "android")]
+    {
+        builder = builder.plugin(tauri_plugin_bili_mobile::init());
     }
 
     builder
@@ -67,6 +97,7 @@ pub fn run() {
             channel::bf_channel_reply,
             channel::open_bili_login,
             tray::set_busy_state,
+            platform::set_keep_awake,
             platform::open_external_url,
             platform::save_text_file,
             platform::open_json_file,

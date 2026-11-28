@@ -16,6 +16,7 @@ pub fn is_allowed_channel_url(url: &Url) -> bool {
 }
 
 /// 扫码登录窗白名单：允许 passport.bilibili.com 等 B 站 HTTPS 域名完成认证跳转
+#[allow(dead_code)]
 pub fn is_allowed_login_url(url: &Url) -> bool {
     if url.scheme() != "https" {
         return false;
@@ -43,6 +44,7 @@ pub fn can_replay_command(cmd: &str, code: i64) -> bool {
 /// 登录成功判定（M3-5）：
 /// - 初始未登录 → 出现有效 mid
 /// - 初始已登录 → 切换为不同账号，或先退出登录再重新登录
+#[allow(dead_code)]
 pub fn evaluate_login_transition(initial_mid: u64, current_mid: u64, saw_logout: bool) -> bool {
     if current_mid == 0 {
         return false;
@@ -57,6 +59,7 @@ pub fn evaluate_login_transition(initial_mid: u64, current_mid: u64, saw_logout:
 /// 1. 用不可写/不可配置属性锁定 __bfBridgeInstalled 与 __bfDispatch；
 /// 2. 仅捕获初始化期 __TAURI_INTERNALS__.invoke，禁止运行期回退；
 /// 3. nonce 不匹配时直接 return，绝不调用 bf_channel_reply 暴露 REPLY_SECRET。
+#[allow(dead_code)]
 pub fn build_init_script(
     raw_bundle: &str,
     call_nonce: &str,
@@ -122,6 +125,75 @@ pub fn build_init_script(
     ))
 }
 
+/// 构造注入 Android 同 Activity 隐藏子 WebView 的双凭据闭包脚本（M4）：
+/// 1. 不可写/不可配置锁定 __bfBridgeInstalled 与 __bfDispatch；
+/// 2. 捕获并立即删除全局 __bfAndroidBridge 与 __bfCall，防止页面脚本伪造回包或调用；
+/// 3. 错误 nonce 直接 return，绝不向 @JavascriptInterface 暴露 REPLY_SECRET。
+#[allow(dead_code)]
+pub fn build_mobile_init_script(
+    raw_bundle: &str,
+    call_nonce: &str,
+    reply_secret: &str,
+) -> Result<String, String> {
+    if !raw_bundle.contains(NONCE_PLACEHOLDER) {
+        return Err(format!("注入脚本缺少凭据占位符 {NONCE_PLACEHOLDER}"));
+    }
+    if call_nonce.len() < 16 || call_nonce.contains(NONCE_PLACEHOLDER) {
+        return Err("非法 call_nonce".to_string());
+    }
+    if reply_secret.len() < 16 {
+        return Err("非法 reply_secret".to_string());
+    }
+    let replaced = raw_bundle.replace(NONCE_PLACEHOLDER, call_nonce);
+    if replaced.contains(NONCE_PLACEHOLDER) {
+        return Err("替换后仍残留未替换凭据占位符".to_string());
+    }
+    let call_nonce_js = serde_json::to_string(call_nonce).map_err(|e| e.to_string())?;
+    let reply_secret_js = serde_json::to_string(reply_secret).map_err(|e| e.to_string())?;
+
+    Ok(format!(
+        r#"(() => {{
+  if (window.__bfBridgeInstalled) return;
+  Object.defineProperty(window, '__bfBridgeInstalled', {{
+    value: true,
+    writable: false,
+    configurable: false,
+    enumerable: false
+  }});
+  const CALL_NONCE = {call_nonce_js};
+  const REPLY_SECRET = {reply_secret_js};
+  const bridge = window.__bfAndroidBridge;
+  const postReply = bridge && typeof bridge.postReply === 'function' ? bridge.postReply.bind(bridge) : null;
+  try {{ delete window.__bfAndroidBridge; }} catch {{ window.__bfAndroidBridge = undefined; }}
+  {replaced}
+  const origCall = typeof window.__bfCall === 'function' ? window.__bfCall : null;
+  try {{ delete window.__bfCall; }} catch {{ window.__bfCall = undefined; }}
+  Object.defineProperty(window, '__bfDispatch', {{
+    value: async function (reqId, cmd, args, nonce) {{
+      if (nonce !== CALL_NONCE) return;
+      if (!postReply) return;
+      let payload;
+      if (!origCall) {{
+        payload = {{ ok: false, error: {{ code: -992, message: '通道脚本未就绪' }} }};
+      }} else {{
+        try {{
+          payload = await origCall(cmd, args || {{}}, nonce);
+        }} catch (e) {{
+          payload = {{ ok: false, error: {{ code: (e && e.code) || -1, message: (e && e.message) || String(e) }} }};
+        }}
+      }}
+      try {{
+        postReply(String(reqId), REPLY_SECRET, JSON.stringify(payload));
+      }} catch {{}}
+    }},
+    writable: false,
+    configurable: false,
+    enumerable: false
+  }});
+}})();"#
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,6 +243,17 @@ mod tests {
         assert!(!script.contains("getInvoke"));
         assert!(script.contains("defineProperty(window, '__bfBridgeInstalled'"));
         assert!(script.contains("defineProperty(window, '__bfDispatch'"));
+
+        let mobile_script = build_mobile_init_script(
+            RAW_INPAGE_BUNDLE,
+            "0123456789abcdef0123456789abcdef",
+            "fedcba9876543210fedcba9876543210",
+        )
+        .expect("build mobile init script");
+        assert!(!mobile_script.contains("__BF_NONCE__"));
+        assert!(mobile_script.contains("delete window.__bfAndroidBridge"));
+        assert!(mobile_script.contains("delete window.__bfCall"));
+        assert!(mobile_script.contains("if (nonce !== CALL_NONCE) return;"));
     }
 
     #[test]

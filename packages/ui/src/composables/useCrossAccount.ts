@@ -132,12 +132,18 @@ export function useCrossAccount(
   }
 
   async function pickSourceFile(): Promise<void> {
+    if (busy.value || loadingDiff.value || isOtherBusy()) return;
     const res = await host.platform.openJsonFile();
     if (res.canceled || !res.text) return;
     loadSourceText(res.text, res.filename || '源账号导出.json');
   }
 
   async function refreshDiff(): Promise<void> {
+    if (busy.value || loadingDiff.value) return;
+    if (isOtherBusy()) {
+      notify('已有其他抓取或写回任务正在运行，请先停止', 'warn');
+      return;
+    }
     if (!sourceItems.value.length) {
       notify('请先导入源账号导出的 JSON 文件', 'warn');
       return;
@@ -212,7 +218,7 @@ export function useCrossAccount(
   const selectedCount = computed(() => selectedMids.value.size);
 
   async function startClone(): Promise<void> {
-    if (busy.value) return;
+    if (busy.value || loadingDiff.value) return;
     if (isOtherBusy()) {
       notify('已有其他抓取或写回任务正在运行，请先停止', 'warn');
       return;
@@ -254,6 +260,11 @@ export function useCrossAccount(
         setGroup: (fids, tagid) => host.channel.setGroup({ fids, tagid }),
         sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
         onProgress: (p) => Object.assign(progress, p),
+        onFollowedMid: (mid) => {
+          if (!cachedOnlineFollowings.some((u) => u.mid === mid)) {
+            cachedOnlineFollowings.push({ mid });
+          }
+        },
         onDoneMid: (mid) => {
           const next = new Set(doneSet.value);
           next.add(mid);
@@ -304,7 +315,7 @@ export function useCrossAccount(
       open.value = true;
     },
     closeModal: () => {
-      if (!busy.value) open.value = false;
+      if (!busy.value && !loadingDiff.value) open.value = false;
     },
     loadSourceText,
     pickSourceFile,

@@ -47,12 +47,14 @@
 .bf-webai-preview { display: flex; flex-direction: column; gap: 8px; }
 .bf-webai-rej-list { margin: 4px 0 0 18px; padding: 0; font-size: 12px; }
 
-.bf-dev-modal-card { width: min(860px, 96vw); max-height: 90vh; display: flex; flex-direction: column; }
+.bf-modal-card.bf-dev-modal-card { width: min(860px, 96vw); max-height: 90vh; }
 .bf-dev-modal-body { display: flex; flex-direction: column; gap: 10px; overflow: auto; }
-.bf-dev-groups { display: flex; flex-direction: column; gap: 8px; max-height: 300px; overflow: auto; }
+.bf-dev-groups { display: flex; flex-direction: column; gap: 8px; max-height: 320px; overflow: auto; }
+.bf-dev-groups > .bf-map-block { flex-shrink: 0; }
+.bf-dev-groups .bf-map-left { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .bf-dev-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-top: 8px; border-top: 1px solid var(--bf-border); }
 
 @media (max-width: 767px) {
   .bf-mode-grid { grid-template-columns: 1fr; }
-  .bf-dev-modal-card { width: 96vw; max-height: 92vh; }
+  .bf-modal-card.bf-dev-modal-card { width: 96vw; max-height: 92vh; }
 }

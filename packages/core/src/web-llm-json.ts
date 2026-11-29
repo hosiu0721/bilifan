@@ -54,6 +54,7 @@ export interface WebAiRejectedCategoryItem {
 
 export interface WebAiImportPreview {
   accepted: WebAiAcceptedItem[];
+  skippedUnclassified: WebAiAcceptedItem[];
   rejectedUnknown: WebAiRejectedCategoryItem[];
   unknownMids: number[];
   dedupedCount: number;
@@ -250,7 +251,7 @@ export function parseWebAiImportFiles(
         rejectedUnknown.push({ mid, uname, category: '（空）', reason, filename });
         continue;
       }
-      if (category !== '未分类' && !allowedSet.has(category)) {
+      if (!UNCLASSIFIED.has(category) && !allowedSet.has(category)) {
         rejectedUnknown.push({ mid, uname, category, reason, filename });
         continue;
       }
@@ -260,8 +261,16 @@ export function parseWebAiImportFiles(
     }
   }
 
+  const accepted: WebAiAcceptedItem[] = [];
+  const skippedUnclassified: WebAiAcceptedItem[] = [];
+  for (const item of acceptedMap.values()) {
+    if (UNCLASSIFIED.has(item.category)) skippedUnclassified.push(item);
+    else accepted.push(item);
+  }
+
   return {
-    accepted: [...acceptedMap.values()],
+    accepted,
+    skippedUnclassified,
     rejectedUnknown,
     unknownMids: [...unknownSet.values()],
     dedupedCount,

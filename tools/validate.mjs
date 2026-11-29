@@ -151,6 +151,7 @@ const useHostActSrc = stripComments(read('packages/ui/src/composables/useHostAct
 const useCrossSrc = stripComments(read('packages/ui/src/composables/useCrossAccount.ts'));
 check(
   wbApp.includes('setBusyState') &&
+    wbApp.includes('crossAccount.loadingDiff.value') &&
     !useCrawlerSrc.includes('setBusyState') &&
     !useWritebackSrc.includes('setBusyState') &&
     !useInspectSrc.includes('setBusyState') &&

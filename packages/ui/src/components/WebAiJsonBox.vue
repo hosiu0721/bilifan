@@ -179,14 +179,21 @@ function clearImported(): void {
 
 function handleAdopt(): void {
   const cur = preview.value;
-  if (!cur || !cur.accepted.length) return;
-  const count = cur.accepted.length;
-  emit(
-    'applyBatch',
-    cur.accepted.map((a) => ({ mid: a.mid, category: a.category }))
-  );
+  if (!cur || (!cur.accepted.length && !cur.skippedUnclassified.length)) return;
+  const adoptCount = cur.accepted.length;
+  const skipCount = cur.skippedUnclassified.length;
+  if (adoptCount > 0) {
+    emit(
+      'applyBatch',
+      cur.accepted.map((a) => ({ mid: a.mid, category: a.category }))
+    );
+  }
   importedFiles.value = [];
-  props.notify(`已采纳 ${count} 条合法 AI 分类到本地归属（未修改 B 站线上面板）`, 'ok');
+  if (skipCount > 0) {
+    props.notify(`已采纳 ${adoptCount} 条具体分类，跳过 ${skipCount} 条仍为「未分类」（保留待后续规则分类）`, 'ok');
+  } else {
+    props.notify(`已采纳 ${adoptCount} 条具体分类到本地归属（未修改 B 站线上面板）`, 'ok');
+  }
 }
 </script>
 
@@ -265,7 +272,10 @@ function handleAdopt(): void {
 
       <div v-if="preview" class="bf-webai-preview">
         <div class="bf-webai-stats">
-          <span class="bf-pill is-ok">合法可采纳 {{ preview.accepted.length }} 条</span>
+          <span class="bf-pill is-ok">合法具体分类 {{ preview.accepted.length }} 条</span>
+          <span v-if="preview.skippedUnclassified.length" class="bf-pill">
+            跳过「未分类」{{ preview.skippedUnclassified.length }} 条
+          </span>
           <span v-if="preview.dedupedCount" class="bf-pill">已去重 {{ preview.dedupedCount }} 条</span>
           <span v-if="preview.rejectedUnknown.length" class="bf-pill is-warn">
             拦截非法分类 {{ preview.rejectedUnknown.length }} 条

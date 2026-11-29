@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { computed } from 'vue';
 import type { AccountInfo } from '@bilifan/host-contract';
-import type { CrossAccountPlan } from '@bilifan/core';
+import { UNCLASSIFIED, type CrossAccountPlan } from '@bilifan/core';
 import type { CrossAccountLogLine } from '../composables/useCrossAccount.js';
 
 const props = defineProps<{
@@ -43,6 +44,8 @@ const emit = defineEmits<{
   pauseClone: [];
 }>();
 
+const modalLocked = computed(() => Boolean(props.busy || props.loadingDiff || props.otherBusy));
+
 async function handleFileChange(ev: Event): Promise<void> {
   const input = ev.target as HTMLInputElement | null;
   const file = input?.files?.[0];
@@ -60,7 +63,7 @@ async function handleFileChange(ev: Event): Promise<void> {
           <h2>开发者模式：跨账号关注与分组克隆</h2>
           <p class="bf-muted">仅内存对比源导出文件，写命令严格单次执行（0 重放）</p>
         </div>
-        <button type="button" class="bf-btn bf-btn-ghost" :disabled="busy" @click="emit('close')">关闭</button>
+        <button type="button" class="bf-btn bf-btn-ghost" :disabled="modalLocked" @click="emit('close')">关闭</button>
       </header>
 
       <div class="bf-modal-body bf-dev-modal-body">
@@ -70,17 +73,17 @@ async function handleFileChange(ev: Event): Promise<void> {
         </div>
 
         <div class="bf-dev-toolbar">
-          <label class="bf-btn bf-btn-ghost bf-file-btn">
+          <label class="bf-btn bf-btn-ghost bf-file-btn" :class="{ 'is-disabled': modalLocked }">
             导入源账号 JSON
-            <input type="file" accept=".json,application/json" hidden :disabled="busy" @change="handleFileChange" />
+            <input type="file" accept=".json,application/json" hidden :disabled="modalLocked" @change="handleFileChange" />
           </label>
-          <button type="button" class="bf-btn bf-btn-ghost" :disabled="busy" @click="emit('pickFile')">
+          <button type="button" class="bf-btn bf-btn-ghost" :disabled="modalLocked" @click="emit('pickFile')">
             系统选文件
           </button>
           <button
             type="button"
             class="bf-btn bf-btn-primary"
-            :disabled="busy || loadingDiff || !plan"
+            :disabled="modalLocked || !plan"
             @click="emit('refreshDiff')"
           >
             {{ loadingDiff ? '正在拉取目标号…' : '对比目标账号在线状态' }}
@@ -100,7 +103,7 @@ async function handleFileChange(ev: Event): Promise<void> {
               min="1"
               max="100"
               class="bf-num-sm"
-              :disabled="busy"
+              :disabled="modalLocked"
               @input="emit('update:maxNewFollows', Number(($event.target as HTMLInputElement).value))"
             />
           </label>
@@ -108,7 +111,7 @@ async function handleFileChange(ev: Event): Promise<void> {
             <input
               :checked="syncSpecial"
               type="checkbox"
-              :disabled="busy"
+              :disabled="modalLocked"
               @change="emit('update:syncSpecial', ($event.target as HTMLInputElement).checked)"
             />
             <span>同步特别关注 (-10)</span>
@@ -117,7 +120,7 @@ async function handleFileChange(ev: Event): Promise<void> {
             v-if="doneCount > 0"
             type="button"
             class="bf-btn bf-btn-ghost"
-            :disabled="busy"
+            :disabled="modalLocked"
             @click="emit('clearCheckpoint')"
           >
             清空已完成断点 ({{ doneCount }})
@@ -133,8 +136,8 @@ async function handleFileChange(ev: Event): Promise<void> {
             源账号：{{ sourceAccount.uname || sourceAccount.mid }} ({{ sourceFormat }})
           </span>
           <div class="bf-actions-inline">
-            <button type="button" class="bf-btn bf-btn-ghost" :disabled="busy" @click="emit('toggleAll', true)">全选</button>
-            <button type="button" class="bf-btn bf-btn-ghost" :disabled="busy" @click="emit('toggleAll', false)">全不选</button>
+            <button type="button" class="bf-btn bf-btn-ghost" :disabled="modalLocked" @click="emit('toggleAll', true)">全选</button>
+            <button type="button" class="bf-btn bf-btn-ghost" :disabled="modalLocked" @click="emit('toggleAll', false)">全不选</button>
           </div>
         </div>
 
@@ -145,13 +148,15 @@ async function handleFileChange(ev: Event): Promise<void> {
                 <label class="bf-wb-check">
                   <input
                     type="checkbox"
-                    :disabled="busy"
+                    :disabled="modalLocked"
                     :checked="grp.members.some((m) => !m.alreadyDone && selectedMids.has(m.mid))"
                     @change="emit('toggleGroup', grp.category, ($event.target as HTMLInputElement).checked)"
                   />
                   <strong>{{ grp.category }}</strong>
                 </label>
-                <span class="bf-pill">{{ grp.existingTagid ? `目标已有 (#${grp.existingTagid})` : '将新建分组' }}</span>
+                <span class="bf-pill">
+                  {{ UNCLASSIFIED.has(grp.category) ? '不新建分组 / 仅特关' : grp.existingTagid ? `目标已有 (#${grp.existingTagid})` : '将新建分组' }}
+                </span>
               </div>
               <span class="bf-muted bf-num">
                 新关注 {{ grp.needFollowCount }} · 仅归组 {{ grp.groupOnlyCount }} · 已完 {{ grp.doneCount }}

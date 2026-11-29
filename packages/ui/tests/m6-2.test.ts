@@ -12,6 +12,7 @@ import type {
 import WebAiJsonBox from '../src/components/WebAiJsonBox.vue';
 import DevCrossAccountModal from '../src/components/DevCrossAccountModal.vue';
 import TopStatusBar from '../src/components/TopStatusBar.vue';
+import { useClassifier } from '../src/composables/useClassifier.js';
 import { useCrossAccount } from '../src/composables/useCrossAccount.js';
 import { HOST_KEY, type HostEnv } from '../src/context/host.js';
 
@@ -21,12 +22,13 @@ async function renderComp(comp: unknown, props: Record<string, unknown> = {}, pr
   return renderToString(app);
 }
 
-function createMockHost(opts: { channel?: Partial<ChannelPort> } = {}) {
+function createMockHost(opts: { channel?: Partial<ChannelPort>; storage?: Partial<StoragePort> } = {}) {
   const setAccount = vi.fn(async () => {});
   const syncFollowings = vi.fn(async () => {});
+  const setAssignments = vi.fn(async (_mid: number, _cats: string[]) => {});
   const setBusyState = vi.fn(async () => {});
 
-  const storage: StoragePort = {
+  const baseStorage: StoragePort = {
     getAccount: async (): Promise<AccountInfo | null> => ({ mid: 99, uname: 'targetUser', face: '' }),
     setAccount,
     getFollowingsMeta: async () => null,
@@ -42,7 +44,7 @@ function createMockHost(opts: { channel?: Partial<ChannelPort> } = {}) {
     getCategories: async () => [],
     setCategories: async () => {},
     getAssignments: async () => ({}),
-    setAssignments: async () => {},
+    setAssignments,
     pruneAssignments: async () => ({ pruned: 0, staleNames: [] }),
     getUndoLog: async () => [],
     setUndoLog: async () => {},
@@ -68,7 +70,10 @@ function createMockHost(opts: { channel?: Partial<ChannelPort> } = {}) {
       updatedAssignments: 0,
       keptAssignments: 0,
     }),
+    ...(opts.storage ?? {}),
   };
+
+  const storage: StoragePort = baseStorage;
 
   const channel: ChannelPort = {
     ping: async () => ({ ok: true, href: 'https://www.bilibili.com' }),
@@ -112,7 +117,7 @@ function createMockHost(opts: { channel?: Partial<ChannelPort> } = {}) {
   };
 
   const host: HostEnv = { storage, channel, platform };
-  return { host, spies: { setAccount, syncFollowings, setBusyState } };
+  return { host, spies: { setAccount, syncFollowings, setAssignments, setBusyState } };
 }
 
 describe('M6-2 UI components & useCrossAccount composable', () => {
@@ -181,11 +186,29 @@ describe('M6-2 UI components & useCrossAccount composable', () => {
             groupOnlyCount: 1,
             doneCount: 0,
           },
+          {
+            category: '未分类',
+            existingTagid: null,
+            members: [
+              {
+                mid: 102,
+                uname: 'UP_B',
+                category: '未分类',
+                special: false,
+                alreadyFollowed: false,
+                alreadyDone: false,
+                action: 'follow-and-group',
+              },
+            ],
+            needFollowCount: 1,
+            groupOnlyCount: 0,
+            doneCount: 0,
+          },
         ],
-        summary: { total: 1, needFollow: 0, groupOnly: 1, alreadyDone: 0 },
+        summary: { total: 2, needFollow: 1, groupOnly: 1, alreadyDone: 0 },
       },
-      selectedMids: new Set([101]),
-      selectedCount: 1,
+      selectedMids: new Set([101, 102]),
+      selectedCount: 2,
       doneCount: 0,
       syncSpecial: false,
       maxNewFollows: 50,
@@ -194,6 +217,7 @@ describe('M6-2 UI components & useCrossAccount composable', () => {
     });
     expect(modalHtml).toContain('仅面向多账号迁移与测试，请遵守 B 站关注频率限制');
     expect(modalHtml).toContain('同步特别关注 (-10)');
+    expect(modalHtml).toContain('不新建分组 / 仅特关');
   });
 
   it('keeps external source JSON strictly in memory without touching StoragePort or calling setBusyState', async () => {
@@ -222,5 +246,64 @@ describe('M6-2 UI components & useCrossAccount composable', () => {
     expect(spies.setAccount).not.toHaveBeenCalled();
     expect(spies.syncFollowings).not.toHaveBeenCalled();
     expect(spies.setBusyState).not.toHaveBeenCalled();
+  });
+
+  it('M6-2-1/2/3 regressions: skips 未分类 in batch adopt, blocks refreshDiff during otherBusy, and backfills onFollowedMid on error', async () => {
+    const assigns: Record<string, string[]> = {};
+    const { host, spies } = createMockHost({
+      storage: {
+        getAssignments: async () => ({ ...assigns }),
+        setAssignments: async (mid, cats) => {
+          spies.setAssignments(mid, cats);
+          if (cats.length) assigns[String(mid)] = cats;
+          else delete assigns[String(mid)];
+        },
+        getCategories: async () => [{ name: '知识', keywords: ['科普'] }],
+      },
+    });
+    const notify = vi.fn();
+    const classifier = useClassifier(host, notify);
+    classifier.catText.value = '知识: 科普';
+
+    await classifier.setManualCategoriesBatch([
+      { mid: 10, category: '知识' },
+      { mid: 11, category: '未分类' },
+    ]);
+    expect(assigns).toEqual({ '10': ['知识'] });
+    expect(classifier.staleNotice.value).toEqual({ count: 0, names: [] });
+
+    // M6-2-2: otherBusy blocks refreshDiff
+    let otherBusy = true;
+    const followSpy = vi.fn(async ({ fid }: { fid: number }) => {
+      if (fid === 103) throw Object.assign(new Error('风控拦截'), { code: -412 });
+      return { fid, status: 'followed' as const };
+    });
+    const selfSpy = vi.fn(async () => ({ isLogin: true, mid: 99, uname: 'targetUser', face: '', csrf: true, hasBuvid: true }));
+    const { host: cloneHost } = createMockHost({
+      channel: { self: selfSpy, followUser: followSpy },
+    });
+    const ca = useCrossAccount(cloneHost, notify, () => otherBusy);
+    ca.loadSourceText(
+      JSON.stringify({
+        results: [
+          { mid: 102, uname: 'UP_102', primary: '知识' },
+          { mid: 103, uname: 'UP_103', primary: '知识' },
+        ],
+      }),
+      'clone.json'
+    );
+    await ca.refreshDiff();
+    expect(selfSpy).not.toHaveBeenCalled();
+
+    // Unlock, refresh diff, and run startClone where 102 succeeds and 103 errors with -412
+    otherBusy = false;
+    await ca.refreshDiff();
+    expect(ca.plan.value?.summary.needFollow).toBe(2);
+
+    await ca.startClone();
+    // 102 was followed before 103 failed -> backfilled as group-only (not doneSet!) so resume skips followUser(102)
+    expect(ca.doneSet.value.has(102)).toBe(false);
+    const m102 = ca.plan.value?.groups[0]?.members.find((m) => m.mid === 102);
+    expect(m102?.action).toBe('group-only');
   });
 });

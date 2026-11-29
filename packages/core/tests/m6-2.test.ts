@@ -115,6 +115,8 @@ describe('M6-2 core: D20 web-llm-json & D22 cross-account + followUser 0-replay'
 
     expect(preview.accepted).toEqual([
       { mid: 1, uname: 'A', category: '知识科普', reason: '纠偏去重' },
+    ]);
+    expect(preview.skippedUnclassified).toEqual([
       { mid: 3, uname: 'C', category: '未分类', reason: '不确定' },
     ]);
     expect(preview.dedupedCount).toBe(1);
@@ -203,7 +205,8 @@ describe('M6-2 core: D20 web-llm-json & D22 cross-account + followUser 0-replay'
     expect(setGroupCalls).toEqual([{ fids: [201, 202], tagid: 12 }]);
     expect(doneMids).toEqual([201, 202]);
 
-    // 验证风控错误立即中止且写命令绝不重放
+    // 验证风控错误立即中止且写命令绝不重放，同时 onFollowedMid 仅记录实际已关注成功的 mid
+    const followedMidsMidway: number[] = [];
     const riskFollow = vi.fn(async (fid: number) => {
       if (fid === 202) throw Object.assign(new Error('触发风控'), { code: -412 });
       return { fid, status: 'followed' as const };
@@ -217,10 +220,12 @@ describe('M6-2 core: D20 web-llm-json & D22 cross-account + followUser 0-replay'
       createGroup: async () => ({ tagid: 99 }),
       setGroup: riskGroup,
       sleep: async () => {},
+      onFollowedMid: (mid) => followedMidsMidway.push(mid),
     });
     expect(riskRes.ok).toBe(false);
     expect(riskRes.stoppedReason).toBe('risk');
     expect(riskFollow).toHaveBeenCalledTimes(2);
     expect(riskGroup).not.toHaveBeenCalled();
+    expect(followedMidsMidway).toEqual([201]);
   });
 });

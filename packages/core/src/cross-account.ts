@@ -85,6 +85,7 @@ export interface RunCrossAccountDeps {
   random?: () => number;
   signal?: AbortSignal;
   onProgress?: (p: CloneProgress) => void;
+  onFollowedMid?: (mid: number) => void;
   onDoneMid?: (mid: number) => void;
   onLog?: (msg: string, level?: 'ok' | 'err' | 'info' | 'warn') => void;
 }
@@ -261,6 +262,7 @@ export async function runCrossAccountClone(
     random = Math.random,
     signal,
     onProgress,
+    onFollowedMid,
     onDoneMid,
     onLog,
   } = deps;
@@ -302,7 +304,7 @@ export async function runCrossAccountClone(
     const m = followQueue[i]!;
     if (signal?.aborted) {
       stoppedReason = 'aborted';
-      onLog?.('已手动暂停跨号迁移，已完成部分已写入断点', 'warn');
+      onLog?.('已手动暂停跨号迁移：已关注成员已记入本轮状态，已归组完成部分已写入断点', 'warn');
       break;
     }
     if (followedCount >= quota) {
@@ -315,7 +317,7 @@ export async function runCrossAccountClone(
       await sleep(Math.round(minDelay + random() * span));
       if (signal?.aborted) {
         stoppedReason = 'aborted';
-        onLog?.('已手动暂停跨号迁移，已完成部分已写入断点', 'warn');
+        onLog?.('已手动暂停跨号迁移：已关注成员已记入本轮状态，已归组完成部分已写入断点', 'warn');
         break;
       }
     }
@@ -331,6 +333,7 @@ export async function runCrossAccountClone(
         if (res.status === 'already') alreadyFollowedCount += 1;
         else followedCount += 1;
         readyForGroup.push(m);
+        onFollowedMid?.(m.mid);
         onLog?.(`${res.status === 'already' ? '已关注过' : '关注成功'}：${m.uname} (${m.mid})`, 'ok');
       }
       onProgress?.({

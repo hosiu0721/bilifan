@@ -37,14 +37,19 @@ const crawler = useCrawler(
     inspect.searchingRemote.value ||
     Boolean(writeback.busy.value) ||
     Boolean(snapshots.busy.value) ||
-    crossAccount.busy.value
+    crossAccount.busy.value ||
+    crossAccount.loadingDiff.value
 );
 const inspect = useInspectActions(
   host,
   crawler,
   notify,
   refreshClassifiedIfPresent,
-  () => Boolean(writeback.busy.value) || Boolean(snapshots.busy.value) || crossAccount.busy.value
+  () =>
+    Boolean(writeback.busy.value) ||
+    Boolean(snapshots.busy.value) ||
+    crossAccount.busy.value ||
+    crossAccount.loadingDiff.value
 );
 inspectRef = inspect;
 const writeback = useWriteback(
@@ -58,7 +63,8 @@ const writeback = useWriteback(
     inspect.fansRunning.value ||
     inspect.searchingRemote.value ||
     Boolean(snapshots.busy.value) ||
-    crossAccount.busy.value
+    crossAccount.busy.value ||
+    crossAccount.loadingDiff.value
 );
 const snapshots = useGroupSnapshots(
   host,
@@ -71,7 +77,8 @@ const snapshots = useGroupSnapshots(
     inspect.fansRunning.value ||
     inspect.searchingRemote.value ||
     Boolean(writeback.busy.value) ||
-    crossAccount.busy.value
+    crossAccount.busy.value ||
+    crossAccount.loadingDiff.value
 );
 const crossAccount = useCrossAccount(
   host,
@@ -98,12 +105,14 @@ const anyTaskBusy = computed(
     inspect.searchingRemote.value ||
     Boolean(writeback.busy.value) ||
     Boolean(snapshots.busy.value) ||
-    crossAccount.busy.value
+    crossAccount.busy.value ||
+    crossAccount.loadingDiff.value
 );
 const busyTaskLabel = computed(() => {
   if (crossAccount.busy.value) {
     return `正在跨号迁移（${crossAccount.progress.doneFollows}/${crossAccount.progress.totalFollows}）`;
   }
+  if (crossAccount.loadingDiff.value) return '正在对比目标账号关注列表';
   if (snapshots.busy.value === 'capture') return '正在抓取线上分组备份';
   if (snapshots.busy.value === 'restore') return '正在复原分组备份';
   if (writeback.busy.value === 'undo') return '正在撤销写回';
@@ -299,7 +308,7 @@ onMounted(async () => {
         :running="crawler.running.value"
         :syncing="crawler.syncing.value"
         :tids-running="crawler.tidsRunning.value"
-        :other-busy="inspect.running.value || inspect.fansRunning.value || inspect.searchingRemote.value || Boolean(writeback.busy.value) || Boolean(snapshots.busy.value) || crossAccount.busy.value"
+        :other-busy="inspect.running.value || inspect.fansRunning.value || inspect.searchingRemote.value || Boolean(writeback.busy.value) || Boolean(snapshots.busy.value) || crossAccount.busy.value || crossAccount.loadingDiff.value"
         :dark-overlay="crawler.darkOverlay.value"
         :supports-keep-awake="host.platform.capabilities.supportsKeepAwake"
         :progress="crawler.progress"
@@ -328,7 +337,7 @@ onMounted(async () => {
         :running="inspect.running.value"
         :fans-running="inspect.fansRunning.value"
         :searching-remote="inspect.searchingRemote.value"
-        :other-busy="crawler.running.value || crawler.syncing.value || crawler.tidsRunning.value || Boolean(writeback.busy.value) || Boolean(snapshots.busy.value) || crossAccount.busy.value"
+        :other-busy="crawler.running.value || crawler.syncing.value || crawler.tidsRunning.value || Boolean(writeback.busy.value) || Boolean(snapshots.busy.value) || crossAccount.busy.value || crossAccount.loadingDiff.value"
         :channel-ok="crawler.channelOk.value"
         :active-mid="inspect.activeMid.value"
         :progress="inspect.progress"
@@ -403,7 +412,7 @@ onMounted(async () => {
       :open="writeback.open.value"
       :loading="writeback.loading.value"
       :busy="writeback.busy.value"
-      :other-busy="crawler.running.value || crawler.syncing.value || crawler.tidsRunning.value || inspect.running.value || inspect.fansRunning.value || inspect.searchingRemote.value || crossAccount.busy.value"
+      :other-busy="crawler.running.value || crawler.syncing.value || crawler.tidsRunning.value || inspect.running.value || inspect.fansRunning.value || inspect.searchingRemote.value || crossAccount.busy.value || crossAccount.loadingDiff.value"
       v-model:confirmed="writeback.confirmed.value"
       :existing-groups="writeback.existingGroups.value"
       :plan="writeback.plan.value"

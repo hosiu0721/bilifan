@@ -10,6 +10,7 @@ import {
   parseCategories,
   PRESETS,
   pruneInvalidAssignments,
+  UNCLASSIFIED,
   type CandidateItem,
 } from '@bilifan/core';
 import { csvCell, type HostEnv } from '../context/host.js';
@@ -283,10 +284,15 @@ export function useClassifier(
 
   async function setManualCategoriesBatch(entries: Array<{ mid: number; category: string }>): Promise<void> {
     if (!entries.length) return;
+    let wrote = 0;
     for (const item of entries) {
-      const next = item.category === '__auto__' ? [] : [item.category];
+      const cat = String(item.category ?? '').trim();
+      if (!cat || UNCLASSIFIED.has(cat)) continue;
+      const next = cat === '__auto__' ? [] : [cat];
       await host.storage.setAssignments(item.mid, next);
+      wrote += 1;
     }
+    if (!wrote) return;
     assignments.value = await host.storage.getAssignments();
     checkStale(assignments.value, parsedCategories.value);
     applyManualOverrides();

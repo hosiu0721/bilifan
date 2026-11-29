@@ -117,6 +117,8 @@ function createMockHost(overrides: {
     setUndoLog: async (entries) => {
       undoLog = entries.map((e) => ({ ...e }));
     },
+    getGroupSnapshots: async () => [],
+    saveGroupSnapshot: async () => {},
     exportBundle: async () => {
       throw new Error('not needed');
     },

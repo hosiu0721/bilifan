@@ -2,10 +2,12 @@
 import { computed } from 'vue';
 import { SCOPES } from '@bilifan/core';
 import type { CrawlConfig, CrawlLogLine } from '../composables/useCrawler.js';
+import ModeExplainCard from './ModeExplainCard.vue';
 
 const props = defineProps<{
   config: CrawlConfig;
   stats: { ups: number; withVideos: number; videos: number; failed: number; noUpload: number; missingTids: number };
+  plannedCount?: number;
   planSummary: string;
   running: boolean;
   syncing: boolean;
@@ -103,14 +105,11 @@ const pct = computed(() => {
           </label>
         </div>
 
-        <label class="bf-check">
-          <input v-model="config.withInfo" type="checkbox" :disabled="anyBusy" />
-          同时抓取粉丝数与发布时间（默认开启，每 UP 多 1 请求）
-        </label>
-        <label class="bf-check">
-          <input v-model="config.withTname" type="checkbox" :disabled="anyBusy" />
-          补齐视频二级分区（较慢，建议优先使用下方「补分区」）
-        </label>
+        <ModeExplainCard
+          :mode="config.mode"
+          :speed="config.speed"
+          :planned-count="plannedCount ?? stats.ups"
+        />
       </div>
 
       <div class="bf-card">

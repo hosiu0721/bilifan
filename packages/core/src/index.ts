@@ -1,5 +1,6 @@
 export * from './retry-policy.js';
 export * from './dict.js';
+export * from './tid-map.js';
 export * from './wbi.js';
 export * from './limiter.js';
 export * from './bili-api.js';
@@ -11,6 +12,7 @@ export * from './classify.js';
 export * from './tagpool.js';
 export * from './portable.js';
 export * from './writeback-flow.js';
+export * from './group-snapshot.js';
 export * from './fill-up.js';
 export * from './fetch-up.js';
 export * from './llm-assist.js';

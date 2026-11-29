@@ -14,6 +14,13 @@ import {
 } from '@bilifan/core';
 import { csvCell, type HostEnv } from '../context/host.js';
 
+export type ClassifyScope = 'all' | 'unclassified' | 'orig-group' | 'selected';
+
+export interface RunClassifyOptions {
+  silent?: boolean;
+  selectedMids?: ReadonlySet<number>;
+}
+
 export function formatCategoriesText(cats: ReadonlyArray<CategoryDef>): string {
   return cats
     .map((c) => {
@@ -32,6 +39,8 @@ export function useClassifier(
   const threshold = ref(0.3);
   const multi = ref(true);
   const goneMode = ref<'group' | 'last'>('group');
+  const classifyScope = ref<ClassifyScope>('all');
+  const scopeOrigTag = ref<number>(0);
   const candidates = ref<CandidateItem[]>([]);
   const selectedGroups = ref<string[]>([]);
   const keepBase = ref(true);
@@ -140,7 +149,7 @@ export function useClassifier(
     groups.value = groupResults(mapped, { goneMode: goneMode.value });
   }
 
-  async function runClassify({ silent = false }: { silent?: boolean } = {}): Promise<boolean> {
+  async function runClassify({ silent = false, selectedMids }: RunClassifyOptions = {}): Promise<boolean> {
     const cats = parsedCategories.value;
     if (!cats.length) {
       if (!silent) notify('请先填写或选择至少一个分类标准', 'warn');
@@ -155,11 +164,43 @@ export function useClassifier(
       if (!silent) notify('暂无 UP 数据，请先抓取或导入数据包', 'warn');
       return false;
     }
-    const raw = classifyAll(upsWithVideos, cats, { threshold: threshold.value, multi: multi.value });
+
+    const prevMap = new Map(baseResults.map((r) => [r.mid, r]));
+    let targetUps = upsWithVideos;
+    if (classifyScope.value === 'selected') {
+      const picked = selectedMids ?? new Set<number>();
+      targetUps = upsWithVideos.filter((u) => picked.has(u.mid));
+      if (!targetUps.length) {
+        if (!silent) notify('请先在「数据检查」页勾选至少一个要分类的 UP 主', 'warn');
+        return false;
+      }
+    } else if (classifyScope.value === 'unclassified' && prevMap.size > 0) {
+      targetUps = upsWithVideos.filter((u) => {
+        const prev = prevMap.get(u.mid);
+        return !prev || !prev.primary || prev.primary === '未分类' || prev.primary === '未抓到视频';
+      });
+      if (!targetUps.length) {
+        if (!silent) notify('当前已没有待重算的未分类 UP', 'info');
+        return true;
+      }
+    } else if (classifyScope.value === 'orig-group') {
+      const tag = Number(scopeOrigTag.value);
+      targetUps = upsWithVideos.filter((u) =>
+        tag === -10 ? Boolean(u.special || u.origTag === -10) : Number(u.origTag) === tag
+      );
+      if (!targetUps.length) {
+        if (!silent) notify('所选原 B 站分组下没有 UP 数据', 'warn');
+        return false;
+      }
+    }
+
+    const raw = classifyAll(targetUps, cats, { threshold: threshold.value, multi: multi.value });
     const infoMap = new Map(
       upsWithVideos.map((u) => [
         u.mid,
         {
+          uname: u.uname,
+          face: normalizeAvatarUrl(u.face),
           videoCount: u.videoCount ?? u.videos.length,
           fans: u.fans ?? null,
           latestAt: u.latestAt ?? 0,
@@ -168,12 +209,12 @@ export function useClassifier(
       ])
     );
 
-    baseResults = raw.map((r) => {
-      const info = infoMap.get(r.mid) ?? { videoCount: 0, fans: null, latestAt: 0, gone: false };
+    const mappedNew = raw.map((r) => {
+      const info = infoMap.get(r.mid) ?? { uname: r.uname, face: '', videoCount: 0, fans: null, latestAt: 0, gone: false };
       const algoCats = [r.primary, ...(r.secondary ?? [])].filter((x): x is string => Boolean(x));
       return {
         ...r,
-        face: normalizeAvatarUrl(r.face),
+        face: normalizeAvatarUrl(r.face || info.face),
         videoCount: info.videoCount,
         fans: info.fans,
         latestAt: info.latestAt,
@@ -184,11 +225,44 @@ export function useClassifier(
       };
     });
 
+    if (classifyScope.value === 'all' || prevMap.size === 0) {
+      baseResults = mappedNew;
+    } else {
+      const newMap = new Map(mappedNew.map((r) => [r.mid, r]));
+      const merged: ClassifyResult[] = [];
+      for (const u of upsWithVideos) {
+        const fresh = newMap.get(u.mid);
+        if (fresh) {
+          merged.push(fresh);
+          continue;
+        }
+        const prev = prevMap.get(u.mid);
+        if (prev) {
+          const info = infoMap.get(u.mid);
+          merged.push(
+            info
+              ? {
+                  ...prev,
+                  uname: info.uname || prev.uname,
+                  face: info.face || prev.face,
+                  videoCount: info.videoCount,
+                  fans: info.fans,
+                  latestAt: info.latestAt,
+                  gone: info.gone,
+                }
+              : prev
+          );
+        }
+      }
+      baseResults = merged;
+    }
+
     assignments.value = await host.storage.getAssignments();
     checkStale(assignments.value, cats);
     applyManualOverrides();
     if (!silent) {
-      notify(`分类完成：${results.value.length} 个 UP → ${groups.value.length} 个分组`, 'ok');
+      const scopeHint = classifyScope.value === 'all' ? '' : `（局部重算 ${mappedNew.length} 人）`;
+      notify(`分类完成${scopeHint}：${results.value.length} 个 UP → ${groups.value.length} 个分组`, 'ok');
     }
     return true;
   }
@@ -231,6 +305,8 @@ export function useClassifier(
     threshold,
     multi,
     goneMode,
+    classifyScope,
+    scopeOrigTag,
     candidates,
     selectedGroups,
     keepBase,
@@ -252,5 +328,8 @@ export function useClassifier(
     setManualCategory,
     exportResultsJson,
     exportResultsCsv,
+    resetBase: () => {
+      baseResults = [];
+    },
   };
 }

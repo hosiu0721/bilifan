@@ -2,6 +2,7 @@ import type {
   AccountInfo,
   CategoryDef,
   FollowingsMeta,
+  GroupSnapshot,
   MergeStats,
   PortableBundle,
   RawFollowing,
@@ -39,6 +40,8 @@ export interface StoragePort {
   pruneAssignments(validCategories: CategoryDef[]): Promise<{ pruned: number; staleNames: string[] }>;
   getUndoLog(): Promise<UndoEntry[]>;
   setUndoLog(entries: UndoEntry[]): Promise<void>;
+  getGroupSnapshots(): Promise<GroupSnapshot[]>;
+  saveGroupSnapshot(snap: GroupSnapshot): Promise<void>;
   exportBundle(source: string): Promise<PortableBundle>;
   importBundle(bundle: PortableBundle, mode: 'merge' | 'replace'): Promise<MergeStats>;
   clearAll(): Promise<void>;

@@ -61,6 +61,7 @@ export function createUpFetcher(
     const byBvid = new Map<string, VideoItem>();
     const note = (message: string, extra: Partial<FetchErrorItem> = {}) => errors.push({ message, ...extra });
     const outOfTime = (reserve = 0) => now() - startedAt + reserve > budgetMs;
+    const light = api.lightLimiter ?? api.limiter;
 
     const fetchFansBestEffort = async (): Promise<number | null> => {
       const cached = api.fans?.get(String(mid));
@@ -70,7 +71,7 @@ export function createUpFetcher(
       }
       try {
         const stat = await runWithTimeout(
-          api.limiter,
+          light,
           (signal) => api.relationStat(mid, { signal }),
           TAG_TIMEOUT
         );
@@ -192,7 +193,7 @@ export function createUpFetcher(
           let counted = false;
           try {
             const tags = await runWithTimeout<string[] | typeof SKIPPED>(
-              api.limiter,
+              light,
               async (signal) => {
                 if (stopTags || outOfTime(1500)) return SKIPPED;
                 try {
@@ -242,8 +243,8 @@ export function createUpFetcher(
           if (stopTname || outOfTime(1500)) return;
           let counted = false;
           try {
-            const info = await runWithTimeout<{ tname: string } | typeof SKIPPED>(
-              api.limiter,
+            const info = await runWithTimeout<{ tname: string; tnameV2?: string } | typeof SKIPPED>(
+              light,
               async (signal) => {
                 if (stopTname || outOfTime(1500)) return SKIPPED;
                 try {
@@ -260,7 +261,8 @@ export function createUpFetcher(
               TAG_TIMEOUT
             );
             if (info === SKIPPED) return;
-            if (info.tname) v.tname = info.tname;
+            const resolvedTname = info.tnameV2 || info.tname;
+            if (resolvedTname) v.tname = resolvedTname;
           } catch (e) {
             const err = e as { code?: number };
             if (!counted) {

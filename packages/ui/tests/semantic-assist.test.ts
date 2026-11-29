@@ -47,6 +47,8 @@ function createFakeStorage(): { storage: StoragePort; assignments: Record<string
     pruneAssignments: async () => ({ pruned: 0, staleNames: [] }),
     getUndoLog: async () => [],
     setUndoLog: async () => {},
+    getGroupSnapshots: async () => [],
+    saveGroupSnapshot: async () => {},
     exportBundle: async (source) =>
       buildBundle({
         account: { mid: 1, uname: 'tester', face: '' },

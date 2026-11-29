@@ -267,3 +267,18 @@ export interface MergeStats {
   prunedAssignments?: number;
   staleAssignmentNames?: string[];
 }
+
+export interface GroupSnapshotMember {
+  mid: number;
+  uname: string;
+  origTag: number;
+  special: boolean;
+}
+
+export interface GroupSnapshot {
+  schema: 'bilifan-group-snapshot/1';
+  createdAt: string;
+  me: AccountInfo | null;
+  groups: BiliRelationTag[];
+  members: GroupSnapshotMember[];
+}

@@ -9,6 +9,7 @@ const props = defineProps<{
   groups: ClassifyGroup[];
   categories: CategoryDef[];
   ups?: UpSummary[];
+  excludedMids?: Set<number>;
   goneMode: 'group' | 'last';
   notify: (msg: string, level?: 'info' | 'ok' | 'warn' | 'err') => void;
 }>();
@@ -16,6 +17,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:goneMode': [v: 'group' | 'last'];
   changeCategory: [mid: number, category: string];
+  toggleWriteback: [mid: number];
+  batchWriteback: [mids: number[], include: boolean];
   openSpace: [mid: number];
   openVideo: [bvid: string];
   exportJson: [];
@@ -115,6 +118,22 @@ const filtered = computed(() => {
           </select>
           <button type="button" class="bf-btn bf-btn-ghost" @click="emit('exportJson')">导出 JSON</button>
           <button type="button" class="bf-btn bf-btn-ghost" @click="emit('exportCsv')">导出 CSV</button>
+          <button
+            type="button"
+            class="bf-btn bf-btn-ghost"
+            :disabled="filtered.length === 0"
+            @click="emit('batchWriteback', filtered.map((r) => r.mid), true)"
+          >
+            当前筛选全选写回
+          </button>
+          <button
+            type="button"
+            class="bf-btn bf-btn-ghost"
+            :disabled="filtered.length === 0"
+            @click="emit('batchWriteback', filtered.map((r) => r.mid), false)"
+          >
+            当前筛选取消写回
+          </button>
           <button type="button" class="bf-btn bf-btn-primary" @click="emit('openWriteback')">写回 B 站分组</button>
         </div>
 
@@ -130,7 +149,9 @@ const filtered = computed(() => {
           :items="filtered"
           :categories="categories"
           :ups="ups"
+          :excluded-mids="excludedMids"
           @change-category="(mid, cat) => emit('changeCategory', mid, cat)"
+          @toggle-writeback="(mid) => emit('toggleWriteback', mid)"
           @open-space="(mid) => emit('openSpace', mid)"
           @open-video="(bvid) => emit('openVideo', bvid)"
         />

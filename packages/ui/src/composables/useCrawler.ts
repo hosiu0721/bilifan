@@ -36,6 +36,16 @@ export const SPEED_GAP: Record<CrawlConfig['speed'], { gapMs: number; interval: 
   fast: { gapMs: 0, interval: 180, concurrency: 3 },
 };
 
+export function jitterMs(baseMs: number, ratio = 0.3): number {
+  if (baseMs <= 0) return 0;
+  const delta = (Math.random() * 2 - 1) * ratio * baseMs;
+  return Math.max(0, Math.round(baseMs + delta));
+}
+
+export function batchRestMs(): number {
+  return 2500 + Math.round(Math.random() * 2000);
+}
+
 export function useCrawler(
   host: HostEnv,
   notify: (msg: string, level?: 'info' | 'ok' | 'warn' | 'err') => void,
@@ -335,8 +345,13 @@ export function useCrawler(
         }
         progress.done += 1;
         if (progress.done % 5 === 0) await refreshLocal();
-        if (!stopFlag.value && speedCfg.gapMs > 0) {
-          if (!(await waitAbortable(speedCfg.gapMs))) break;
+        if (!stopFlag.value && planned.items.length > 30 && progress.done % 25 === 0 && progress.done < planned.items.length) {
+          const rest = batchRestMs();
+          progress.phase = `已处理 ${progress.done} 个 UP，短歇 ${(rest / 1000).toFixed(1)}s 防风控…`;
+          addLog(progress.phase, 'info');
+          if (!(await waitAbortable(rest))) break;
+        } else if (!stopFlag.value && speedCfg.gapMs > 0) {
+          if (!(await waitAbortable(jitterMs(speedCfg.gapMs, 0.3)))) break;
         }
       }
 

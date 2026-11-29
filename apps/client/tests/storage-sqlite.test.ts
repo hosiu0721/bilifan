@@ -131,6 +131,21 @@ describe('storage-sqlite (real node:sqlite DatabaseSync)', () => {
       expect(await s2.getCategories()).toEqual([]);
       expect(await s2.getAssignments()).toEqual({});
       expect(await s2.getAccount()).toBeNull();
+      expect(await s2.getGroupSnapshots()).toEqual([]);
+
+      // M6-1：saveGroupSnapshot 仅保留最近 10 份并在 clearAll 后清空
+      for (let i = 1; i <= 12; i++) {
+        await s2.saveGroupSnapshot({
+          schema: 'bilifan-group-snapshot/1',
+          createdAt: `2026-11-29T00:00:${String(i).padStart(2, '0')}Z`,
+          me: { mid: 9, uname: '导出者', face: '' },
+          groups: [{ tagid: 100, name: '游戏', count: i }],
+          members: [{ mid: 301, uname: '双标记UP', origTag: 100, special: true }],
+        });
+      }
+      const savedSnaps = await s2.getGroupSnapshots();
+      expect(savedSnaps).toHaveLength(10);
+      expect(savedSnaps[0]?.createdAt).toBe('2026-11-29T00:00:12Z');
     } finally {
       c1();
       c2();

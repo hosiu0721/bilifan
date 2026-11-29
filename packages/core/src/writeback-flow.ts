@@ -23,8 +23,9 @@ export interface WritebackRowInput {
 
 export interface RunWritebackDeps {
   createGroup: (name: string) => Promise<{ tagid: number }>;
-  setGroup: (fids: number[], tagid: number) => Promise<unknown>;
+  setGroup(fids: number[], tagid: number | string | number[]): Promise<unknown>;
   getOrigTag: (mid: number) => number;
+  isSpecial?: (mid: number) => boolean;
   sleep: (ms: number) => Promise<void>;
   onLog?: (msg: string, level?: 'ok' | 'err' | 'info' | 'warn') => void;
   chunkFn?: <T>(arr: readonly T[], size?: number) => T[][];
@@ -53,6 +54,7 @@ export async function runWriteback(
     createGroup,
     setGroup,
     getOrigTag,
+    isSpecial,
     sleep,
     onLog,
     chunkFn = chunk,
@@ -95,12 +97,24 @@ export async function runWriteback(
 
       stage = 'move';
       const batches = chunkFn<number>(row.fids ?? []);
+      const keepSpecial = typeof isSpecial === 'function' && Number(tagid) > 0;
       for (let i = 0; i < batches.length; i++) {
         const batch = batches[i]!;
-        await callOnce(() => setGroup(batch, tagid!));
+        const normalFids = keepSpecial ? batch.filter((fid) => !isSpecial(fid)) : batch;
+        const specialFids = keepSpecial ? batch.filter((fid) => isSpecial(fid)) : [];
 
-        for (const fid of batch) undo.push({ fid, tagid: getOrigTag(fid) ?? 0 });
-        moved += batch.length;
+        if (normalFids.length) {
+          await callOnce(() => setGroup(normalFids, tagid!));
+          for (const fid of normalFids) undo.push({ fid, tagid: getOrigTag(fid) ?? 0 });
+          moved += normalFids.length;
+        }
+        if (specialFids.length) {
+          if (normalFids.length) await sleep(Math.min(delayMs, 500));
+          await callOnce(() => setGroup(specialFids, [-10, tagid!]));
+          for (const fid of specialFids) undo.push({ fid, tagid: getOrigTag(fid) ?? 0 });
+          moved += specialFids.length;
+        }
+
         say(`「${row.category}」第 ${i + 1}/${batches.length} 批 · 累计 ${moved} 个`);
 
         if (i < batches.length - 1) await sleep(delayMs);

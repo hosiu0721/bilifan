@@ -42,7 +42,7 @@ export interface ChannelPort {
   followingsSearch(opts: { name: string; pn?: number; ps?: number }): Promise<{ total: number; list: RawFollowing[] }>;
   groups(): Promise<BiliRelationTag[]>;
   createGroup(opts: { name: string }): Promise<{ name: string; tagid: number }>;
-  setGroup(opts: { fids: number[]; tagid: number }): Promise<{ count: number; tagid: number }>;
+  setGroup(opts: { fids: number[]; tagid: number | string | number[] }): Promise<{ count: number; tagid: number | string | number[] }>;
   diag(): Promise<{ steps: DiagStep[]; me: AccountInfo | null }>;
   resetChannel?(): Promise<void>;
   switchChannel?(opts: { mid?: number }): Promise<void>;

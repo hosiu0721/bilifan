@@ -1,6 +1,6 @@
 import type { FetchErrorItem, FillUpResult, NormalizedTarget, TidStat, VideoItem, WorkPlanItem } from '@bilifan/host-contract';
 import type { BiliApi } from './bili-api.js';
-import { runWithTimeout } from './limiter.js';
+import { Limiter, runWithTimeout } from './limiter.js';
 
 /**
  * fill-up.ts — 单 UP 差集补抓（只补缺口：发布时间 / 粉丝数 / 历史热门池 / 标签 / 分区）
@@ -22,6 +22,7 @@ export interface FillUpInput {
 }
 
 export type FillableApi = Pick<BiliApi, 'limiter' | 'videoTags' | 'videoView' | 'relationStat'> & {
+  lightLimiter?: Limiter;
   fans?: Map<string, number>;
   spaceVideosInfo?: BiliApi['spaceVideosInfo'];
   spaceVideos?: BiliApi['spaceVideos'];
@@ -37,6 +38,7 @@ export async function fillUpVideos(
   const startedAt = now();
   const errors: FetchErrorItem[] = [];
   const outOfTime = (reserve = 0) => now() - startedAt + reserve > budgetMs;
+  const light = api.lightLimiter ?? api.limiter;
 
   const videos: VideoItem[] = (up.videos ?? []).map((v) => ({ ...v, tags: [...(v.tags ?? [])] }));
   if (!videos.length && (up.videoCount ?? 0) > 0) {
@@ -79,7 +81,7 @@ export async function fillUpVideos(
   let statFans: number | null = null;
   if (plan.needFans && !api.fans?.has(String(up.mid)) && !outOfTime(2000)) {
     try {
-      const stat = await runWithTimeout(api.limiter, (signal) => api.relationStat(up.mid, { signal }), TAG_TIMEOUT);
+      const stat = await runWithTimeout(light, (signal) => api.relationStat(up.mid, { signal }), TAG_TIMEOUT);
       statFans = stat?.fans ?? null;
       filled.info = true;
     } catch (e) {
@@ -122,7 +124,7 @@ export async function fillUpVideos(
         let counted = false;
         try {
           const tags = await runWithTimeout<string[] | typeof SKIPPED>(
-            api.limiter,
+            light,
             async (signal) => {
               if (stop || outOfTime(1500)) return SKIPPED;
               try {
@@ -162,8 +164,8 @@ export async function fillUpVideos(
         if (stop || outOfTime(1500)) return;
         let counted = false;
         try {
-          const info = await runWithTimeout<{ tname: string } | typeof SKIPPED>(
-            api.limiter,
+          const info = await runWithTimeout<{ tname: string; tnameV2?: string } | typeof SKIPPED>(
+            light,
             async (signal) => {
               if (stop || outOfTime(1500)) return SKIPPED;
               try {
@@ -180,8 +182,9 @@ export async function fillUpVideos(
             TAG_TIMEOUT
           );
           if (info === SKIPPED) return;
-          if (info.tname) {
-            v.tname = info.tname;
+          const resolvedTname = info.tnameV2 || info.tname;
+          if (resolvedTname) {
+            v.tname = resolvedTname;
             filled.tname += 1;
           }
         } catch (e) {

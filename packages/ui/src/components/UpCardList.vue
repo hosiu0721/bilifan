@@ -10,11 +10,13 @@ const props = defineProps<{
   items: ClassifyResult[];
   categories: CategoryDef[];
   ups?: UpSummary[];
+  excludedMids?: Set<number>;
   loadVideos?: (mid: number) => Promise<VideoItem[]>;
 }>();
 
 const emit = defineEmits<{
   changeCategory: [mid: number, category: string];
+  toggleWriteback: [mid: number];
   openSpace: [mid: number];
   openVideo: [bvid: string];
 }>();
@@ -147,6 +149,14 @@ function fmtFans(n: number | null | undefined): string {
         <div class="bf-up-foot">
           <span class="bf-muted bf-num">视频 {{ item.videoCount ?? 0 }} · 粉丝 {{ fmtFans(item.fans) }}</span>
           <div class="bf-actions-inline">
+            <label class="bf-wb-check">
+              <input
+                type="checkbox"
+                :checked="!(excludedMids?.has(item.mid) ?? false)"
+                @change="emit('toggleWriteback', item.mid)"
+              />
+              <span>参与写回</span>
+            </label>
             <button
               v-if="(item.videoCount ?? 0) > 0"
               type="button"

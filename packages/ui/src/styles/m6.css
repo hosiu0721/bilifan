@@ -1,0 +1,40 @@
+/* m6.css — 阶段 M6-1 新增抓取说明卡、部分分类勾选、卡片写回勾选、两级抽屉与分组备份栏样式 */
+
+.bf-mode-explain { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--bf-border); border-radius: 6px; background: var(--bf-bg); display: flex; flex-direction: column; gap: 8px; }
+.bf-mode-explain.is-compact { margin-top: 8px; padding: 8px 10px; }
+.bf-mode-explain-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; }
+.bf-mode-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.bf-mode-item { padding: 8px 10px; border: 1px solid var(--bf-border); border-radius: 6px; background: var(--bf-surface); display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.bf-mode-item.is-active { border-color: var(--bf-accent); background: #f0f9ff; }
+.bf-mode-title { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px; }
+
+.bf-inspect-sel-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid #f1f2f4; }
+.bf-inspect-id-wrap { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.bf-row-check { width: 16px; height: 16px; accent-color: var(--bf-accent); cursor: pointer; flex-shrink: 0; }
+
+.bf-scope-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px; padding: 10px 12px; border: 1px solid var(--bf-border); border-radius: 6px; background: var(--bf-bg); }
+.bf-scope-bar select { min-height: 34px; padding: 0 10px; border: 1px solid var(--bf-border); border-radius: 6px; background: #fff; color: var(--bf-text); font: inherit; }
+
+.bf-wb-check { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--bf-text); cursor: pointer; white-space: nowrap; flex-shrink: 0; }
+.bf-wb-check input { width: 15px; height: 15px; accent-color: var(--bf-accent); cursor: pointer; }
+.bf-up-foot .bf-actions-inline { flex-wrap: wrap; }
+.bf-map-left .bf-actions-inline { flex-wrap: wrap; }
+.bf-map-left .bf-muted { white-space: nowrap; }
+
+.bf-snap-bar { padding: 10px 12px; border: 1px solid var(--bf-border); border-radius: 6px; background: var(--bf-bg); margin-bottom: 12px; display: flex; flex-direction: column; gap: 8px; }
+.bf-snap-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; }
+.bf-snap-history { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.bf-snap-select { flex: 1 1 200px; min-height: 32px; padding: 0 8px; border: 1px solid var(--bf-border); border-radius: 6px; background: #fff; font: inherit; font-size: 12px; }
+.bf-snap-log { max-height: 120px; margin-top: 4px; }
+
+.bf-map-block { border: 1px solid var(--bf-border); border-radius: 6px; background: var(--bf-surface); overflow: hidden; }
+.bf-map-block.is-invalid { border-color: var(--bf-err); }
+.bf-map-block .bf-map-row { border: none; border-radius: 0; }
+.bf-map-title-row { display: flex; align-items: center; gap: 8px; }
+.bf-map-members { padding: 8px 12px; border-top: 1px solid #f1f2f4; background: var(--bf-bg); display: flex; flex-wrap: wrap; gap: 6px 12px; max-height: 180px; overflow: auto; }
+.bf-member-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; cursor: pointer; }
+.bf-member-chip input { accent-color: var(--bf-accent); cursor: pointer; }
+
+@media (max-width: 767px) {
+  .bf-mode-grid { grid-template-columns: 1fr; }
+}

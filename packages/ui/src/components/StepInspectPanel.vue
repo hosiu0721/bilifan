@@ -5,6 +5,7 @@ import { HOST_KEY } from '../context/host.js';
 import type { CrawlConfig } from '../composables/useCrawler.js';
 import type { InspectFilter } from '../composables/useInspectActions.js';
 import { useExpandedVideos } from '../composables/useExpandedVideos.js';
+import ModeExplainCard from './ModeExplainCard.vue';
 import UpIdentity from './UpIdentity.vue';
 import UpVideoTable from './UpVideoTable.vue';
 
@@ -14,6 +15,7 @@ const props = defineProps<{
   filteredUps: UpSummary[];
   filter: InspectFilter;
   searchQuery: string;
+  selectedMids?: Set<number>;
   counts: {
     all: number;
     videos: number;
@@ -39,6 +41,10 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:filter': [v: InspectFilter];
   'update:searchQuery': [v: string];
+  toggleSelect: [mid: number];
+  selectFiltered: [];
+  clearSelected: [];
+  classifySelected: [];
   refetchOne: [up: UpSummary];
   refetchFiltered: [];
   fillMissingFans: [];
@@ -60,6 +66,7 @@ const { expanded, loadingMids, videosMap, toggle: toggleExpand } = useExpandedVi
 
 const anyBusy = computed(() => props.running || props.fansRunning || props.searchingRemote || props.otherBusy);
 const selfRunning = computed(() => props.running || props.fansRunning);
+const pickedSet = computed(() => props.selectedMids ?? new Set<number>());
 
 const totalPages = computed(() => Math.max(1, Math.ceil(props.filteredUps.length / PAGE_SIZE)));
 const visibleUps = computed(() => {
@@ -190,6 +197,28 @@ function statusLabel(u: UpSummary): { text: string; cls: string } {
 
           <button v-if="selfRunning" type="button" class="bf-btn bf-btn-danger" @click="emit('stop')">停止</button>
         </div>
+
+        <ModeExplainCard :mode="config.mode" :speed="config.speed" :planned-count="filteredUps.length" compact />
+
+        <div class="bf-inspect-sel-bar">
+          <div class="bf-actions-inline">
+            <button type="button" class="bf-btn bf-btn-xs" :disabled="filteredUps.length === 0" @click="emit('selectFiltered')">
+              全选当前筛选
+            </button>
+            <button type="button" class="bf-btn bf-btn-ghost bf-btn-xs" :disabled="pickedSet.size === 0" @click="emit('clearSelected')">
+              清空勾选
+            </button>
+            <span class="bf-muted bf-num">已选 {{ pickedSet.size }} 人</span>
+          </div>
+          <button
+            type="button"
+            class="bf-btn bf-btn-xs bf-btn-primary"
+            :disabled="pickedSet.size === 0"
+            @click="emit('classifySelected')"
+          >
+            仅对所选 {{ pickedSet.size }} 人去分类 →
+          </button>
+        </div>
       </div>
 
       <div v-if="selfRunning || progress.total > 0" class="bf-inspect-progress">
@@ -205,14 +234,23 @@ function statusLabel(u: UpSummary): { text: string; cls: string } {
     <div v-else class="bf-inspect-list">
       <div v-for="up in visibleUps" :key="up.mid" class="bf-inspect-row" :data-mid="up.mid">
         <div class="bf-inspect-row-main">
-          <UpIdentity
-            :mid="up.mid"
-            :uname="up.uname"
-            :face="up.face"
-            :special="Boolean(up.special || up.origTag === -10)"
-            size="sm"
-            @open-space="emit('openSpace', $event)"
-          />
+          <div class="bf-inspect-id-wrap">
+            <input
+              type="checkbox"
+              class="bf-row-check"
+              :checked="pickedSet.has(up.mid)"
+              :aria-label="`选择 ${up.uname}`"
+              @change="emit('toggleSelect', up.mid)"
+            />
+            <UpIdentity
+              :mid="up.mid"
+              :uname="up.uname"
+              :face="up.face"
+              :special="Boolean(up.special || up.origTag === -10)"
+              size="sm"
+              @open-space="emit('openSpace', $event)"
+            />
+          </div>
 
           <div class="bf-inspect-row-stats">
             <span class="bf-badge" :class="statusLabel(up).cls">{{ statusLabel(up).text }}</span>

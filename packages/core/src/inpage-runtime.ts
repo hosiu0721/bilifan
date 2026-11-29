@@ -109,7 +109,7 @@ export function createInpageDispatcher({
   function getApi(): BiliApi {
     if (!api) {
       api = new BiliApi({ getCookie, fetchImpl, log });
-      api.limiter.setOptions({ interval: defaultInterval, concurrency: defaultConcurrency });
+      api.configureLimiters({ interval: defaultInterval, concurrency: defaultConcurrency });
       fetchUp = createUpFetcher(api);
     }
     return api;
@@ -133,7 +133,7 @@ export function createInpageDispatcher({
 
     config: ({ interval, concurrency }) => {
       const a = getApi();
-      a.limiter.setOptions({
+      a.configureLimiters({
         interval: Number(interval) || defaultInterval,
         concurrency: Math.min(6, Math.max(1, Number(concurrency) || defaultConcurrency)),
       });
@@ -187,7 +187,7 @@ export function createInpageDispatcher({
 
     upFans: async ({ mid }) => {
       const a = getApi();
-      const res = await runWithTimeout(a.limiter, (signal) => a.relationStat(Number(mid), { signal }), 10000);
+      const res = await runWithTimeout(a.lightLimiter, (signal) => a.relationStat(Number(mid), { signal }), 10000);
       return { mid: Number(mid), fans: res.fans };
     },
 
@@ -237,8 +237,13 @@ export function createInpageDispatcher({
     setGroup: async ({ fids, tagid }) => {
       const a = getApi();
       const list = Array.isArray(fids) ? (fids as number[]) : [];
-      await a.setUsersGroup(list, Number(tagid));
-      return { count: list.length, tagid: Number(tagid) };
+      const targetTag = Array.isArray(tagid)
+        ? tagid.map((x) => Number(x)).filter((n) => Number.isFinite(n)).join(',')
+        : typeof tagid === 'string'
+          ? tagid.trim()
+          : Number(tagid);
+      await a.setUsersGroup(list, targetTag);
+      return { count: list.length, tagid: Array.isArray(tagid) ? targetTag : (tagid as number | string) };
     },
 
     diag: async () => {

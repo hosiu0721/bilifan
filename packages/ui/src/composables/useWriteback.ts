@@ -1,7 +1,13 @@
 import { computed, ref } from 'vue';
-import type { BiliRelationTag, ClassifyGroup, ClassifyResult, UndoEntry, UpSummary, WritePlan } from '@bilifan/host-contract';
-import { buildWritePlan, countUndoable, finalize, pruneUndoLog, runUndo, runWriteback, sleep } from '@bilifan/core';
+import type { BiliRelationTag, ClassifyGroup, ClassifyResult, UndoEntry, UpSummary, WritePlan, WritePlanRow } from '@bilifan/host-contract';
+import { UNCLASSIFIED, buildWritePlan, countUndoable, finalize, pruneUndoLog, runUndo, runWriteback, sleep } from '@bilifan/core';
 import type { HostEnv } from '../context/host.js';
+
+export interface DrawerMemberItem {
+  mid: number;
+  uname: string;
+  special: boolean;
+}
 
 function isSameUndoLog(a: readonly UndoEntry[], b: readonly UndoEntry[]): boolean {
   if (a.length !== b.length) return false;
@@ -22,10 +28,46 @@ export function useWriteback(
   const existingGroups = ref<BiliRelationTag[]>([]);
   const plan = ref<WritePlan | null>(null);
   const specialMids = ref<Set<number>>(new Set());
+  const excludedMids = ref<Set<number>>(new Set());
+  const rowMembersMap = ref<Record<string, DrawerMemberItem[]>>({});
+  const rowCheckedMap = ref<Record<string, Set<number>>>({});
+  const rowPreferredTarget = ref<Record<string, string>>({});
   const undoCount = ref(0);
   const undoSpecial = ref(0);
   const logLines = ref<string[]>([]);
   let undoRev = 0;
+
+  function rebuildPlanFromSelection(rows: WritePlanRow[]): void {
+    const nextRows = rows.map((r) => {
+      const allMembers = rowMembersMap.value[r.category];
+      const checkedSet = rowCheckedMap.value[r.category];
+      if (!allMembers || !checkedSet) return { ...r };
+      const fids = allMembers.filter((m) => checkedSet.has(m.mid)).map((m) => m.mid);
+      const skip = r.skip || fids.length === 0;
+      return { ...r, fids, count: fids.length, skip };
+    });
+    plan.value = finalize(nextRows, existingGroups.value);
+  }
+
+  function toggleWritebackMid(mid: number): void {
+    const next = new Set(excludedMids.value);
+    if (next.has(mid)) next.delete(mid);
+    else next.add(mid);
+    excludedMids.value = next;
+  }
+
+  function setWritebackMids(mids: ReadonlyArray<number>, include: boolean): void {
+    const next = new Set(excludedMids.value);
+    for (const mid of mids) {
+      if (include) next.delete(mid);
+      else next.add(mid);
+    }
+    excludedMids.value = next;
+  }
+
+  function clearExcluded(): void {
+    excludedMids.value = new Set();
+  }
 
   const activeSpecialCount = computed(() => {
     if (!plan.value) return 0;
@@ -59,8 +101,27 @@ export function useWriteback(
       const existing = await host.channel.groups();
       existingGroups.value = existing;
       const primaryOf = new Map(results.map((r) => [Number(r.mid), r.primary ?? '未分类']));
-      plan.value = buildWritePlan(groups, existing, null, { primaryOf });
-      specialMids.value = new Set(ups.filter((u) => u.special || u.origTag === -10).map((u) => u.mid));
+      const nameMap = new Map(results.map((r) => [Number(r.mid), r.uname || String(r.mid)]));
+      const specSet = new Set(ups.filter((u) => u.special || u.origTag === -10).map((u) => u.mid));
+      specialMids.value = specSet;
+
+      const basePlan = buildWritePlan(groups, existing, null, { primaryOf });
+      const membersRec: Record<string, DrawerMemberItem[]> = {};
+      const checkedRec: Record<string, Set<number>> = {};
+      const prefRec: Record<string, string> = {};
+      for (const row of basePlan.rows) {
+        membersRec[row.category] = row.fids.map((mid) => ({
+          mid,
+          uname: nameMap.get(mid) ?? String(mid),
+          special: specSet.has(mid),
+        }));
+        checkedRec[row.category] = new Set(row.fids.filter((mid) => !excludedMids.value.has(mid)));
+        prefRec[row.category] = row.target !== 'skip' ? row.target : 'new';
+      }
+      rowMembersMap.value = membersRec;
+      rowCheckedMap.value = checkedRec;
+      rowPreferredTarget.value = prefRec;
+      rebuildPlanFromSelection(basePlan.rows);
       await refreshUndoCount();
     } catch (e) {
       notify(`加载 B 站分组失败：${(e as Error).message}`, 'err');
@@ -72,16 +133,88 @@ export function useWriteback(
 
   function updateRowTarget(category: string, value: string): void {
     if (!plan.value) return;
+    if (value !== 'skip') {
+      rowPreferredTarget.value = { ...rowPreferredTarget.value, [category]: value };
+      if ((rowCheckedMap.value[category]?.size ?? 0) === 0 && (rowMembersMap.value[category]?.length ?? 0) > 0) {
+        rowCheckedMap.value = {
+          ...rowCheckedMap.value,
+          [category]: new Set(rowMembersMap.value[category]!.map((m) => m.mid)),
+        };
+      }
+    }
     const nextRows = plan.value.rows.map((r) => {
       if (r.category !== category) return { ...r };
       if (value === 'skip') return { ...r, skip: true, target: 'skip' };
       return { ...r, skip: false, target: value };
     });
-    plan.value = finalize(nextRows, existingGroups.value);
+    rebuildPlanFromSelection(nextRows);
   }
 
-  async function executeWriteback(ups: UpSummary[]): Promise<void> {
+  function toggleRowChecked(category: string, checked: boolean): void {
+    if (!plan.value) return;
+    if (checked && (rowCheckedMap.value[category]?.size ?? 0) === 0 && (rowMembersMap.value[category]?.length ?? 0) > 0) {
+      rowCheckedMap.value = {
+        ...rowCheckedMap.value,
+        [category]: new Set(rowMembersMap.value[category]!.map((m) => m.mid)),
+      };
+    }
+    const nextRows = plan.value.rows.map((r) => {
+      if (r.category !== category) return { ...r };
+      if (!checked) return { ...r, skip: true };
+      const target = r.target === 'skip' ? (rowPreferredTarget.value[category] ?? 'new') : r.target;
+      return { ...r, skip: false, target };
+    });
+    rebuildPlanFromSelection(nextRows);
+  }
+
+  function toggleMemberChecked(category: string, mid: number): void {
+    if (!plan.value) return;
+    const cur = new Set(rowCheckedMap.value[category] ?? []);
+    if (cur.has(mid)) cur.delete(mid);
+    else cur.add(mid);
+    rowCheckedMap.value = { ...rowCheckedMap.value, [category]: cur };
+    const nextRows = plan.value.rows.map((r) => {
+      if (r.category !== category) return { ...r };
+      if (cur.size === 0) return { ...r, skip: true };
+      const target = r.target === 'skip' ? (rowPreferredTarget.value[category] ?? 'new') : r.target;
+      return { ...r, skip: false, target };
+    });
+    rebuildPlanFromSelection(nextRows);
+  }
+
+  function selectAllPlan(checked: boolean): void {
+    if (!plan.value) return;
+    const nextChecked: Record<string, Set<number>> = { ...rowCheckedMap.value };
+    const nextRows = plan.value.rows.map((r) => {
+      const members = rowMembersMap.value[r.category] ?? [];
+      if (!checked) {
+        nextChecked[r.category] = new Set();
+        return { ...r, skip: true };
+      }
+      if (UNCLASSIFIED.has(r.category) || !members.length) {
+        return { ...r, skip: true };
+      }
+      nextChecked[r.category] = new Set(members.map((m) => m.mid));
+      const target = r.target === 'skip' ? (rowPreferredTarget.value[r.category] ?? 'new') : r.target;
+      return { ...r, skip: false, target };
+    });
+    rowCheckedMap.value = nextChecked;
+    rebuildPlanFromSelection(nextRows);
+  }
+
+  async function executeWriteback(
+    ups: UpSummary[],
+    opts: { beforeWriteback?: () => Promise<boolean> } = {}
+  ): Promise<void> {
     if (!plan.value || !plan.value.canRun || !confirmed.value || busy.value) return;
+    if (opts.beforeWriteback) {
+      const okSnap = await opts.beforeWriteback();
+      if (!okSnap) {
+        confirmed.value = false;
+        notify('写前线上分组备份失败，为保证安全已中止写回', 'err');
+        return;
+      }
+    }
     busy.value = 'writeback';
     logLines.value = [];
     const origMap = new Map(ups.map((u) => [u.mid, u.origTag ?? 0]));
@@ -90,6 +223,7 @@ export function useWriteback(
         createGroup: (name) => host.channel.createGroup({ name }),
         setGroup: (fids, tagid) => host.channel.setGroup({ fids, tagid }),
         getOrigTag: (mid) => origMap.get(mid) ?? 0,
+        isSpecial: (mid) => specialMids.value.has(mid),
         sleep: (ms) => sleep(ms),
         onLog: (msg) => {
           logLines.value = [...logLines.value, msg];
@@ -175,13 +309,23 @@ export function useWriteback(
     confirmed,
     existingGroups,
     plan,
+    specialMids,
+    excludedMids,
+    rowMembersMap,
+    rowCheckedMap,
     activeSpecialCount,
     undoCount,
     undoSpecial,
     logLines,
+    toggleWritebackMid,
+    setWritebackMids,
+    clearExcluded,
     refreshUndoCount,
     openDrawer,
     updateRowTarget,
+    toggleRowChecked,
+    toggleMemberChecked,
+    selectAllPlan,
     executeWriteback,
     executeUndo,
   };

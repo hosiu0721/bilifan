@@ -2,7 +2,7 @@ import { computed, reactive, ref } from 'vue';
 import type { UpSummary } from '@bilifan/host-contract';
 import { isRiskCode, sleep, TAG_LIMIT_BY_MODE } from '@bilifan/core';
 import type { HostEnv } from '../context/host.js';
-import { SPEED_GAP, type CrawlConfig, type useCrawler } from './useCrawler.js';
+import { SPEED_GAP, batchRestMs, jitterMs, type CrawlConfig, type useCrawler } from './useCrawler.js';
 
 export type InspectFilter = 'all' | 'videos' | 'no-upload' | 'fail' | 'pending' | 'no-fans' | 'special';
 
@@ -34,6 +34,7 @@ export function useInspectActions(
 ) {
   const filter = ref<InspectFilter>('all');
   const searchQuery = ref('');
+  const selectedMids = ref<Set<number>>(new Set());
   const running = ref(false);
   const fansRunning = ref(false);
   const searchingRemote = ref(false);
@@ -204,8 +205,12 @@ export function useInspectActions(
         }
         progress.done += 1;
         if (progress.done % 5 === 0) await crawler.refreshLocal();
-        if (!stopFlag.value && speedCfg.gapMs > 0) {
-          if (!(await waitAbortable(speedCfg.gapMs))) break;
+        if (!stopFlag.value && list.length > 30 && progress.done % 25 === 0 && progress.done < list.length) {
+          const rest = batchRestMs();
+          progress.phase = `已重抓 ${progress.done} 个，短歇 ${(rest / 1000).toFixed(1)}s…`;
+          if (!(await waitAbortable(rest))) break;
+        } else if (!stopFlag.value && speedCfg.gapMs > 0) {
+          if (!(await waitAbortable(jitterMs(speedCfg.gapMs, 0.3)))) break;
         }
       }
       await crawler.refreshLocal();
@@ -267,8 +272,12 @@ export function useInspectActions(
         }
         progress.done += 1;
         if (progress.done % 10 === 0) await crawler.refreshLocal();
-        if (!stopFlag.value) {
-          if (!(await waitAbortable(Math.max(150, speedCfg.gapMs)))) break;
+        if (!stopFlag.value && todo.length > 30 && progress.done % 25 === 0 && progress.done < todo.length) {
+          const rest = batchRestMs();
+          progress.phase = `已补粉丝 ${progress.done} 个，短歇 ${(rest / 1000).toFixed(1)}s…`;
+          if (!(await waitAbortable(rest))) break;
+        } else if (!stopFlag.value) {
+          if (!(await waitAbortable(jitterMs(Math.max(150, speedCfg.gapMs), 0.3)))) break;
         }
       }
       await crawler.refreshLocal();
@@ -313,6 +322,23 @@ export function useInspectActions(
     }
   }
 
+  function toggleSelect(mid: number): void {
+    const next = new Set(selectedMids.value);
+    if (next.has(mid)) next.delete(mid);
+    else next.add(mid);
+    selectedMids.value = next;
+  }
+
+  function selectFiltered(): void {
+    const next = new Set(selectedMids.value);
+    for (const u of filteredUps.value) next.add(u.mid);
+    selectedMids.value = next;
+  }
+
+  function clearSelected(): void {
+    selectedMids.value = new Set();
+  }
+
   function stop(): void {
     stopFlag.value = true;
     runAbort?.abort();
@@ -322,6 +348,7 @@ export function useInspectActions(
   return {
     filter,
     searchQuery,
+    selectedMids,
     running,
     fansRunning,
     searchingRemote,
@@ -330,6 +357,9 @@ export function useInspectActions(
     counts,
     filteredUps,
     estimateRequests: (list: UpSummary[]) => estimateUpRequests(list.length, crawler.config),
+    toggleSelect,
+    selectFiltered,
+    clearSelected,
     refetchOne,
     refetchFiltered,
     fillMissingFans,

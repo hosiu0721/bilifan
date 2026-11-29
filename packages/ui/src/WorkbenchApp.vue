@@ -1,17 +1,17 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
-import type { DiagStep, LegacyStoreInfo } from '@bilifan/host-contract';
-import { validateBundle } from '@bilifan/core';
 import { useHost } from './context/host.js';
 import { useToast } from './composables/useToast.js';
 import { useCrawler } from './composables/useCrawler.js';
 import { useInspectActions } from './composables/useInspectActions.js';
 import { useClassifier } from './composables/useClassifier.js';
 import { useWriteback } from './composables/useWriteback.js';
+import { useGroupSnapshots } from './composables/useGroupSnapshots.js';
+import { useHostActions } from './composables/useHostActions.js';
 import TopStatusBar from './components/TopStatusBar.vue';
 import StepCrawlPanel from './components/StepCrawlPanel.vue';
 import StepInspectPanel from './components/StepInspectPanel.vue';
-import StepCategoryPanel from './components/StepCategoryPanel.vue';
+import StepCategoryPanel, { type OrigGroupOption } from './components/StepCategoryPanel.vue';
 import StepResultPanel from './components/StepResultPanel.vue';
 import WritebackDrawer from './components/WritebackDrawer.vue';
 import DiagModal from './components/DiagModal.vue';
@@ -19,25 +19,33 @@ import DiagModal from './components/DiagModal.vue';
 const host = useHost();
 const { toast, show: notify } = useToast();
 const classifier = useClassifier(host, notify);
+let inspectRef: ReturnType<typeof useInspectActions> | null = null;
 const refreshClassifiedIfPresent = async (): Promise<void> => {
   if (classifier.results.value.length > 0) {
-    await classifier.runClassify({ silent: true });
+    await classifier.runClassify({ silent: true, selectedMids: inspectRef?.selectedMids.value });
   }
 };
 const crawler = useCrawler(
   host,
   notify,
   refreshClassifiedIfPresent,
-  () => inspect.running.value || inspect.fansRunning.value || inspect.searchingRemote.value || Boolean(writeback.busy.value)
+  () =>
+    inspect.running.value ||
+    inspect.fansRunning.value ||
+    inspect.searchingRemote.value ||
+    Boolean(writeback.busy.value) ||
+    Boolean(snapshots.busy.value)
 );
 const inspect = useInspectActions(
   host,
   crawler,
   notify,
   refreshClassifiedIfPresent,
-  () => Boolean(writeback.busy.value)
+  () => Boolean(writeback.busy.value) || Boolean(snapshots.busy.value)
 );
+inspectRef = inspect;
 const writeback = useWriteback(host, notify);
+const snapshots = useGroupSnapshots(host, notify);
 
 const step = ref<1 | 2 | 3 | 4>(1);
 const anyTaskBusy = computed(
@@ -48,9 +56,12 @@ const anyTaskBusy = computed(
     inspect.running.value ||
     inspect.fansRunning.value ||
     inspect.searchingRemote.value ||
-    Boolean(writeback.busy.value)
+    Boolean(writeback.busy.value) ||
+    Boolean(snapshots.busy.value)
 );
 const busyTaskLabel = computed(() => {
+  if (snapshots.busy.value === 'capture') return '正在抓取线上分组备份';
+  if (snapshots.busy.value === 'restore') return '正在复原分组备份';
   if (writeback.busy.value === 'undo') return '正在撤销写回';
   if (writeback.busy.value === 'writeback') return '正在写回分组';
   if (crawler.running.value) return `正在抓取（${crawler.progress.done}/${crawler.progress.total}）`;
@@ -62,6 +73,25 @@ const busyTaskLabel = computed(() => {
   return '';
 });
 
+const origGroupOptions = computed<OrigGroupOption[]>(() => {
+  const counts = new Map<number, number>();
+  let specialCnt = 0;
+  for (const u of crawler.ups.value) {
+    const tag = Number(u.origTag) || 0;
+    counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    if (u.special || tag === -10) specialCnt += 1;
+  }
+  const nameMap = new Map(writeback.existingGroups.value.map((g) => [Number(g.tagid), g.name]));
+  const opts: OrigGroupOption[] = [{ tagid: 0, label: '默认分组 (0)', count: counts.get(0) ?? 0 }];
+  if (specialCnt > 0) opts.push({ tagid: -10, label: '特别关注 (-10)', count: specialCnt });
+  for (const [tagid, count] of counts) {
+    if (tagid <= 0) continue;
+    const name = nameMap.get(tagid);
+    opts.push({ tagid, label: name ? `${name} (${tagid})` : `原分组 ${tagid}`, count });
+  }
+  return opts;
+});
+
 watch(
   [anyTaskBusy, busyTaskLabel],
   ([busy, label]) => {
@@ -70,122 +100,32 @@ watch(
   { immediate: true }
 );
 
-const loginBusy = ref(false);
-const legacyInfo = ref<LegacyStoreInfo | null>(null);
-const legacyImporting = ref(false);
-
-const diagOpen = ref(false);
-const diagLoading = ref(false);
-const diagSteps = ref<DiagStep[]>([]);
-const diagError = ref('');
-
-async function handleLogin(): Promise<void> {
-  if (!host.platform.login) return;
-  if (anyTaskBusy.value) {
-    notify('后台任务正在运行，请先停止后再切换账号', 'warn');
-    return;
-  }
-  loginBusy.value = true;
-  try {
-    const res = await host.platform.login();
-    if (res.loggedIn) {
-      await crawler.checkChannel();
-      notify(res.mid ? `已登录 B 站账号（UID ${res.mid}）` : '已登录 B 站账号', 'ok');
-    } else {
-      notify('登录窗口已关闭，未检测到新登录态', 'info');
-    }
-  } catch (e) {
-    notify(`登录失败：${(e as Error).message}`, 'err');
-  } finally {
-    loginBusy.value = false;
-  }
-}
-
-async function handleImportLegacy(): Promise<void> {
-  if (!host.platform.importLegacyStore) return;
-  if (anyTaskBusy.value) {
-    notify('后台任务正在运行，请先停止后再导入旧版数据', 'warn');
-    return;
-  }
-  legacyImporting.value = true;
-  try {
-    const res = await host.platform.importLegacyStore();
-    if (!res) {
-      notify('未找到可导入的旧版桌面数据', 'warn');
-      return;
-    }
-    const valid = validateBundle(res.bundle);
-    if (!valid.ok) {
-      notify(`旧版数据格式校验失败：${valid.error}`, 'err');
-      return;
-    }
-    const stats = await host.storage.importBundle(res.bundle, 'merge');
-    await crawler.refreshLocal();
-    await classifier.loadSaved();
-    await writeback.refreshUndoCount();
+const {
+  loginBusy,
+  legacyInfo,
+  legacyImporting,
+  diagOpen,
+  diagLoading,
+  diagSteps,
+  diagError,
+  handleLogin,
+  handleImportLegacy,
+  runDiag,
+  handleExportBundle,
+  handleImportBundle,
+  probeLegacyStore,
+} = useHostActions({
+  host,
+  notify,
+  isBusy: () => anyTaskBusy.value,
+  onChannelUpdated: () => crawler.checkChannel(),
+  onBundleImported: async () => {
+    await Promise.all([crawler.refreshLocal(), classifier.loadSaved(), writeback.refreshUndoCount(), snapshots.loadHistory()]);
     if (classifier.parsedCategories.value.length && crawler.stats.value.ups > 0) {
       await classifier.runClassify();
     }
-    legacyInfo.value = null;
-    notify(`已只读导入旧版数据：新增 ${stats.addedUps} 个 UP、更新 ${stats.updatedUps} 个`, 'ok');
-  } catch (e) {
-    notify(`导入旧版数据失败：${(e as Error).message}`, 'err');
-  } finally {
-    legacyImporting.value = false;
-  }
-}
-
-async function runDiag(): Promise<void> {
-  diagOpen.value = true;
-  diagLoading.value = true;
-  diagError.value = '';
-  try {
-    const r = await host.channel.diag();
-    diagSteps.value = r.steps;
-  } catch (e) {
-    diagError.value = (e as Error).message;
-  } finally {
-    diagLoading.value = false;
-  }
-}
-
-async function handleExportBundle(): Promise<void> {
-  try {
-    const bundle = await host.storage.exportBundle(host.platform.capabilities.host);
-    const filename = `bilifan-data-${new Date().toISOString().slice(0, 10)}.json`;
-    const res = await host.platform.saveFile(filename, JSON.stringify(bundle), 'application/json');
-    if (!res.canceled) notify(`已导出 ${bundle.ups.length} 个 UP 的数据包`, 'ok');
-  } catch (e) {
-    notify(`导出失败：${(e as Error).message}`, 'err');
-  }
-}
-
-async function handleImportBundle(): Promise<void> {
-  if (anyTaskBusy.value) {
-    notify('后台任务正在运行，请先停止后再导入数据包', 'warn');
-    return;
-  }
-  try {
-    const picked = await host.platform.openJsonFile();
-    if (picked.canceled || !picked.text) return;
-    const raw = JSON.parse(picked.text);
-    const valid = validateBundle(raw);
-    if (!valid.ok) {
-      notify(valid.error, 'err');
-      return;
-    }
-    const stats = await host.storage.importBundle(raw, 'merge');
-    await crawler.refreshLocal();
-    await classifier.loadSaved();
-    await writeback.refreshUndoCount();
-    if (classifier.parsedCategories.value.length && crawler.stats.value.ups > 0) {
-      await classifier.runClassify();
-    }
-    notify(`导入完成：新增 ${stats.addedUps} 个 UP、更新 ${stats.updatedUps} 个`, 'ok');
-  } catch (e) {
-    notify(`导入失败：${(e as Error).message}`, 'err');
-  }
-}
+  },
+});
 
 async function handleClearCache(): Promise<void> {
   if (anyTaskBusy.value) {
@@ -205,14 +145,27 @@ async function handleClearCache(): Promise<void> {
   classifier.selectedGroups.value = [];
   classifier.results.value = [];
   classifier.groups.value = [];
+  classifier.resetBase();
+  inspect.clearSelected();
+  writeback.clearExcluded();
   step.value = 1;
-  await writeback.refreshUndoCount();
+  await Promise.all([writeback.refreshUndoCount(), snapshots.loadHistory()]);
   notify('本地缓存已清空', 'ok');
 }
 
 async function handleRunClassify(): Promise<void> {
-  const ok = await classifier.runClassify();
+  const ok = await classifier.runClassify({ selectedMids: inspect.selectedMids.value });
   if (ok) step.value = 4;
+}
+
+function handleClassifySelected(): void {
+  classifier.classifyScope.value = 'selected';
+  step.value = 3;
+}
+
+async function handleOpenWriteback(): Promise<void> {
+  await snapshots.loadHistory();
+  await writeback.openDrawer(classifier.groups.value, classifier.results.value, crawler.ups.value);
 }
 
 watch(
@@ -223,16 +176,9 @@ watch(
 );
 
 onMounted(async () => {
-  await Promise.all([crawler.refreshLocal(), classifier.loadSaved()]);
+  await Promise.all([crawler.refreshLocal(), classifier.loadSaved(), snapshots.loadHistory()]);
   crawler.checkChannel();
-  if (host.platform.detectLegacyStore) {
-    host.platform
-      .detectLegacyStore()
-      .then((info) => {
-        legacyInfo.value = info?.found ? info : null;
-      })
-      .catch(() => {});
-  }
+  probeLegacyStore();
 });
 </script>
 
@@ -299,11 +245,12 @@ onMounted(async () => {
         v-show="step === 1"
         :config="crawler.config"
         :stats="crawler.stats.value"
+        :planned-count="crawler.planPreview.value.items.length"
         :plan-summary="crawler.planPreview.value.stats.summary"
         :running="crawler.running.value"
         :syncing="crawler.syncing.value"
         :tids-running="crawler.tidsRunning.value"
-        :other-busy="inspect.running.value || inspect.fansRunning.value || inspect.searchingRemote.value || Boolean(writeback.busy.value)"
+        :other-busy="inspect.running.value || inspect.fansRunning.value || inspect.searchingRemote.value || Boolean(writeback.busy.value) || Boolean(snapshots.busy.value)"
         :dark-overlay="crawler.darkOverlay.value"
         :supports-keep-awake="host.platform.capabilities.supportsKeepAwake"
         :progress="crawler.progress"
@@ -327,11 +274,12 @@ onMounted(async () => {
         :filtered-ups="inspect.filteredUps.value"
         :filter="inspect.filter.value"
         :search-query="inspect.searchQuery.value"
+        :selected-mids="inspect.selectedMids.value"
         :counts="inspect.counts.value"
         :running="inspect.running.value"
         :fans-running="inspect.fansRunning.value"
         :searching-remote="inspect.searchingRemote.value"
-        :other-busy="crawler.running.value || crawler.syncing.value || crawler.tidsRunning.value || Boolean(writeback.busy.value)"
+        :other-busy="crawler.running.value || crawler.syncing.value || crawler.tidsRunning.value || Boolean(writeback.busy.value) || Boolean(snapshots.busy.value)"
         :channel-ok="crawler.channelOk.value"
         :active-mid="inspect.activeMid.value"
         :progress="inspect.progress"
@@ -340,6 +288,10 @@ onMounted(async () => {
         :followings-warning="crawler.followingsWarning.value"
         @update:filter="(v) => (inspect.filter.value = v)"
         @update:search-query="(v) => (inspect.searchQuery.value = v)"
+        @toggle-select="(mid) => inspect.toggleSelect(mid)"
+        @select-filtered="inspect.selectFiltered()"
+        @clear-selected="inspect.clearSelected()"
+        @classify-selected="handleClassifySelected()"
         @refetch-one="(up) => inspect.refetchOne(up)"
         @refetch-filtered="inspect.refetchFiltered()"
         @fill-missing-fans="inspect.fillMissingFans()"
@@ -355,8 +307,12 @@ onMounted(async () => {
         v-model:cat-text="classifier.catText.value"
         v-model:threshold="classifier.threshold.value"
         v-model:multi="classifier.multi.value"
+        v-model:classify-scope="classifier.classifyScope.value"
+        v-model:scope-orig-tag="classifier.scopeOrigTag.value"
         v-model:selected-groups="classifier.selectedGroups.value"
         v-model:keep-base="classifier.keepBase.value"
+        :orig-group-options="origGroupOptions"
+        :selected-inspect-count="inspect.selectedMids.value.size"
         :parsed-categories="classifier.parsedCategories.value"
         :over-len-names="classifier.overLenNames.value"
         :candidates="classifier.candidates.value"
@@ -378,13 +334,16 @@ onMounted(async () => {
         :groups="classifier.groups.value"
         :categories="classifier.parsedCategories.value"
         :ups="crawler.ups.value"
+        :excluded-mids="writeback.excludedMids.value"
         :notify="notify"
         @change-category="(mid, cat) => classifier.setManualCategory(mid, cat)"
+        @toggle-writeback="(mid) => writeback.toggleWritebackMid(mid)"
+        @batch-writeback="(mids, include) => writeback.setWritebackMids(mids, include)"
         @open-space="(mid) => host.platform.openExternal(`https://space.bilibili.com/${mid}`)"
         @open-video="(bvid) => host.platform.openExternal(`https://www.bilibili.com/video/${bvid}`)"
         @export-json="classifier.exportResultsJson()"
         @export-csv="classifier.exportResultsCsv()"
-        @open-writeback="writeback.openDrawer(classifier.groups.value, classifier.results.value, crawler.ups.value)"
+        @open-writeback="handleOpenWriteback()"
       />
     </main>
 
@@ -395,13 +354,24 @@ onMounted(async () => {
       v-model:confirmed="writeback.confirmed.value"
       :existing-groups="writeback.existingGroups.value"
       :plan="writeback.plan.value"
+      :row-members-map="writeback.rowMembersMap.value"
+      :row-checked-map="writeback.rowCheckedMap.value"
+      :snapshots="snapshots.snapshots.value"
+      :snapshot-busy="snapshots.busy.value"
+      :restore-logs="snapshots.restoreLogs.value"
       :active-special-count="writeback.activeSpecialCount.value"
       :undo-count="writeback.undoCount.value"
       :undo-special="writeback.undoSpecial.value"
       :log-lines="writeback.logLines.value"
       @close="writeback.open.value = false"
       @change-target="(cat, val) => writeback.updateRowTarget(cat, val)"
-      @run-writeback="writeback.executeWriteback(crawler.ups.value)"
+      @toggle-row="(cat, checked) => writeback.toggleRowChecked(cat, checked)"
+      @toggle-member="(cat, mid) => writeback.toggleMemberChecked(cat, mid)"
+      @select-all-plan="(checked) => writeback.selectAllPlan(checked)"
+      @export-backup="snapshots.exportOnlineBackup(crawler.ups.value)"
+      @restore-backup="(snap) => snapshots.restoreFromSnapshot(snap)"
+      @import-backup="snapshots.importAndRestoreFile()"
+      @run-writeback="writeback.executeWriteback(crawler.ups.value, { beforeWriteback: async () => Boolean(await snapshots.captureAndSave(crawler.ups.value)) })"
       @run-undo="writeback.executeUndo()"
     />
 

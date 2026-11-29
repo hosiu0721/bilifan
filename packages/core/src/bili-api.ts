@@ -1,6 +1,7 @@
 import type { BiliRelationTag, TidStat, VideoItem } from '@bilifan/host-contract';
 import { md5, MIXIN_KEY_ENC_TAB, getMixinKey, encWbi, signQuery, toQuery } from './wbi.js';
 import { BiliError, sleep, Limiter } from './limiter.js';
+import { resolveVideoTname } from './tid-map.js';
 
 export { md5, MIXIN_KEY_ENC_TAB, getMixinKey, encWbi, signQuery, toQuery, BiliError, sleep, Limiter };
 
@@ -35,6 +36,7 @@ export interface BiliApiOptions {
   getCookie?: (name: string) => string;
   log?: (...args: unknown[]) => void;
   defaultTimeout?: number;
+  jitterRatio?: number;
 }
 
 export interface WbiKeys {
@@ -55,17 +57,30 @@ export class BiliApi {
   readonly log: (...args: unknown[]) => void;
   readonly defaultTimeout: number;
   readonly limiter: Limiter;
+  readonly lightLimiter: Limiter;
 
   private _wbi: WbiKeys | null = null;
   private _wbiAt = 0;
   private _wbiPending: Promise<WbiKeys> | null = null;
 
-  constructor({ fetchImpl, getCookie, log, defaultTimeout }: BiliApiOptions = {}) {
+  constructor({ fetchImpl, getCookie, log, defaultTimeout, jitterRatio = 0.3 }: BiliApiOptions = {}) {
     this.fetch = fetchImpl || ((...a) => globalThis.fetch(...a));
     this.getCookie = getCookie || (() => '');
     this.log = log || (() => {});
     this.defaultTimeout = defaultTimeout ?? 15000;
-    this.limiter = new Limiter();
+    this.limiter = new Limiter({ interval: 300, concurrency: 1, jitterRatio });
+    this.lightLimiter = new Limiter({ interval: 165, concurrency: 3, jitterRatio });
+  }
+
+  /** 双队列分流联动配置：WBI 重接口保并发 ≤ 2，免 WBI 轻接口高并发低间隔 */
+  configureLimiters({ interval, concurrency }: { interval?: number; concurrency?: number } = {}): void {
+    const baseInterval = Math.max(0, Number(interval) || 300);
+    const reqConc = Math.max(1, Number(concurrency) || 1);
+    const wbiConc = reqConc >= 3 ? 2 : 1;
+    const lightConc = reqConc >= 3 ? 4 : reqConc === 2 ? 3 : 2;
+    const lightInterval = Math.max(90, Math.round(baseInterval * 0.55));
+    this.limiter.setOptions({ interval: baseInterval, concurrency: wbiConc });
+    this.lightLimiter.setOptions({ interval: lightInterval, concurrency: lightConc });
   }
 
   get csrf(): string {
@@ -144,6 +159,7 @@ export class BiliApi {
     }: { wbi?: boolean; retry?: number; timeout?: number; signal?: AbortSignal } = {}
   ): Promise<T> {
     let forceWbi = false;
+    const targetLimiter = wbi ? this.limiter : this.lightLimiter;
     for (let attempt = 0; attempt <= retry; attempt++) {
       let url: string;
       if (wbi) {
@@ -153,10 +169,18 @@ export class BiliApi {
       } else {
         url = `${API_HOST}${path}?${toQuery(params)}`;
       }
+      const startedAt = Date.now();
       try {
         const json = await this._raw(url, { timeout, signal });
+        const elapsed = Date.now() - startedAt;
         const code = json.code ?? -999;
-        if (code === 0) return json.data as T;
+        if (code === 0) {
+          targetLimiter.reportOutcome({ ms: elapsed, risk: false });
+          return json.data as T;
+        }
+        if (code === -352 || code === -412 || code === -799 || json.__status === 412) {
+          targetLimiter.reportOutcome({ ms: elapsed, risk: true });
+        }
         if (code === -352 && attempt < retry) {
           forceWbi = true;
           await sleep(400 + attempt * 600, signal);
@@ -292,19 +316,23 @@ export class BiliApi {
       rawCount !== null && rawCount !== undefined && rawCount !== '' && Number.isFinite(Number(rawCount))
         ? Number(rawCount)
         : null;
-    const list: VideoItem[] = vlist.map((v) => ({
-      bvid: String(v.bvid ?? ''),
-      aid: v.aid != null ? Number(v.aid) : undefined,
-      title: String(v.title ?? ''),
-      play: Number(v.play) || 0,
-      pubdate: Number(v.created ?? v.pubdate) || 0,
-      cover: v.pic != null ? String(v.pic) : undefined,
-      tname: String(v.tname || ''),
-      typeid: Number(v.typeid) || 0,
-      source: order === 'click' ? 'hot' : 'recent',
-      tags: [],
-    }));
-    return { list, count, tids: normalizeTlist(data?.list?.tlist) };
+    const tids = normalizeTlist(data?.list?.tlist);
+    const list: VideoItem[] = vlist.map((v) => {
+      const typeid = Number(v.typeid) || 0;
+      return {
+        bvid: String(v.bvid ?? ''),
+        aid: v.aid != null ? Number(v.aid) : undefined,
+        title: String(v.title ?? ''),
+        play: Number(v.play) || 0,
+        pubdate: Number(v.created ?? v.pubdate) || 0,
+        cover: v.pic != null ? String(v.pic) : undefined,
+        tname: resolveVideoTname(typeid, String(v.tname || ''), tids),
+        typeid,
+        source: order === 'click' ? 'hot' : 'recent',
+        tags: [],
+      };
+    });
+    return { list, count, tids };
   }
 
   async videoTags(bvid: string, { signal }: { signal?: AbortSignal } = {}): Promise<string[]> {
@@ -401,10 +429,16 @@ export class BiliApi {
     return tagid;
   }
 
-  async setUsersGroup(fids: Array<number | string> | string, tagid: number | string): Promise<unknown> {
+  async setUsersGroup(
+    fids: Array<number | string> | string,
+    tagid: number | string | Array<number | string>
+  ): Promise<unknown> {
     if (!this.csrf) throw new BiliError(-111, '缺少 bili_jct（CSRF）', '/x/relation/tags/addUsers');
     const list = Array.isArray(fids) ? fids : String(fids).split(',');
     if (list.length > 20) throw new BiliError(-400, '单批最多 20 个用户', '/x/relation/tags/addUsers');
-    return this.post('/x/relation/tags/addUsers', { fids: list.join(','), tagids: String(tagid) });
+    const tagStr = Array.isArray(tagid)
+      ? tagid.map((t) => String(t).trim()).filter(Boolean).join(',')
+      : String(tagid).trim();
+    return this.post('/x/relation/tags/addUsers', { fids: list.join(','), tagids: tagStr });
   }
 }

@@ -3,6 +3,7 @@ import type {
   AccountInfo,
   CategoryDef,
   FollowingsMeta,
+  GroupSnapshot,
   MergeStats,
   PortableBundle,
   RawFollowing,
@@ -279,6 +280,16 @@ export function createDexieStorage(dbName = 'bilifan-v2'): StoragePort {
           await db.undoLogs.bulkAdd(entries.map((e) => ({ fid: e.fid, tagid: e.tagid })));
         }
       });
+    },
+
+    async getGroupSnapshots(): Promise<GroupSnapshot[]> {
+      const list = await getMeta<GroupSnapshot[]>('groupSnapshots');
+      return Array.isArray(list) ? list : [];
+    },
+
+    async saveGroupSnapshot(snap: GroupSnapshot): Promise<void> {
+      const prev = await this.getGroupSnapshots();
+      await setMeta('groupSnapshots', [snap, ...prev].slice(0, 10));
     },
 
     async exportBundle(source: string): Promise<PortableBundle> {

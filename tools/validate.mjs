@@ -143,24 +143,44 @@ const wbApp = stripComments(read('packages/ui/src/WorkbenchApp.vue'));
 const useCrawlerSrc = stripComments(read('packages/ui/src/composables/useCrawler.ts'));
 const useWritebackSrc = stripComments(read('packages/ui/src/composables/useWriteback.ts'));
 const useInspectSrc = stripComments(read('packages/ui/src/composables/useInspectActions.ts'));
+const useSnapSrc = stripComments(read('packages/ui/src/composables/useGroupSnapshots.ts'));
+const useHostActSrc = stripComments(read('packages/ui/src/composables/useHostActions.ts'));
 check(
   wbApp.includes('setBusyState') &&
     !useCrawlerSrc.includes('setBusyState') &&
     !useWritebackSrc.includes('setBusyState') &&
-    !useInspectSrc.includes('setBusyState'),
-  'UI 忙态：仅由 WorkbenchApp.vue 聚合单一处调用 setBusyState（含 useInspectActions 禁调检查）'
+    !useInspectSrc.includes('setBusyState') &&
+    !useSnapSrc.includes('setBusyState') &&
+    !useHostActSrc.includes('setBusyState'),
+  'UI 忙态：仅由 WorkbenchApp.vue 聚合单一处调用 setBusyState（含 useInspectActions / useGroupSnapshots / useHostActions 禁调检查）'
 );
 
-/* ---------------- 5.5 M5 API 纠偏、头像归一化与关注同步稳态护栏 ---------------- */
+/* ---------------- 5.5 M5/M6 护栏（API 双队列、静态分区、分组快照单次无删组） ---------------- */
 const biliApiSrc = stripComments(read('packages/core/src/bili-api.ts'));
 const followSyncSrc = stripComments(read('packages/core/src/followings-sync.ts'));
+const classifySrc = stripComments(read('packages/core/src/classify.ts'));
+const writebackFlowSrc = stripComments(read('packages/core/src/writeback-flow.ts'));
+const groupSnapSrc = stripComments(read('packages/core/src/group-snapshot.ts'));
 const upIdSrc = read('packages/ui/src/components/UpIdentity.vue');
 check(
   biliApiSrc.includes('dm_cover_img_str') &&
     !biliApiSrc.includes('card?.fans') &&
     biliApiSrc.includes('/x/web-interface/view/detail/tag') &&
-    biliApiSrc.includes("tag_type === 'bgm'"),
-  'bili-api.ts：补齐 dm_cover_img_str、删除 card.fans 误读、启用 view/detail/tag 并过滤 bgm'
+    biliApiSrc.includes("tag_type === 'bgm'") &&
+    biliApiSrc.includes('lightLimiter') &&
+    biliApiSrc.includes('resolveVideoTname'),
+  'bili-api.ts：补齐 dm_cover_img_str、删除 card.fans 误读、启用 view/detail/tag、双队列 lightLimiter 与静态分区回填'
+);
+check(
+  classifySrc.includes('tname: 1.8') && classifySrc.includes('resolveVideoTname'),
+  'classify.ts：分区权重下调至 1.8 并支持存量数据静态分区解析'
+);
+check(
+  writebackFlowSrc.includes('callOnce') &&
+    groupSnapSrc.includes('callOnce') &&
+    !/\/x\/relation\/tag\/del/i.test(groupSnapSrc) &&
+    !/deleteGroup/i.test(groupSnapSrc),
+  'writeback-flow.ts & group-snapshot.ts：写命令保持 callOnce 单次执行，复原绝不调用任何删组接口'
 );
 check(
   portableSrc.includes('normalizeAvatarUrl') &&
@@ -197,7 +217,9 @@ check(
   'packages/core/dist/inpage-bundle.iife.js 页面通道构建产物存在'
 );
 
-const tracked = execFileSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8' }).split(/\r?\n/).filter(Boolean);
+const tracked = execFileSync('git', ['ls-files', '-c', '-o', '--exclude-standard'], { cwd: ROOT, encoding: 'utf8' })
+  .split(/\r?\n/)
+  .filter(Boolean);
 const managedRe = /^(?:packages|apps|\.github)\//;
 const skipBase = new Set(['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'Cargo.lock', 'CHANGELOG.md']);
 const skipExt = new Set([

@@ -2,6 +2,13 @@
 import { ref } from 'vue';
 import { MAX_NAME_LEN, PRESETS, type CandidateItem } from '@bilifan/core';
 import type { CategoryDef } from '@bilifan/host-contract';
+import type { ClassifyScope } from '../composables/useClassifier.js';
+
+export interface OrigGroupOption {
+  tagid: number;
+  label: string;
+  count: number;
+}
 
 const props = defineProps<{
   catText: string;
@@ -9,6 +16,10 @@ const props = defineProps<{
   overLenNames: string[];
   threshold: number;
   multi: boolean;
+  classifyScope?: ClassifyScope;
+  scopeOrigTag?: number;
+  origGroupOptions?: OrigGroupOption[];
+  selectedInspectCount?: number;
   candidates: CandidateItem[];
   selectedGroups: string[];
   keepBase: boolean;
@@ -20,6 +31,8 @@ const emit = defineEmits<{
   'update:catText': [v: string];
   'update:threshold': [v: number];
   'update:multi': [v: boolean];
+  'update:classifyScope': [v: ClassifyScope];
+  'update:scopeOrigTag': [v: number];
   'update:selectedGroups': [v: string[]];
   'update:keepBase': [v: boolean];
   applyPresets: [names: string[]];
@@ -176,6 +189,39 @@ function toggleCandidate(tag: string): void {
       <div v-if="staleNotice.count > 0" class="bf-notice-bar">
         <span>检测到 {{ staleNotice.count }} 条手动归属指向已不存在的分类（{{ staleNotice.names.join('、') }}）。</span>
         <button type="button" class="bf-btn" @click="emit('pruneStale')">清理失效归属</button>
+      </div>
+
+      <div class="bf-scope-bar">
+        <label class="bf-inline-field">
+          <span>分类应用范围</span>
+          <select
+            :value="classifyScope ?? 'all'"
+            aria-label="分类应用范围"
+            @change="emit('update:classifyScope', ($event.target as HTMLSelectElement).value as ClassifyScope)"
+          >
+            <option value="all">全部 UP 主</option>
+            <option value="unclassified">仅当前未分类 UP</option>
+            <option value="orig-group">按原 B 站分组</option>
+            <option value="selected">仅数据检查页勾选 UP（{{ selectedInspectCount ?? 0 }}）</option>
+          </select>
+        </label>
+
+        <label v-if="classifyScope === 'orig-group'" class="bf-inline-field">
+          <span>选择原分组</span>
+          <select
+            :value="scopeOrigTag ?? 0"
+            aria-label="选择原 B 站分组"
+            @change="emit('update:scopeOrigTag', Number(($event.target as HTMLSelectElement).value))"
+          >
+            <option v-for="opt in origGroupOptions ?? [{ tagid: 0, label: '默认分组 (0)', count: 0 }]" :key="opt.tagid" :value="opt.tagid">
+              {{ opt.label }}（{{ opt.count }}）
+            </option>
+          </select>
+        </label>
+
+        <span v-if="(classifyScope ?? 'all') !== 'all'" class="bf-muted">
+          局部重算仅更新目标 UP 的归属，其余 UP 现有结果保持不变。
+        </span>
       </div>
 
       <div class="bf-actions-between bf-classify-bar">

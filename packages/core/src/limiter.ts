@@ -34,17 +34,31 @@ interface QueueEntry {
   resolve: () => void;
 }
 
-/** 限速器：保证两次请求起点间隔 >= interval，限制并发，支持通过 AbortSignal 取消排队项 */
+/** 限速器：保证两次请求起点间隔 >= interval（支持随机抖动与慢响应/风控自适应退避），限制并发，支持 AbortSignal 取消排队项 */
 export class Limiter {
   interval: number;
   concurrency: number;
+  jitterRatio: number;
+  maxPenaltyMs: number;
+  private _penaltyMs = 0;
   private _last = 0;
   private _active = 0;
   private _queue: QueueEntry[] = [];
 
-  constructor({ interval = 300, concurrency = 2 }: { interval?: number; concurrency?: number } = {}) {
+  constructor({
+    interval = 300,
+    concurrency = 2,
+    jitterRatio = 0,
+    maxPenaltyMs = 6000,
+  }: { interval?: number; concurrency?: number; jitterRatio?: number; maxPenaltyMs?: number } = {}) {
     this.interval = interval;
     this.concurrency = Math.max(1, Number(concurrency) || 1);
+    this.jitterRatio = Math.max(0, Math.min(0.6, Number(jitterRatio) || 0));
+    this.maxPenaltyMs = Math.max(0, Number(maxPenaltyMs) || 6000);
+  }
+
+  get penaltyMs(): number {
+    return this._penaltyMs;
   }
 
   private _drain(): void {
@@ -54,12 +68,35 @@ export class Limiter {
     }
   }
 
-  setOptions({ interval, concurrency }: { interval?: number; concurrency?: number }): void {
+  setOptions({
+    interval,
+    concurrency,
+    jitterRatio,
+  }: { interval?: number; concurrency?: number; jitterRatio?: number }): void {
     if (interval != null) this.interval = interval;
+    if (jitterRatio != null) this.jitterRatio = Math.max(0, Math.min(0.6, Number(jitterRatio) || 0));
     if (concurrency != null) {
       const prev = this.concurrency;
       this.concurrency = Math.max(1, Number(concurrency) || 1);
       if (this.concurrency > prev) this._drain();
+    }
+  }
+
+  /** 根据真实响应耗时或风控状态自适应增减惩罚延迟 */
+  reportOutcome({ ms, risk = false }: { ms?: number; risk?: boolean }): void {
+    if (risk) {
+      this._penaltyMs = Math.min(this.maxPenaltyMs, Math.max(400, this._penaltyMs ? this._penaltyMs * 2 : 500));
+      return;
+    }
+    if (ms != null && ms > 2500) {
+      this._penaltyMs = Math.min(
+        this.maxPenaltyMs,
+        Math.max(250, this._penaltyMs ? Math.round(this._penaltyMs * 1.6) : 300)
+      );
+      return;
+    }
+    if (ms != null && this._penaltyMs > 0) {
+      this._penaltyMs = this._penaltyMs <= 80 ? 0 : Math.floor(this._penaltyMs * 0.5);
     }
   }
 
@@ -93,7 +130,10 @@ export class Limiter {
     this._active++;
     try {
       const now = Date.now();
-      const wait = Math.max(0, this._last + this.interval - now);
+      const base = Math.max(0, this.interval + this._penaltyMs);
+      const jitter = this.jitterRatio > 0 && base > 0 ? (Math.random() * 2 - 1) * this.jitterRatio * base : 0;
+      const effectiveInterval = Math.max(0, Math.round(base + jitter));
+      const wait = Math.max(0, this._last + effectiveInterval - now);
       this._last = now + wait;
       if (wait > 0) await sleep(wait, signal);
       if (signal?.aborted) throw abortErr();

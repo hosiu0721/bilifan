@@ -1,10 +1,11 @@
 import type { CategoryDef, CategoryScore, ClassifyGroup, ClassifyResult, EmptyKind, MatchedVideo, TidStat, VideoItem } from '@bilifan/host-contract';
+import { resolveVideoTname } from './tid-map.js';
 
 /**
  * classify.ts — 加权分类引擎（纯函数）
  */
 
-export const W = { tag: 3.0, tname: 2.5, title: 1.5 } as const;
+export const W = { tag: 3.0, tname: 1.8, title: 1.5 } as const;
 export const VIDEO_HIT_CAP = 4.5;
 export const CONF_DIVISOR = 4.5;
 export const CONF_SMOOTH = 2;
@@ -182,8 +183,9 @@ export function classifyUp(
     for (const tag of v.tags ?? []) {
       bump(pickBestCategory(tag, categories), W.tag, { type: 'tag', text: tag });
     }
-    if (v.tname) {
-      bump(pickBestCategory(v.tname, categories), W.tname, { type: 'tname', text: v.tname });
+    const resolvedTname = v.tname || resolveVideoTname(Number(v.typeid) || 0, '', up.tids);
+    if (resolvedTname) {
+      bump(pickBestCategory(resolvedTname, categories), W.tname, { type: 'tname', text: resolvedTname });
     }
     bump(pickBestCategory(v.title, categories), W.title, { type: 'title', text: v.title });
 

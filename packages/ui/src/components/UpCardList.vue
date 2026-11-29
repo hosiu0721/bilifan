@@ -25,6 +25,14 @@ const expanded = ref<Set<number>>(new Set());
 const loadingMids = ref<Set<number>>(new Set());
 const videosMap = reactive<Record<number, VideoItem[]>>({});
 
+const upMap = computed(() => {
+  const m = new Map<number, UpSummary>();
+  for (const u of props.ups ?? []) {
+    m.set(u.mid, u);
+  }
+  return m;
+});
+
 const specialSet = computed(() => {
   const s = new Set<number>();
   for (const u of props.ups ?? []) {
@@ -37,6 +45,47 @@ const tidsMap = computed(() => {
   const m = new Map<number, TidStat[]>();
   for (const u of props.ups ?? []) {
     if (u.tids?.length) m.set(u.mid, u.tids);
+  }
+  return m;
+});
+
+interface CardMeta {
+  text: string;
+  isError: boolean;
+  badge: { text: string; cls: string } | null;
+}
+
+const cardMetaMap = computed(() => {
+  const m = new Map<number, CardMeta>();
+  for (const item of props.items) {
+    if (item.status !== 'nodata' && item.videoCount !== 0) {
+      m.set(item.mid, { text: item.reason, isError: false, badge: null });
+      continue;
+    }
+    const up = upMap.value.get(item.mid);
+    if (up) {
+      if (up.emptyKind === 'no-upload') {
+        m.set(item.mid, { text: '确认无投稿（0 投稿）', isError: false, badge: { text: '确认无投稿', cls: '' } });
+      } else if (up.status === 'fail') {
+        const codePart = up.errorCode != null ? `（${up.errorCode}）` : '';
+        const detail = up.error ? `：${up.error}` : '';
+        m.set(item.mid, {
+          text: `抓取失败${codePart}${detail}`,
+          isError: true,
+          badge: { text: '抓取失败', cls: 'is-err' },
+        });
+      } else {
+        m.set(item.mid, {
+          text: '尚未抓取视频数据，请先在抓取或数据检查页抓取',
+          isError: false,
+          badge: { text: '未抓取', cls: 'is-warn' },
+        });
+      }
+      continue;
+    }
+    const text = item.reason || '尚未抓取视频数据，请先在抓取或数据检查页抓取';
+    const isError = text.startsWith('抓取失败');
+    m.set(item.mid, { text, isError, badge: isError ? { text: '抓取失败', cls: 'is-err' } : null });
   }
   return m;
 });
@@ -54,26 +103,34 @@ watch(
   }
 );
 
+const fetchSeq = new Map<number, number>();
+
 watch(
-  () => props.items,
+  () => props.ups,
   async () => {
-    for (const mid of expanded.value) {
-      await fetchVideos(mid);
-    }
+    if (!expanded.value.size) return;
+    await Promise.all([...expanded.value].map((mid) => fetchVideos(mid)));
   }
 );
 
 async function fetchVideos(mid: number): Promise<void> {
+  const seq = (fetchSeq.get(mid) ?? 0) + 1;
+  fetchSeq.set(mid, seq);
   const fetcher = props.loadVideos ?? ((id: number) => host?.storage.getVideos(id) ?? Promise.resolve([]));
   const next = new Set(loadingMids.value);
   next.add(mid);
   loadingMids.value = next;
   try {
-    videosMap[mid] = await fetcher(mid);
+    const list = await fetcher(mid);
+    if (fetchSeq.get(mid) === seq) {
+      videosMap[mid] = list;
+    }
   } finally {
-    const done = new Set(loadingMids.value);
-    done.delete(mid);
-    loadingMids.value = done;
+    if (fetchSeq.get(mid) === seq) {
+      const done = new Set(loadingMids.value);
+      done.delete(mid);
+      loadingMids.value = done;
+    }
   }
 }
 
@@ -114,12 +171,17 @@ function fmtFans(n: number | null | undefined): string {
           />
           <div class="bf-badges">
             <span class="bf-badge" :class="{ 'is-manual': item.manual }">{{ item.primary || '未分类' }}</span>
+            <span v-if="cardMetaMap.get(item.mid)?.badge" class="bf-badge" :class="cardMetaMap.get(item.mid)!.badge!.cls">
+              {{ cardMetaMap.get(item.mid)!.badge!.text }}
+            </span>
             <span v-if="item.manual" class="bf-badge is-warn">手动</span>
             <span v-if="item.scores[0]" class="bf-badge bf-num">{{ item.scores[0].conf.toFixed(2) }}</span>
           </div>
         </div>
 
-        <p class="bf-up-reason">{{ item.reason }}</p>
+        <p class="bf-up-reason" :class="{ 'bf-err-text': cardMetaMap.get(item.mid)?.isError }">
+          {{ cardMetaMap.get(item.mid)?.text ?? item.reason }}
+        </p>
 
         <div v-if="item.scores[0]?.matchedTags?.length" class="bf-hit-tags">
           <span v-for="tag in item.scores[0].matchedTags.slice(0, 5)" :key="tag" class="bf-tag">{{ tag }}</span>

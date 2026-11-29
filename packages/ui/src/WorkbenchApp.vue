@@ -24,8 +24,19 @@ const refreshClassifiedIfPresent = async (): Promise<void> => {
     await classifier.runClassify({ silent: true });
   }
 };
-const crawler = useCrawler(host, notify, refreshClassifiedIfPresent);
-const inspect = useInspectActions(host, crawler, notify, refreshClassifiedIfPresent);
+const crawler = useCrawler(
+  host,
+  notify,
+  refreshClassifiedIfPresent,
+  () => inspect.running.value || inspect.fansRunning.value || inspect.searchingRemote.value || Boolean(writeback.busy.value)
+);
+const inspect = useInspectActions(
+  host,
+  crawler,
+  notify,
+  refreshClassifiedIfPresent,
+  () => Boolean(writeback.busy.value)
+);
 const writeback = useWriteback(host, notify);
 
 const step = ref<1 | 2 | 3 | 4>(1);
@@ -36,6 +47,7 @@ const anyTaskBusy = computed(
     crawler.syncing.value ||
     inspect.running.value ||
     inspect.fansRunning.value ||
+    inspect.searchingRemote.value ||
     Boolean(writeback.busy.value)
 );
 const busyTaskLabel = computed(() => {
@@ -46,6 +58,7 @@ const busyTaskLabel = computed(() => {
   if (crawler.syncing.value) return '正在同步关注列表';
   if (inspect.fansRunning.value) return `正在补粉丝数（${inspect.progress.done}/${inspect.progress.total}）`;
   if (inspect.running.value) return `正在检查重抓（${inspect.progress.done}/${inspect.progress.total}）`;
+  if (inspect.searchingRemote.value) return '正在从 B 站关注中搜索补充';
   return '';
 });
 
@@ -290,6 +303,7 @@ onMounted(async () => {
         :running="crawler.running.value"
         :syncing="crawler.syncing.value"
         :tids-running="crawler.tidsRunning.value"
+        :other-busy="inspect.running.value || inspect.fansRunning.value || inspect.searchingRemote.value || Boolean(writeback.busy.value)"
         :dark-overlay="crawler.darkOverlay.value"
         :supports-keep-awake="host.platform.capabilities.supportsKeepAwake"
         :progress="crawler.progress"
@@ -317,7 +331,7 @@ onMounted(async () => {
         :running="inspect.running.value"
         :fans-running="inspect.fansRunning.value"
         :searching-remote="inspect.searchingRemote.value"
-        :other-busy="crawler.running.value || crawler.syncing.value || crawler.tidsRunning.value"
+        :other-busy="crawler.running.value || crawler.syncing.value || crawler.tidsRunning.value || Boolean(writeback.busy.value)"
         :channel-ok="crawler.channelOk.value"
         :active-mid="inspect.activeMid.value"
         :progress="inspect.progress"

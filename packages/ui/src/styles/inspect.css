@@ -18,7 +18,6 @@
 .bf-space-link { align-self: flex-start; padding: 0; border: none; background: transparent; color: var(--bf-accent); font: inherit; font-size: 12px; cursor: pointer; line-height: 1.3; }
 .bf-space-link:hover { color: var(--bf-accent-hover); text-decoration: underline; }
 
-.bf-btn-xs { min-height: 28px; padding: 0 10px; font-size: 12px; }
 .bf-trunc-warn { margin-top: 0; border-color: #f59e0b; background: #fffbeb; color: #92400e; }
 
 .bf-filter-pills { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
@@ -58,8 +57,4 @@
   .bf-inspect-row-ops { justify-self: start; }
   .bf-vtable-row1 { flex-direction: column; align-items: flex-start; gap: 4px; }
   .bf-video-title-btn { white-space: normal; }
-  .bf-steps { gap: 4px; padding: 6px; }
-  .bf-step { flex-direction: column; gap: 2px; padding: 4px 2px; font-size: 11px; line-height: 1.2; white-space: nowrap; }
-  .bf-step-idx { width: 18px; height: 18px; font-size: 11px; }
-  .bf-btn-xs { min-height: 36px; }
 }

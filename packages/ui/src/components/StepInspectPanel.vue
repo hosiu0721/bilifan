@@ -55,7 +55,7 @@ const expanded = ref<Set<number>>(new Set());
 const loadingMids = ref<Set<number>>(new Set());
 const videosMap = reactive<Record<number, VideoItem[]>>({});
 
-const anyBusy = computed(() => props.running || props.fansRunning || props.otherBusy);
+const anyBusy = computed(() => props.running || props.fansRunning || props.searchingRemote || props.otherBusy);
 const selfRunning = computed(() => props.running || props.fansRunning);
 
 const totalPages = computed(() => Math.max(1, Math.ceil(props.filteredUps.length / PAGE_SIZE)));
@@ -95,17 +95,26 @@ const filterTabs = computed<Array<{ id: InspectFilter; label: string; count: num
   { id: 'special', label: '特别关注', count: props.counts.special },
 ]);
 
+const fetchSeq = new Map<number, number>();
+
 async function fetchLocalVideos(mid: number): Promise<void> {
+  const seq = (fetchSeq.get(mid) ?? 0) + 1;
+  fetchSeq.set(mid, seq);
   const fetcher = props.loadVideos ?? ((id: number) => host?.storage.getVideos(id) ?? Promise.resolve([]));
   const nextSet = new Set(loadingMids.value);
   nextSet.add(mid);
   loadingMids.value = nextSet;
   try {
-    videosMap[mid] = await fetcher(mid);
+    const list = await fetcher(mid);
+    if (fetchSeq.get(mid) === seq) {
+      videosMap[mid] = list;
+    }
   } finally {
-    const doneSet = new Set(loadingMids.value);
-    doneSet.delete(mid);
-    loadingMids.value = doneSet;
+    if (fetchSeq.get(mid) === seq) {
+      const doneSet = new Set(loadingMids.value);
+      doneSet.delete(mid);
+      loadingMids.value = doneSet;
+    }
   }
 }
 
@@ -175,7 +184,7 @@ function statusLabel(u: UpSummary): { text: string; cls: string } {
           <button
             type="button"
             class="bf-btn"
-            :disabled="searchingRemote || !searchQuery.trim() || !channelOk"
+            :disabled="anyBusy || !searchQuery.trim() || !channelOk"
             title="从当前已登录 B 站账号关注中按关键词补搜并合入本地"
             @click="emit('searchRemote')"
           >

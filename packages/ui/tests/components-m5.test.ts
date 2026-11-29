@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createSSRApp, defineComponent, h } from 'vue';
 import { renderToString } from 'vue/server-renderer';
 import { describe, expect, it } from 'vitest';
@@ -5,10 +8,13 @@ import type { CategoryDef, ChannelPort, ClassifyResult, PlatformPort, StoragePor
 import UpIdentity from '../src/components/UpIdentity.vue';
 import UpVideoTable from '../src/components/UpVideoTable.vue';
 import UpCardList from '../src/components/UpCardList.vue';
+import StepCrawlPanel from '../src/components/StepCrawlPanel.vue';
 import StepInspectPanel from '../src/components/StepInspectPanel.vue';
 import TopStatusBar from '../src/components/TopStatusBar.vue';
 import WorkbenchApp from '../src/WorkbenchApp.vue';
 import { HOST_KEY, type HostEnv } from '../src/context/host.js';
+
+const UI_SRC_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'src');
 
 async function renderComp(comp: unknown, props: Record<string, unknown> = {}, provideHostEnv?: HostEnv): Promise<string> {
   const app = createSSRApp(
@@ -230,5 +236,140 @@ describe('M5 UI SSR rendering contracts (D14/D15)', () => {
     expect(appHtml).toContain('数据检查');
     expect(appHtml).toContain('分类标准');
     expect(appHtml).toContain('结果与写回');
+  });
+
+  it('distinguishes no-upload, fail (with errorCode), and pending in UpCardList (M5-2)', async () => {
+    const ups: UpSummary[] = [
+      {
+        mid: 201,
+        uname: '安静零投稿UP',
+        face: '',
+        sign: '',
+        origTag: 0,
+        special: false,
+        fans: null,
+        status: 'empty',
+        emptyKind: 'no-upload',
+        videoCount: 0,
+        taggedCount: 0,
+        missingTname: false,
+        hasPubdate: false,
+        latestAt: 0,
+        fetchedAt: 1700000000,
+      },
+      {
+        mid: 202,
+        uname: '失联风控测试UP',
+        face: '',
+        sign: '',
+        origTag: 0,
+        special: false,
+        fans: null,
+        status: 'fail',
+        emptyKind: 'blocked',
+        error: '请求被风控拦截',
+        errorCode: -412,
+        videoCount: 0,
+        taggedCount: 0,
+        missingTname: false,
+        hasPubdate: false,
+        latestAt: 0,
+        fetchedAt: 1700000000,
+      },
+      {
+        mid: 203,
+        uname: '未抓UP',
+        face: '',
+        sign: '',
+        origTag: 0,
+        special: false,
+        fans: null,
+        status: 'pending',
+        videoCount: 0,
+        taggedCount: 0,
+        missingTname: false,
+        hasPubdate: false,
+        latestAt: 0,
+        fetchedAt: 0,
+      },
+    ];
+    const items: ClassifyResult[] = ups.map((u) => ({
+      mid: u.mid,
+      uname: u.uname,
+      face: '',
+      primary: '未抓到视频',
+      secondary: [],
+      status: 'nodata',
+      scores: [],
+      reason: '该 UP 没有取到任何视频数据（可能无投稿或请求失败）',
+      videoCount: 0,
+    }));
+
+    const html = await renderComp(UpCardList, {
+      items,
+      ups,
+      categories: [{ name: '科技', keywords: ['AI'] }],
+    });
+    expect(html).toContain('确认无投稿（0 投稿）');
+    expect(html).toContain('抓取失败（-412）：请求被风控拦截');
+    expect(html).toContain('bf-err-text');
+    expect(html).toContain('尚未抓取视频数据，请先在抓取或数据检查页抓取');
+    expect(html).not.toContain('可能无投稿或请求失败');
+  });
+
+  it('locks StepCrawlPanel and StepInspectPanel remote search when otherBusy=true (M5-4)', async () => {
+    const crawlHtml = await renderComp(StepCrawlPanel, {
+      config: { scope: 'auto', mode: 'standard', speed: 'normal', recentN: 5, hotN: 5, limit: 0, ttlHours: 0, withInfo: true, withTname: false },
+      stats: { ups: 2, withVideos: 1, videos: 5, failed: 0, noUpload: 0, missingTids: 1 },
+      planSummary: '预计 1 个',
+      running: false,
+      syncing: false,
+      tidsRunning: false,
+      otherBusy: true,
+      darkOverlay: false,
+      supportsKeepAwake: false,
+      progress: { done: 0, total: 0, ok: 0, filled: 0, fail: 0, skipped: 0, phase: '就绪' },
+      tidsProgress: { done: 0, total: 0, ok: 0, fail: 0 },
+      logs: [],
+    });
+    expect(crawlHtml).toMatch(/<select[^>]*disabled/);
+    expect(crawlHtml).toMatch(/disabled[^>]*>重新拉取关注列表/);
+    expect(crawlHtml).toMatch(/disabled[^>]*>开始抓取/);
+
+    const inspectHtml = await renderComp(StepInspectPanel, {
+      config: { scope: 'auto', mode: 'standard', speed: 'normal', recentN: 5, hotN: 5, limit: 0, ttlHours: 0, withInfo: true, withTname: false },
+      ups: [],
+      filteredUps: [],
+      filter: 'all',
+      searchQuery: '测试关键词',
+      counts: { all: 0, videos: 0, noUpload: 0, fail: 0, pending: 0, noFans: 0, special: 0 },
+      running: false,
+      fansRunning: false,
+      searchingRemote: false,
+      otherBusy: true,
+      channelOk: true,
+      activeMid: null,
+      progress: { done: 0, total: 0, ok: 0, fail: 0, phase: '就绪' },
+      estimatedRequests: 0,
+    });
+    expect(inspectHtml).toMatch(/disabled[^>]*>从 B 站关注中搜索补充/);
+  });
+
+  it('enforces CSS grid start alignment, responsive cascade order, and UpCardList watch on props.ups (M5-1/M5-3/M5-5)', () => {
+    const responsiveCss = readFileSync(join(UI_SRC_DIR, 'styles', 'responsive.css'), 'utf8');
+    const inspectCss = readFileSync(join(UI_SRC_DIR, 'styles', 'inspect.css'), 'utf8');
+    expect(responsiveCss).toMatch(/\.bf-cards\s*\{[^}]*align-items:\s*start;/);
+    expect(inspectCss).not.toContain('.bf-steps');
+    expect(inspectCss).not.toContain('.bf-btn-xs');
+    expect(responsiveCss.indexOf('.bf-btn-xs')).toBeGreaterThan(responsiveCss.indexOf('.bf-btn {'));
+    const mediaPart = responsiveCss.slice(responsiveCss.lastIndexOf('@media (max-width: 767px)'));
+    expect(mediaPart).toContain('.bf-steps');
+    expect(mediaPart).toContain('.bf-step');
+    expect(mediaPart).toContain('.bf-btn.bf-btn-xs');
+
+    const cardListSrc = readFileSync(join(UI_SRC_DIR, 'components', 'UpCardList.vue'), 'utf8');
+    expect(cardListSrc).toContain('() => props.ups');
+    expect(cardListSrc).not.toContain('() => props.items,');
+    expect(cardListSrc).toContain('fetchSeq');
   });
 });

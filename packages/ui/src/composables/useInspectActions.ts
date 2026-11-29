@@ -29,7 +29,8 @@ export function useInspectActions(
   host: HostEnv,
   crawler: ReturnType<typeof useCrawler>,
   notify: (msg: string, level?: 'info' | 'ok' | 'warn' | 'err') => void,
-  onDataUpdated?: () => Promise<void> | void
+  onDataUpdated?: () => Promise<void> | void,
+  isExternalBusy?: () => boolean
 ) {
   const filter = ref<InspectFilter>('all');
   const searchQuery = ref('');
@@ -44,9 +45,11 @@ export function useInspectActions(
   const anyBusy = () =>
     running.value ||
     fansRunning.value ||
+    searchingRemote.value ||
     crawler.running.value ||
     crawler.syncing.value ||
-    crawler.tidsRunning.value;
+    crawler.tidsRunning.value ||
+    Boolean(isExternalBusy?.());
 
   async function waitAbortable(ms: number): Promise<boolean> {
     if (ms <= 0) return !stopFlag.value;
@@ -285,7 +288,10 @@ export function useInspectActions(
       notify('请先输入要检索的 UP 名称关键词', 'warn');
       return 0;
     }
-    if (searchingRemote.value) return 0;
+    if (anyBusy()) {
+      if (!searchingRemote.value) notify('后台有其他任务正在运行，请先等待完成或停止', 'warn');
+      return 0;
+    }
     searchingRemote.value = true;
     try {
       const beforeMids = new Set(crawler.ups.value.map((u) => u.mid));

@@ -10,6 +10,7 @@ const props = defineProps<{
   running: boolean;
   syncing: boolean;
   tidsRunning: boolean;
+  otherBusy?: boolean;
   darkOverlay: boolean;
   supportsKeepAwake: boolean;
   progress: { done: number; total: number; ok: number; filled: number; fail: number; skipped: number; phase: string };
@@ -19,7 +20,7 @@ const props = defineProps<{
   followingsWarning?: string;
 }>();
 
-const anyBusy = computed(() => props.running || props.syncing || props.tidsRunning);
+const anyBusy = computed(() => props.running || props.syncing || props.tidsRunning || Boolean(props.otherBusy));
 
 const emit = defineEmits<{
   syncFollowings: [];
@@ -53,14 +54,14 @@ const pct = computed(() => {
         <div class="bf-form-grid">
           <label class="bf-field bf-field-wide">
             <span>抓取范围</span>
-            <select v-model="config.scope" :disabled="running">
+            <select v-model="config.scope" :disabled="anyBusy">
               <option v-for="(label, key) in SCOPES" :key="key" :value="key">{{ label }}</option>
             </select>
           </label>
 
           <label class="bf-field">
             <span>抓取强度</span>
-            <select v-model="config.mode" :disabled="running">
+            <select v-model="config.mode" :disabled="anyBusy">
               <option value="lite">省流（约 4 请求/UP）</option>
               <option value="standard">标准（约 7 请求/UP）</option>
               <option value="full">完整（约 12 请求/UP）</option>
@@ -69,7 +70,7 @@ const pct = computed(() => {
 
           <label class="bf-field">
             <span>请求速度</span>
-            <select v-model="config.speed" :disabled="running">
+            <select v-model="config.speed" :disabled="anyBusy">
               <option value="safe">保守（间隔 1.2s）</option>
               <option value="normal">标准（间隔 0.3s）</option>
               <option value="fast">较快（无额外间隔）</option>
@@ -78,22 +79,22 @@ const pct = computed(() => {
 
           <label class="bf-field">
             <span>最近视频数</span>
-            <input v-model.number="config.recentN" type="number" min="1" max="20" :disabled="running" />
+            <input v-model.number="config.recentN" type="number" min="1" max="20" :disabled="anyBusy" />
           </label>
 
           <label class="bf-field">
             <span>热门视频数</span>
-            <input v-model.number="config.hotN" type="number" min="1" max="20" :disabled="running" />
+            <input v-model.number="config.hotN" type="number" min="1" max="20" :disabled="anyBusy" />
           </label>
 
           <label class="bf-field">
             <span>数量上限（0 为全部）</span>
-            <input v-model.number="config.limit" type="number" min="0" max="5000" :disabled="running" />
+            <input v-model.number="config.limit" type="number" min="0" max="5000" :disabled="anyBusy" />
           </label>
 
           <label class="bf-field">
             <span>缓存有效期</span>
-            <select v-model.number="config.ttlHours" :disabled="running">
+            <select v-model.number="config.ttlHours" :disabled="anyBusy">
               <option :value="0">永久保存</option>
               <option :value="24">24 小时</option>
               <option :value="6">6 小时</option>
@@ -103,11 +104,11 @@ const pct = computed(() => {
         </div>
 
         <label class="bf-check">
-          <input v-model="config.withInfo" type="checkbox" :disabled="running" />
+          <input v-model="config.withInfo" type="checkbox" :disabled="anyBusy" />
           同时抓取粉丝数与发布时间（默认开启，每 UP 多 1 请求）
         </label>
         <label class="bf-check">
-          <input v-model="config.withTname" type="checkbox" :disabled="running" />
+          <input v-model="config.withTname" type="checkbox" :disabled="anyBusy" />
           补齐视频二级分区（较慢，建议优先使用下方「补分区」）
         </label>
       </div>

@@ -397,4 +397,61 @@ describe('M5: useCrawler withInfo default & useInspectActions lifecycle (D13/D14
     expect(Date.now() - t0).toBeLessThan(1000);
     expect(inspect.running.value).toBe(false);
   });
+
+  it('blocks cross-step concurrent actions between useCrawler and useInspectActions (M5-4)', async () => {
+    const notes: Array<[string, string | undefined]> = [];
+    let followCalls = 0;
+    let searchCalls = 0;
+    let fansCalls = 0;
+    let externalBusy = false;
+
+    const initialUps: UpSummary[] = [
+      { mid: 10, uname: '待抓UP', face: '', sign: '', origTag: 0, special: false, fans: null, status: 'pending', videoCount: 0, taggedCount: 0, missingTname: false, hasPubdate: false, latestAt: 0, fetchedAt: 0 },
+    ];
+    const { env } = createMockHost({
+      initialUps,
+      channel: {
+        followings: async () => {
+          followCalls += 1;
+          return { me: { mid: 1, uname: 'me', face: '' }, total: 1, list: [{ mid: 10, uname: '待抓UP', face: '' }] };
+        },
+        followingsSearch: async () => {
+          searchCalls += 1;
+          await new Promise((r) => setTimeout(r, 25));
+          return { total: 0, list: [] };
+        },
+        upFans: async ({ mid }) => {
+          fansCalls += 1;
+          return { mid, fans: 99 };
+        },
+      },
+    });
+
+    const crawler = useCrawler(env, (m, l) => notes.push([m, l]), undefined, () => externalBusy);
+    await crawler.refreshLocal();
+    const inspect = useInspectActions(env, crawler, (m, l) => notes.push([m, l]));
+
+    // 1. 外部（如步骤 2）忙时，阻止步骤 1 的 syncFollowings / startCrawl / fillMissingTids
+    externalBusy = true;
+    expect(await crawler.syncFollowings(true)).toBe(false);
+    await crawler.startCrawl();
+    await crawler.fillMissingTids();
+    expect(followCalls).toBe(0);
+    expect(notes.some(([m, l]) => l === 'warn' && m.includes('后台'))).toBe(true);
+    externalBusy = false;
+
+    // 2. crawler.syncing 为 true 时，阻止步骤 2 的 searchRemoteFollowings
+    crawler.syncing.value = true;
+    expect(await inspect.searchRemoteFollowings('关键词')).toBe(0);
+    expect(searchCalls).toBe(0);
+    crawler.syncing.value = false;
+
+    // 3. searchRemoteFollowings 进行中，阻止并发 fillMissingFans / refetchOne
+    const searchP = inspect.searchRemoteFollowings('关键词');
+    await inspect.fillMissingFans();
+    expect(await inspect.refetchOne(initialUps[0]!)).toBe(false);
+    await searchP;
+    expect(searchCalls).toBe(1);
+    expect(fansCalls).toBe(0);
+  });
 });

@@ -39,7 +39,8 @@ export const SPEED_GAP: Record<CrawlConfig['speed'], { gapMs: number; interval: 
 export function useCrawler(
   host: HostEnv,
   notify: (msg: string, level?: 'info' | 'ok' | 'warn' | 'err') => void,
-  onDataUpdated?: () => Promise<void> | void
+  onDataUpdated?: () => Promise<void> | void,
+  isExternalBusy?: () => boolean
 ) {
   const account = ref<AccountInfo | null>(null);
   const channelOk = ref(false);
@@ -200,9 +201,18 @@ export function useCrawler(
     return true;
   }
 
+  function hasBusyTask(): boolean {
+    if (syncing.value || running.value || tidsRunning.value) return true;
+    if (isExternalBusy?.()) {
+      notify('后台有其他任务正在运行，请先等待完成或停止', 'warn');
+      return true;
+    }
+    return false;
+  }
+
   /** V2-5①：并发互斥 + 重置 stopFlag，避免连点重入或被上次停止标志秒断 */
   async function syncFollowings(force = false): Promise<boolean> {
-    if (syncing.value || running.value || tidsRunning.value) return false;
+    if (hasBusyTask()) return false;
     syncing.value = true;
     stopFlag.value = false;
     runAbort = new AbortController();
@@ -215,7 +225,7 @@ export function useCrawler(
   }
 
   async function startCrawl(): Promise<void> {
-    if (running.value || syncing.value || tidsRunning.value) return;
+    if (hasBusyTask()) return;
     stopFlag.value = false;
     running.value = true;
     runAbort = new AbortController();
@@ -349,7 +359,7 @@ export function useCrawler(
   }
 
   async function fillMissingTids(): Promise<void> {
-    if (tidsRunning.value || running.value || syncing.value) return;
+    if (hasBusyTask()) return;
     const todo = ups.value.filter((u) => u.videoCount > 0 && !(u.tids?.length));
     if (!todo.length) {
       notify('所有有视频的 UP 都已有分区分布', 'info');

@@ -1,4 +1,4 @@
-import type { CategoryDef, CategoryScore, ClassifyGroup, ClassifyResult, MatchedVideo, TidStat, VideoItem } from '@bilifan/host-contract';
+import type { CategoryDef, CategoryScore, ClassifyGroup, ClassifyResult, EmptyKind, MatchedVideo, TidStat, VideoItem } from '@bilifan/host-contract';
 
 /**
  * classify.ts — 加权分类引擎（纯函数）
@@ -107,11 +107,26 @@ export interface ClassifyUpInput {
   face?: string;
   videos?: VideoItem[];
   tids?: TidStat[];
+  status?: string;
+  emptyKind?: EmptyKind;
+  error?: string | null;
+  errorCode?: number | null;
 }
 
 export interface ClassifyOptions {
   threshold?: number;
   multi?: boolean;
+}
+
+function formatNodataReason(up: ClassifyUpInput): string {
+  if (up.emptyKind === 'no-upload') return '确认无投稿（0 投稿）';
+  if (up.status === 'fail') {
+    const codePart = up.errorCode != null ? `（${up.errorCode}）` : '';
+    const detail = up.error ? `：${up.error}` : '';
+    return `抓取失败${codePart}${detail}`;
+  }
+  if (up.status === 'pending') return '尚未抓取视频数据，请先在抓取或数据检查页抓取';
+  return '该 UP 没有取到任何视频数据（可能无投稿或请求失败）';
 }
 
 export function classifyUp(
@@ -134,7 +149,7 @@ export function classifyUp(
       secondary: [],
       status: 'nodata',
       scores: [],
-      reason: '该 UP 没有取到任何视频数据（可能无投稿或请求失败）',
+      reason: formatNodataReason(up),
     };
   }
 

@@ -76,9 +76,11 @@ export async function fillUpVideos(
     }
   }
 
+  let statFans: number | null = null;
   if (plan.needFans && !api.fans?.has(String(up.mid)) && !outOfTime(2000)) {
     try {
-      await runWithTimeout(api.limiter, (signal) => api.relationStat(up.mid, { signal }), TAG_TIMEOUT);
+      const stat = await runWithTimeout(api.limiter, (signal) => api.relationStat(up.mid, { signal }), TAG_TIMEOUT);
+      statFans = stat?.fans ?? null;
       filled.info = true;
     } catch (e) {
       const err = e as { message?: string; code?: number };
@@ -203,7 +205,7 @@ export async function fillUpVideos(
     errors,
     filled,
     tids,
-    fans: api.fans?.get(String(up.mid)) ?? up.fans ?? null,
+    fans: statFans ?? api.fans?.get(String(up.mid)) ?? up.fans ?? null,
     elapsed: now() - startedAt,
   };
 }

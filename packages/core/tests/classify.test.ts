@@ -137,6 +137,15 @@ describe('classify & tagpool', () => {
     expect(groups.at(-2)?.name).toBe('未分类');
     expect(groups.at(-1)?.name).toBe('未抓到视频');
 
+    // M5-2：0 视频 UP 按 emptyKind / status 区分具体原因
+    expect(classifyUp({ mid: 101, videos: [], emptyKind: 'no-upload', status: 'empty' }, testCats).reason).toBe('确认无投稿（0 投稿）');
+    expect(classifyUp({ mid: 102, videos: [], status: 'fail', errorCode: -412, error: '请求被风控拦截' }, testCats).reason).toBe(
+      '抓取失败（-412）：请求被风控拦截'
+    );
+    expect(classifyUp({ mid: 103, videos: [], status: 'pending' }, testCats).reason).toBe(
+      '尚未抓取视频数据，请先在抓取或数据检查页抓取'
+    );
+
     // 归属唯一性
     const twoLevel = parseCategories('游戏: 游戏,单机,实况\n游戏攻略: 攻略,通关');
     expect(pickBestCategory('游戏攻略', twoLevel)).toBe('游戏攻略');

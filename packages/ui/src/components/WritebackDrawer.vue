@@ -9,6 +9,7 @@ const props = defineProps<{
   open: boolean;
   loading: boolean;
   busy: 'writeback' | 'undo' | null;
+  otherBusy?: boolean;
   confirmed: boolean;
   existingGroups: BiliRelationTag[];
   plan: WritePlan | null;
@@ -47,7 +48,7 @@ function toggleExpandRow(cat: string): void {
 }
 
 function isDrawerBusy(): boolean {
-  return Boolean(props.busy || props.snapshotBusy);
+  return Boolean(props.busy || props.snapshotBusy || props.otherBusy);
 }
 </script>
 
@@ -63,7 +64,7 @@ function isDrawerBusy(): boolean {
       <SnapshotBackupBar
         :snapshots="snapshots ?? []"
         :busy="snapshotBusy ?? null"
-        :disabled="!!busy"
+        :disabled="!!busy || !!otherBusy"
         :restore-logs="restoreLogs ?? []"
         @export-backup="emit('exportBackup')"
         @restore-selected="emit('restoreBackup', $event)"
@@ -109,7 +110,7 @@ function isDrawerBusy(): boolean {
                 </label>
                 <div class="bf-actions-inline">
                   <span class="bf-muted bf-num">
-                    成员 {{ rowCheckedMap?.[row.category]?.size ?? row.count }}/{{ rowMembersMap?.[row.category]?.length ?? row.count }} 人
+                    成员 {{ rowCheckedMap?.[row.category]?.size ?? row.count }}/{{ rowMembersMap?.[row.category]?.length ?? row.count }} 人{{ row.skip ? '（已跳过）' : '' }}
                   </span>
                   <button
                     v-if="(rowMembersMap?.[row.category]?.length ?? 0) > 0"

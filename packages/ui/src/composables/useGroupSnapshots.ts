@@ -15,18 +15,27 @@ import type { HostEnv } from '../context/host.js';
  */
 export function useGroupSnapshots(
   host: HostEnv,
-  notify: (msg: string, level?: 'info' | 'ok' | 'warn' | 'err') => void
+  notify: (msg: string, level?: 'info' | 'ok' | 'warn' | 'err') => void,
+  isExternalBusy?: () => boolean
 ) {
   const busy = ref<'capture' | 'restore' | null>(null);
   const snapshots = ref<GroupSnapshot[]>([]);
   const restoreLogs = ref<string[]>([]);
+
+  function checkExternalBusy(): boolean {
+    if (isExternalBusy?.()) {
+      notify('后台有其他任务正在运行，请先等待完成或停止', 'warn');
+      return true;
+    }
+    return false;
+  }
 
   async function loadHistory(): Promise<void> {
     snapshots.value = await host.storage.getGroupSnapshots();
   }
 
   async function captureAndSave(localUps: ReadonlyArray<UpSummary> = []): Promise<GroupSnapshot | null> {
-    if (busy.value) return null;
+    if (busy.value || checkExternalBusy()) return null;
     busy.value = 'capture';
     try {
       const snap = await captureOnlineGroupSnapshot(
@@ -61,7 +70,7 @@ export function useGroupSnapshots(
   }
 
   async function restoreFromSnapshot(snap: GroupSnapshot): Promise<boolean> {
-    if (busy.value) return false;
+    if (busy.value || checkExternalBusy()) return false;
     const msg =
       `确认从 ${snap.createdAt.slice(0, 19).replace('T', ' ')} 的备份复原 B 站关注分组吗？\n\n` +
       `涉及 ${snap.members.length} 位关注、${snap.groups.filter((g) => g.tagid > 0).length} 个自定义分组。\n` +
@@ -97,7 +106,7 @@ export function useGroupSnapshots(
   }
 
   async function importAndRestoreFile(): Promise<boolean> {
-    if (busy.value) return false;
+    if (busy.value || checkExternalBusy()) return false;
     try {
       const picked = await host.platform.openJsonFile();
       if (picked.canceled || !picked.text) return false;

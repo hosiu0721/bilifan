@@ -10,6 +10,7 @@ const props = defineProps<{
   categories: CategoryDef[];
   ups?: UpSummary[];
   excludedMids?: Set<number>;
+  otherBusy?: boolean;
   goneMode: 'group' | 'last';
   notify: (msg: string, level?: 'info' | 'ok' | 'warn' | 'err') => void;
 }>();
@@ -134,7 +135,7 @@ const filtered = computed(() => {
           >
             当前筛选取消写回
           </button>
-          <button type="button" class="bf-btn bf-btn-primary" @click="emit('openWriteback')">写回 B 站分组</button>
+          <button type="button" class="bf-btn bf-btn-primary" :disabled="otherBusy" @click="emit('openWriteback')">写回 B 站分组</button>
         </div>
 
         <SemanticAssistBox

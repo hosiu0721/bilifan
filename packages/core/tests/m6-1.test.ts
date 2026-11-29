@@ -202,4 +202,24 @@ describe('M6-1 core: D21 -10 special follow preservation & online group snapshot
     expect(failed.ok).toBe(false);
     expect(calls).toBe(1);
   });
+
+  it('stops pagination immediately when a page yields zero new mids (M6-1-3)', async () => {
+    const tag100Pages: number[] = [];
+    const pageData = Array.from({ length: 50 }, (_, i) => ({ mid: 1000 + i, uname: `U${i}`, face: '' }));
+    const snap = await captureOnlineGroupSnapshot({
+      self: async () => ({ isLogin: true, mid: 1, uname: 'me', face: '' }),
+      groups: async () => [{ tagid: 100, name: '满页组', count: 500 }],
+      relationTagMembers: async ({ tagid, pn = 1 }) => {
+        if (tagid === 100) {
+          tag100Pages.push(pn);
+          return { list: pageData };
+        }
+        return { list: [] };
+      },
+      delayMs: 0,
+      maxPagesPerGroup: 50,
+    });
+    expect(tag100Pages).toEqual([1, 2]);
+    expect(snap.members).toHaveLength(50);
+  });
 });

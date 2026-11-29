@@ -19,7 +19,8 @@ function isSameUndoLog(a: readonly UndoEntry[], b: readonly UndoEntry[]): boolea
 
 export function useWriteback(
   host: HostEnv,
-  notify: (msg: string, level?: 'info' | 'ok' | 'warn' | 'err') => void
+  notify: (msg: string, level?: 'info' | 'ok' | 'warn' | 'err') => void,
+  isExternalBusy?: () => boolean
 ) {
   const open = ref(false);
   const loading = ref(false);
@@ -36,6 +37,17 @@ export function useWriteback(
   const undoSpecial = ref(0);
   const logLines = ref<string[]>([]);
   let undoRev = 0;
+
+  function syncExcludedForCategory(category: string, checkedSet: ReadonlySet<number>): void {
+    const members = rowMembersMap.value[category] ?? [];
+    if (!members.length) return;
+    const next = new Set(excludedMids.value);
+    for (const m of members) {
+      if (checkedSet.has(m.mid)) next.delete(m.mid);
+      else next.add(m.mid);
+    }
+    excludedMids.value = next;
+  }
 
   function rebuildPlanFromSelection(rows: WritePlanRow[]): void {
     const nextRows = rows.map((r) => {
@@ -115,7 +127,7 @@ export function useWriteback(
           uname: nameMap.get(mid) ?? String(mid),
           special: specSet.has(mid),
         }));
-        checkedRec[row.category] = new Set(row.fids.filter((mid) => !excludedMids.value.has(mid)));
+        checkedRec[row.category] = row.skip ? new Set() : new Set(row.fids.filter((mid) => !excludedMids.value.has(mid)));
         prefRec[row.category] = row.target !== 'skip' ? row.target : 'new';
       }
       rowMembersMap.value = membersRec;
@@ -133,13 +145,16 @@ export function useWriteback(
 
   function updateRowTarget(category: string, value: string): void {
     if (!plan.value) return;
-    if (value !== 'skip') {
+    if (value === 'skip') {
+      const empty = new Set<number>();
+      rowCheckedMap.value = { ...rowCheckedMap.value, [category]: empty };
+      syncExcludedForCategory(category, empty);
+    } else {
       rowPreferredTarget.value = { ...rowPreferredTarget.value, [category]: value };
       if ((rowCheckedMap.value[category]?.size ?? 0) === 0 && (rowMembersMap.value[category]?.length ?? 0) > 0) {
-        rowCheckedMap.value = {
-          ...rowCheckedMap.value,
-          [category]: new Set(rowMembersMap.value[category]!.map((m) => m.mid)),
-        };
+        const allSet = new Set(rowMembersMap.value[category]!.map((m) => m.mid));
+        rowCheckedMap.value = { ...rowCheckedMap.value, [category]: allSet };
+        syncExcludedForCategory(category, allSet);
       }
     }
     const nextRows = plan.value.rows.map((r) => {
@@ -152,11 +167,17 @@ export function useWriteback(
 
   function toggleRowChecked(category: string, checked: boolean): void {
     if (!plan.value) return;
-    if (checked && (rowCheckedMap.value[category]?.size ?? 0) === 0 && (rowMembersMap.value[category]?.length ?? 0) > 0) {
-      rowCheckedMap.value = {
-        ...rowCheckedMap.value,
-        [category]: new Set(rowMembersMap.value[category]!.map((m) => m.mid)),
-      };
+    if (!checked) {
+      const empty = new Set<number>();
+      rowCheckedMap.value = { ...rowCheckedMap.value, [category]: empty };
+      syncExcludedForCategory(category, empty);
+    } else if ((rowMembersMap.value[category]?.length ?? 0) > 0) {
+      const nextSet =
+        (rowCheckedMap.value[category]?.size ?? 0) === 0
+          ? new Set(rowMembersMap.value[category]!.map((m) => m.mid))
+          : rowCheckedMap.value[category]!;
+      rowCheckedMap.value = { ...rowCheckedMap.value, [category]: nextSet };
+      syncExcludedForCategory(category, nextSet);
     }
     const nextRows = plan.value.rows.map((r) => {
       if (r.category !== category) return { ...r };
@@ -173,6 +194,7 @@ export function useWriteback(
     if (cur.has(mid)) cur.delete(mid);
     else cur.add(mid);
     rowCheckedMap.value = { ...rowCheckedMap.value, [category]: cur };
+    syncExcludedForCategory(category, cur);
     const nextRows = plan.value.rows.map((r) => {
       if (r.category !== category) return { ...r };
       if (cur.size === 0) return { ...r, skip: true };
@@ -185,20 +207,25 @@ export function useWriteback(
   function selectAllPlan(checked: boolean): void {
     if (!plan.value) return;
     const nextChecked: Record<string, Set<number>> = { ...rowCheckedMap.value };
+    const nextExcluded = new Set(excludedMids.value);
     const nextRows = plan.value.rows.map((r) => {
       const members = rowMembersMap.value[r.category] ?? [];
       if (!checked) {
         nextChecked[r.category] = new Set();
+        for (const m of members) nextExcluded.add(m.mid);
         return { ...r, skip: true };
       }
       if (UNCLASSIFIED.has(r.category) || !members.length) {
         return { ...r, skip: true };
       }
-      nextChecked[r.category] = new Set(members.map((m) => m.mid));
+      const allSet = new Set(members.map((m) => m.mid));
+      nextChecked[r.category] = allSet;
+      for (const m of members) nextExcluded.delete(m.mid);
       const target = r.target === 'skip' ? (rowPreferredTarget.value[r.category] ?? 'new') : r.target;
       return { ...r, skip: false, target };
     });
     rowCheckedMap.value = nextChecked;
+    excludedMids.value = nextExcluded;
     rebuildPlanFromSelection(nextRows);
   }
 
@@ -207,6 +234,10 @@ export function useWriteback(
     opts: { beforeWriteback?: () => Promise<boolean> } = {}
   ): Promise<void> {
     if (!plan.value || !plan.value.canRun || !confirmed.value || busy.value) return;
+    if (isExternalBusy?.()) {
+      notify('后台有其他任务正在运行，请先等待完成或停止', 'warn');
+      return;
+    }
     if (opts.beforeWriteback) {
       const okSnap = await opts.beforeWriteback();
       if (!okSnap) {
@@ -251,6 +282,10 @@ export function useWriteback(
 
   async function executeUndo(): Promise<void> {
     if (busy.value) return;
+    if (isExternalBusy?.()) {
+      notify('后台有其他任务正在运行，请先等待完成或停止', 'warn');
+      return;
+    }
     const entries = await host.storage.getUndoLog();
     if (!entries.length) {
       notify('没有可撤销的写回记录', 'info');

@@ -106,13 +106,19 @@ export async function captureOnlineGroupSnapshot(
   const ps = 50;
   for (const tagid of tagidsToScan) {
     onProgress?.(`正在读取分组 ${tagid} 成员…`);
+    const seenMids = new Set<number>();
     for (let pn = 1; pn <= maxPagesPerGroup; pn++) {
       const res = await relationTagMembers({ tagid, pn, ps });
       const list = res?.list ?? [];
       if (!list.length) break;
+      let added = 0;
       for (const u of list) {
         const mid = Number(u.mid);
         if (!Number.isFinite(mid) || mid <= 0) continue;
+        if (!seenMids.has(mid)) {
+          seenMids.add(mid);
+          added += 1;
+        }
         const cur = memberMap.get(mid) ?? {
           mid,
           uname: String(u.uname ?? ''),
@@ -124,7 +130,7 @@ export async function captureOnlineGroupSnapshot(
         else if (tagid > 0 && cur.origTag === 0) cur.origTag = tagid;
         memberMap.set(mid, cur);
       }
-      if (list.length < ps) break;
+      if (added === 0 || list.length < ps) break;
       if (delayMs > 0) await sleep(delayMs);
     }
   }

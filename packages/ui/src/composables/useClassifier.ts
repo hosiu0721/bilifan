@@ -165,6 +165,8 @@ export function useClassifier(
       return false;
     }
 
+    const latestAssigns = await host.storage.getAssignments();
+    const validCatNames = new Set(cats.map((c) => c.name));
     const prevMap = new Map(baseResults.map((r) => [r.mid, r]));
     let targetUps = upsWithVideos;
     if (classifyScope.value === 'selected') {
@@ -176,10 +178,15 @@ export function useClassifier(
       }
     } else if (classifyScope.value === 'unclassified' && prevMap.size > 0) {
       targetUps = upsWithVideos.filter((u) => {
+        const forced = latestAssigns[String(u.mid)];
+        if (forced?.some((name) => validCatNames.has(name))) return false;
         const prev = prevMap.get(u.mid);
         return !prev || !prev.primary || prev.primary === '未分类' || prev.primary === '未抓到视频';
       });
       if (!targetUps.length) {
+        assignments.value = latestAssigns;
+        checkStale(assignments.value, cats);
+        applyManualOverrides();
         if (!silent) notify('当前已没有待重算的未分类 UP', 'info');
         return true;
       }

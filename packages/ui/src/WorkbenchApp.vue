@@ -44,8 +44,30 @@ const inspect = useInspectActions(
   () => Boolean(writeback.busy.value) || Boolean(snapshots.busy.value)
 );
 inspectRef = inspect;
-const writeback = useWriteback(host, notify);
-const snapshots = useGroupSnapshots(host, notify);
+const writeback = useWriteback(
+  host,
+  notify,
+  () =>
+    crawler.running.value ||
+    crawler.syncing.value ||
+    crawler.tidsRunning.value ||
+    inspect.running.value ||
+    inspect.fansRunning.value ||
+    inspect.searchingRemote.value ||
+    Boolean(snapshots.busy.value)
+);
+const snapshots = useGroupSnapshots(
+  host,
+  notify,
+  () =>
+    crawler.running.value ||
+    crawler.syncing.value ||
+    crawler.tidsRunning.value ||
+    inspect.running.value ||
+    inspect.fansRunning.value ||
+    inspect.searchingRemote.value ||
+    Boolean(writeback.busy.value)
+);
 
 const step = ref<1 | 2 | 3 | 4>(1);
 const anyTaskBusy = computed(
@@ -164,6 +186,10 @@ function handleClassifySelected(): void {
 }
 
 async function handleOpenWriteback(): Promise<void> {
+  if (anyTaskBusy.value) {
+    notify('后台任务正在运行，请先停止后再打开写回抽屉', 'warn');
+    return;
+  }
   await snapshots.loadHistory();
   await writeback.openDrawer(classifier.groups.value, classifier.results.value, crawler.ups.value);
 }
@@ -335,6 +361,7 @@ onMounted(async () => {
         :categories="classifier.parsedCategories.value"
         :ups="crawler.ups.value"
         :excluded-mids="writeback.excludedMids.value"
+        :other-busy="anyTaskBusy"
         :notify="notify"
         @change-category="(mid, cat) => classifier.setManualCategory(mid, cat)"
         @toggle-writeback="(mid) => writeback.toggleWritebackMid(mid)"
@@ -351,6 +378,7 @@ onMounted(async () => {
       :open="writeback.open.value"
       :loading="writeback.loading.value"
       :busy="writeback.busy.value"
+      :other-busy="crawler.running.value || crawler.syncing.value || crawler.tidsRunning.value || inspect.running.value || inspect.fansRunning.value || inspect.searchingRemote.value"
       v-model:confirmed="writeback.confirmed.value"
       :existing-groups="writeback.existingGroups.value"
       :plan="writeback.plan.value"

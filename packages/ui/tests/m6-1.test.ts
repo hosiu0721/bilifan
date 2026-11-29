@@ -108,6 +108,7 @@ function createM6MockHost(opts: {
     groups: async () => [{ tagid: 100, name: '游戏', count: 1 }],
     createGroup: async ({ name }) => ({ name, tagid: 200 }),
     setGroup: async ({ fids, tagid }) => ({ count: fids.length, tagid }),
+    followUser: async ({ fid }) => ({ fid, status: 'followed' }),
     diag: async () => ({ steps: [], me: null }),
     ...(opts.channel ?? {}),
   };

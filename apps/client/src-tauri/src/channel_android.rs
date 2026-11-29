@@ -34,7 +34,7 @@ fn cmd_timeout_ms(cmd: &str) -> u64 {
         "ping" | "whoami" => 6_000,
         "diag" => 45_000,
         "upVideos" | "fillUp" => 35_000,
-        "createGroup" | "setGroup" => 20_000,
+        "createGroup" | "setGroup" | "followUser" => 20_000,
         _ => 25_000,
     }
 }

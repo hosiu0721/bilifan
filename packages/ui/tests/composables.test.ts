@@ -157,6 +157,7 @@ function createMockHost(overrides: {
     groups: async () => [{ tagid: 111, name: '游戏', count: 1 }],
     createGroup: async ({ name }) => ({ name, tagid: 901 }),
     setGroup: async ({ fids, tagid }) => ({ count: fids.length, tagid }),
+    followUser: async ({ fid }) => ({ fid, status: 'followed' }),
     diag: async () => ({ steps: [], me: null }),
     ...(overrides.channel ?? {}),
   };

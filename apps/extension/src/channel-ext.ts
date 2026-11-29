@@ -37,6 +37,7 @@ export function createExtensionChannel(): ChannelPort {
     groups: () => sendBg('groups'),
     createGroup: (opts) => sendBg('createGroup', opts),
     setGroup: (opts) => sendBg('setGroup', opts),
+    followUser: (opts) => sendBg('followUser', opts),
     diag: () => sendBg('diag'),
     resetChannel: async () => {
       await sendBg('resetChannel');

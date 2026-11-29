@@ -3,12 +3,14 @@ import { computed, ref, watch } from 'vue';
 import type { CategoryDef, ClassifyGroup, ClassifyResult, UpSummary } from '@bilifan/host-contract';
 import UpCardList from './UpCardList.vue';
 import SemanticAssistBox from './SemanticAssistBox.vue';
+import WebAiJsonBox from './WebAiJsonBox.vue';
 
 const props = defineProps<{
   results: ClassifyResult[];
   groups: ClassifyGroup[];
   categories: CategoryDef[];
   ups?: UpSummary[];
+  selectedMids?: Set<number>;
   excludedMids?: Set<number>;
   otherBusy?: boolean;
   goneMode: 'group' | 'last';
@@ -18,6 +20,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:goneMode': [v: 'group' | 'last'];
   changeCategory: [mid: number, category: string];
+  applyCategoryBatch: [entries: Array<{ mid: number; category: string }>];
   toggleWriteback: [mid: number];
   batchWriteback: [mids: number[], include: boolean];
   openSpace: [mid: number];
@@ -144,6 +147,16 @@ const filtered = computed(() => {
           :notify="notify"
           @change-category="(mid, cat) => emit('changeCategory', mid, cat)"
           @open-space="(mid) => emit('openSpace', mid)"
+        />
+
+        <WebAiJsonBox
+          :results="results"
+          :filtered="filtered"
+          :categories="categories"
+          :selected-mids="selectedMids"
+          :disabled="otherBusy"
+          :notify="notify"
+          @apply-batch="(entries) => emit('applyCategoryBatch', entries)"
         />
 
         <UpCardList

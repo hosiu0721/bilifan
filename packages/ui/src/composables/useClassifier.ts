@@ -281,6 +281,17 @@ export function useClassifier(
     applyManualOverrides();
   }
 
+  async function setManualCategoriesBatch(entries: Array<{ mid: number; category: string }>): Promise<void> {
+    if (!entries.length) return;
+    for (const item of entries) {
+      const next = item.category === '__auto__' ? [] : [item.category];
+      await host.storage.setAssignments(item.mid, next);
+    }
+    assignments.value = await host.storage.getAssignments();
+    checkStale(assignments.value, parsedCategories.value);
+    applyManualOverrides();
+  }
+
   async function exportResultsJson(): Promise<void> {
     const text = JSON.stringify({ categories: parsedCategories.value, results: results.value }, null, 2);
     await host.platform.saveFile(`bilifan-results-${new Date().toISOString().slice(0, 10)}.json`, text, 'application/json');
@@ -333,6 +344,7 @@ export function useClassifier(
     runClassify,
     applyManualOverrides,
     setManualCategory,
+    setManualCategoriesBatch,
     exportResultsJson,
     exportResultsCsv,
     resetBase: () => {

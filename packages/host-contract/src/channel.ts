@@ -43,6 +43,7 @@ export interface ChannelPort {
   groups(): Promise<BiliRelationTag[]>;
   createGroup(opts: { name: string }): Promise<{ name: string; tagid: number }>;
   setGroup(opts: { fids: number[]; tagid: number | string | number[] }): Promise<{ count: number; tagid: number | string | number[] }>;
+  followUser(opts: { fid: number }): Promise<{ fid: number; status: 'followed' | 'already' | 'self' }>;
   diag(): Promise<{ steps: DiagStep[]; me: AccountInfo | null }>;
   resetChannel?(): Promise<void>;
   switchChannel?(opts: { mid?: number }): Promise<void>;
@@ -64,4 +65,5 @@ export type ChannelCommandName =
   | 'groups'
   | 'createGroup'
   | 'setGroup'
+  | 'followUser'
   | 'diag';

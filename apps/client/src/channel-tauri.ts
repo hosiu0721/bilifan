@@ -50,6 +50,7 @@ export function createTauriChannel(): ChannelPort {
     groups: () => callChannel('groups'),
     createGroup: (opts) => callChannel('createGroup', opts),
     setGroup: (opts) => callChannel('setGroup', opts),
+    followUser: (opts) => callChannel('followUser', opts),
     diag: () => callChannel('diag'),
     resetChannel: () => invoke<void>('channel_reset'),
     switchChannel: (opts) => invoke<void>('channel_switch', { mid: opts.mid ?? null }),

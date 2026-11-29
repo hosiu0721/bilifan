@@ -441,4 +441,24 @@ export class BiliApi {
       : String(tagid).trim();
     return this.post('/x/relation/tags/addUsers', { fids: list.join(','), tagids: tagStr });
   }
+
+  /**
+   * 关注指定 UP（act=1, re_src=11），绝不自动重放。
+   * 22014=已关注；22001=不能关注自己；其余错误抛出 BiliError。
+   */
+  async followUser(fid: number): Promise<{ fid: number; status: 'followed' | 'already' | 'self' }> {
+    const id = Math.trunc(Number(fid));
+    if (!Number.isFinite(id) || id <= 0) throw new BiliError(-400, '无效的目标 UP mid', '/x/relation/modify');
+    if (!this.csrf) throw new BiliError(-111, '缺少 bili_jct（CSRF），请确认已登录 B 站', '/x/relation/modify');
+    try {
+      await this.post('/x/relation/modify', { fid: id, act: 1, re_src: 11 });
+      return { fid: id, status: 'followed' };
+    } catch (e) {
+      if (e instanceof BiliError) {
+        if (e.code === 22014) return { fid: id, status: 'already' };
+        if (e.code === 22001) return { fid: id, status: 'self' };
+      }
+      throw e;
+    }
+  }
 }

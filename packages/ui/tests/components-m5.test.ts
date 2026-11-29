@@ -225,6 +225,7 @@ describe('M5 UI SSR rendering contracts (D14/D15)', () => {
       groups: async () => [],
       createGroup: async ({ name }) => ({ name, tagid: 1 }),
       setGroup: async ({ fids, tagid }) => ({ count: fids.length, tagid }),
+      followUser: async ({ fid }) => ({ fid, status: 'followed' }),
       diag: async () => ({ steps: [], me: null }),
     };
     const platform: PlatformPort = {

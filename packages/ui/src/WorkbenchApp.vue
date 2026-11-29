@@ -8,6 +8,7 @@ import { useClassifier } from './composables/useClassifier.js';
 import { useWriteback } from './composables/useWriteback.js';
 import { useGroupSnapshots } from './composables/useGroupSnapshots.js';
 import { useHostActions } from './composables/useHostActions.js';
+import { useCrossAccount } from './composables/useCrossAccount.js';
 import TopStatusBar from './components/TopStatusBar.vue';
 import StepCrawlPanel from './components/StepCrawlPanel.vue';
 import StepInspectPanel from './components/StepInspectPanel.vue';
@@ -15,6 +16,7 @@ import StepCategoryPanel, { type OrigGroupOption } from './components/StepCatego
 import StepResultPanel from './components/StepResultPanel.vue';
 import WritebackDrawer from './components/WritebackDrawer.vue';
 import DiagModal from './components/DiagModal.vue';
+import DevCrossAccountModal from './components/DevCrossAccountModal.vue';
 
 const host = useHost();
 const { toast, show: notify } = useToast();
@@ -34,14 +36,15 @@ const crawler = useCrawler(
     inspect.fansRunning.value ||
     inspect.searchingRemote.value ||
     Boolean(writeback.busy.value) ||
-    Boolean(snapshots.busy.value)
+    Boolean(snapshots.busy.value) ||
+    crossAccount.busy.value
 );
 const inspect = useInspectActions(
   host,
   crawler,
   notify,
   refreshClassifiedIfPresent,
-  () => Boolean(writeback.busy.value) || Boolean(snapshots.busy.value)
+  () => Boolean(writeback.busy.value) || Boolean(snapshots.busy.value) || crossAccount.busy.value
 );
 inspectRef = inspect;
 const writeback = useWriteback(
@@ -54,7 +57,8 @@ const writeback = useWriteback(
     inspect.running.value ||
     inspect.fansRunning.value ||
     inspect.searchingRemote.value ||
-    Boolean(snapshots.busy.value)
+    Boolean(snapshots.busy.value) ||
+    crossAccount.busy.value
 );
 const snapshots = useGroupSnapshots(
   host,
@@ -66,7 +70,21 @@ const snapshots = useGroupSnapshots(
     inspect.running.value ||
     inspect.fansRunning.value ||
     inspect.searchingRemote.value ||
-    Boolean(writeback.busy.value)
+    Boolean(writeback.busy.value) ||
+    crossAccount.busy.value
+);
+const crossAccount = useCrossAccount(
+  host,
+  notify,
+  () =>
+    crawler.running.value ||
+    crawler.syncing.value ||
+    crawler.tidsRunning.value ||
+    inspect.running.value ||
+    inspect.fansRunning.value ||
+    inspect.searchingRemote.value ||
+    Boolean(writeback.busy.value) ||
+    Boolean(snapshots.busy.value)
 );
 
 const step = ref<1 | 2 | 3 | 4>(1);
@@ -79,9 +97,13 @@ const anyTaskBusy = computed(
     inspect.fansRunning.value ||
     inspect.searchingRemote.value ||
     Boolean(writeback.busy.value) ||
-    Boolean(snapshots.busy.value)
+    Boolean(snapshots.busy.value) ||
+    crossAccount.busy.value
 );
 const busyTaskLabel = computed(() => {
+  if (crossAccount.busy.value) {
+    return `正在跨号迁移（${crossAccount.progress.doneFollows}/${crossAccount.progress.totalFollows}）`;
+  }
   if (snapshots.busy.value === 'capture') return '正在抓取线上分组备份';
   if (snapshots.busy.value === 'restore') return '正在复原分组备份';
   if (writeback.busy.value === 'undo') return '正在撤销写回';
@@ -227,6 +249,7 @@ onMounted(async () => {
       @open-diag="runDiag()"
       @export-bundle="handleExportBundle()"
       @import-bundle="handleImportBundle()"
+      @open-dev="crossAccount.openModal()"
     />
 
     <nav class="bf-steps" aria-label="工作流步骤">
@@ -276,7 +299,7 @@ onMounted(async () => {
         :running="crawler.running.value"
         :syncing="crawler.syncing.value"
         :tids-running="crawler.tidsRunning.value"
-        :other-busy="inspect.running.value || inspect.fansRunning.value || inspect.searchingRemote.value || Boolean(writeback.busy.value) || Boolean(snapshots.busy.value)"
+        :other-busy="inspect.running.value || inspect.fansRunning.value || inspect.searchingRemote.value || Boolean(writeback.busy.value) || Boolean(snapshots.busy.value) || crossAccount.busy.value"
         :dark-overlay="crawler.darkOverlay.value"
         :supports-keep-awake="host.platform.capabilities.supportsKeepAwake"
         :progress="crawler.progress"
@@ -305,7 +328,7 @@ onMounted(async () => {
         :running="inspect.running.value"
         :fans-running="inspect.fansRunning.value"
         :searching-remote="inspect.searchingRemote.value"
-        :other-busy="crawler.running.value || crawler.syncing.value || crawler.tidsRunning.value || Boolean(writeback.busy.value) || Boolean(snapshots.busy.value)"
+        :other-busy="crawler.running.value || crawler.syncing.value || crawler.tidsRunning.value || Boolean(writeback.busy.value) || Boolean(snapshots.busy.value) || crossAccount.busy.value"
         :channel-ok="crawler.channelOk.value"
         :active-mid="inspect.activeMid.value"
         :progress="inspect.progress"
@@ -360,10 +383,12 @@ onMounted(async () => {
         :groups="classifier.groups.value"
         :categories="classifier.parsedCategories.value"
         :ups="crawler.ups.value"
+        :selected-mids="inspect.selectedMids.value"
         :excluded-mids="writeback.excludedMids.value"
         :other-busy="anyTaskBusy"
         :notify="notify"
         @change-category="(mid, cat) => classifier.setManualCategory(mid, cat)"
+        @apply-category-batch="(entries) => classifier.setManualCategoriesBatch(entries)"
         @toggle-writeback="(mid) => writeback.toggleWritebackMid(mid)"
         @batch-writeback="(mids, include) => writeback.setWritebackMids(mids, include)"
         @open-space="(mid) => host.platform.openExternal(`https://space.bilibili.com/${mid}`)"
@@ -378,7 +403,7 @@ onMounted(async () => {
       :open="writeback.open.value"
       :loading="writeback.loading.value"
       :busy="writeback.busy.value"
-      :other-busy="crawler.running.value || crawler.syncing.value || crawler.tidsRunning.value || inspect.running.value || inspect.fansRunning.value || inspect.searchingRemote.value"
+      :other-busy="crawler.running.value || crawler.syncing.value || crawler.tidsRunning.value || inspect.running.value || inspect.fansRunning.value || inspect.searchingRemote.value || crossAccount.busy.value"
       v-model:confirmed="writeback.confirmed.value"
       :existing-groups="writeback.existingGroups.value"
       :plan="writeback.plan.value"
@@ -410,6 +435,36 @@ onMounted(async () => {
       :error="diagError"
       @close="diagOpen = false"
       @rerun="runDiag()"
+    />
+
+    <DevCrossAccountModal
+      :open="crossAccount.open.value"
+      :busy="crossAccount.busy.value"
+      :loading-diff="crossAccount.loadingDiff.value"
+      :other-busy="crawler.running.value || crawler.syncing.value || crawler.tidsRunning.value || inspect.running.value || inspect.fansRunning.value || inspect.searchingRemote.value || Boolean(writeback.busy.value) || Boolean(snapshots.busy.value)"
+      :source-format="crossAccount.sourceFormat.value"
+      :source-account="crossAccount.sourceAccount.value"
+      :target-account="crossAccount.targetAccount.value"
+      :plan="crossAccount.plan.value"
+      :selected-mids="crossAccount.selectedMids.value"
+      :selected-count="crossAccount.selectedCount.value"
+      :done-count="crossAccount.doneSet.value.size"
+      :sync-special="crossAccount.syncSpecial.value"
+      :max-new-follows="crossAccount.maxNewFollows.value"
+      :logs="crossAccount.logs.value"
+      :progress="crossAccount.progress"
+      @close="crossAccount.closeModal()"
+      @load-text="(t, n) => crossAccount.loadSourceText(t, n)"
+      @pick-file="crossAccount.pickSourceFile()"
+      @refresh-diff="crossAccount.refreshDiff()"
+      @clear-checkpoint="crossAccount.clearCheckpoint()"
+      @toggle-member="(m) => crossAccount.toggleMember(m)"
+      @toggle-group="(c, v) => crossAccount.toggleGroup(c, v)"
+      @toggle-all="(v) => crossAccount.toggleAll(v)"
+      @update:sync-special="(v) => (crossAccount.syncSpecial.value = v)"
+      @update:max-new-follows="(v) => (crossAccount.maxNewFollows.value = v)"
+      @start-clone="crossAccount.startClone()"
+      @pause-clone="crossAccount.pauseClone()"
     />
 
     <div v-if="toast.visible" class="bf-toast" :class="`is-${toast.level}`" role="status">

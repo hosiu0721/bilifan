@@ -57,14 +57,17 @@ check(
 
 const retrySrc = read('packages/core/src/retry-policy.ts');
 check(
-  retrySrc.includes("'createGroup'") && retrySrc.includes("'setGroup'") && retrySrc.includes('WRITE_COMMANDS.has(cmd)'),
-  'retry-policy.ts：WRITE_COMMANDS 包含 createGroup / setGroup 且 canReplay 强制拒绝重放'
+  retrySrc.includes("'createGroup'") &&
+    retrySrc.includes("'setGroup'") &&
+    retrySrc.includes("'followUser'") &&
+    retrySrc.includes('WRITE_COMMANDS.has(cmd)'),
+  'retry-policy.ts：WRITE_COMMANDS 包含 createGroup / setGroup / followUser 且 canReplay 强制拒绝重放'
 );
 
 const channelPolicyRs = rustProdCode(read('apps/client/src-tauri/src/channel_policy.rs'));
 check(
-  channelPolicyRs.includes('"createGroup" | "setGroup"') && channelPolicyRs.includes('return false;'),
-  'channel_policy.rs：Rust 侧 can_replay_command 与 core 同步拒绝写命令重放'
+  channelPolicyRs.includes('"createGroup" | "setGroup" | "followUser"') && channelPolicyRs.includes('return false;'),
+  'channel_policy.rs：Rust 侧 can_replay_command 与 core 同步拒绝写命令重放（含 followUser）'
 );
 check(
   channelPolicyRs.includes('if (nonce !== CALL_NONCE) return;') && !channelPolicyRs.includes('getInvoke'),
@@ -145,14 +148,16 @@ const useWritebackSrc = stripComments(read('packages/ui/src/composables/useWrite
 const useInspectSrc = stripComments(read('packages/ui/src/composables/useInspectActions.ts'));
 const useSnapSrc = stripComments(read('packages/ui/src/composables/useGroupSnapshots.ts'));
 const useHostActSrc = stripComments(read('packages/ui/src/composables/useHostActions.ts'));
+const useCrossSrc = stripComments(read('packages/ui/src/composables/useCrossAccount.ts'));
 check(
   wbApp.includes('setBusyState') &&
     !useCrawlerSrc.includes('setBusyState') &&
     !useWritebackSrc.includes('setBusyState') &&
     !useInspectSrc.includes('setBusyState') &&
     !useSnapSrc.includes('setBusyState') &&
-    !useHostActSrc.includes('setBusyState'),
-  'UI 忙态：仅由 WorkbenchApp.vue 聚合单一处调用 setBusyState（含 useInspectActions / useGroupSnapshots / useHostActions 禁调检查）'
+    !useHostActSrc.includes('setBusyState') &&
+    !useCrossSrc.includes('setBusyState'),
+  'UI 忙态：仅由 WorkbenchApp.vue 聚合单一处调用 setBusyState（含 useInspectActions / useGroupSnapshots / useHostActions / useCrossAccount 禁调检查）'
 );
 
 /* ---------------- 5.5 M5/M6 护栏（API 双队列、静态分区、分组快照单次无删组） ---------------- */
@@ -192,6 +197,17 @@ check(
 check(
   followSyncSrc.includes('total < 2000') && followSyncSrc.includes('seen.size >= total'),
   'followings-sync.ts：保留 < 2000 且未截断稳态零额外请求分支'
+);
+
+const webAiSrc = stripComments(read('packages/core/src/web-llm-json.ts'));
+const crossCoreSrc = stripComments(read('packages/core/src/cross-account.ts'));
+check(
+  !/\bfetch\s*\(|createGroup|setGroup|followUser|relation\/tags|relation\/modify/.test(webAiSrc),
+  'web-llm-json.ts：严格纯本地转换，绝不调用写接口或网络请求'
+);
+check(
+  crossCoreSrc.includes('callOnce') && !/setAccount|setFollowings|setUps|saveUpVideos/.test(crossCoreSrc),
+  'cross-account.ts：写命令全部通过 callOnce 单次执行，且绝不写入宿主 StoragePort'
 );
 
 /* ---------------- 6. 宿主配置元信息与 v2 体积护栏 ---------------- */

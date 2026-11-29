@@ -77,6 +77,7 @@ describe('inpage-runtime & built inpage-bundle.iife.js contract', () => {
       'createGroup',
       'diag',
       'fillUp',
+      'followUser',
       'followings',
       'followingsSearch',
       'groups',

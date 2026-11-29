@@ -57,7 +57,7 @@ fn cmd_timeout(cmd: &str) -> Duration {
         "ping" | "whoami" => Duration::from_secs(6),
         "diag" => Duration::from_secs(45),
         "upVideos" | "fillUp" => Duration::from_secs(35),
-        "createGroup" | "setGroup" => Duration::from_secs(20),
+        "createGroup" | "setGroup" | "followUser" => Duration::from_secs(20),
         _ => Duration::from_secs(25),
     }
 }

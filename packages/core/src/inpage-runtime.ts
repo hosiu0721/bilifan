@@ -246,6 +246,11 @@ export function createInpageDispatcher({
       return { count: list.length, tagid: Array.isArray(tagid) ? targetTag : (tagid as number | string) };
     },
 
+    followUser: async ({ fid }) => {
+      const a = getApi();
+      return a.followUser(Number(fid));
+    },
+
     diag: async () => {
       const steps: DiagStep[] = [];
       const a = getApi();

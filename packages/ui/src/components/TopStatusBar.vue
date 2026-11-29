@@ -23,6 +23,7 @@ const emit = defineEmits<{
   openDiag: [];
   exportBundle: [];
   importBundle: [];
+  openDev: [];
 }>();
 
 const accountFace = computed(() => normalizeAvatarUrl(props.account?.face));
@@ -93,6 +94,14 @@ const hostLabel: Record<HostKind, string> = {
       <button type="button" class="bf-btn bf-btn-ghost" @click="emit('openDiag')">诊断</button>
       <button type="button" class="bf-btn bf-btn-ghost" @click="emit('exportBundle')">导出包</button>
       <button type="button" class="bf-btn bf-btn-ghost" :disabled="!!busy" @click="emit('importBundle')">导入包</button>
+      <button
+        type="button"
+        class="bf-btn bf-btn-ghost"
+        title="开发者模式：跨账号关注与分组克隆"
+        @click="emit('openDev')"
+      >
+        开发者
+      </button>
     </div>
   </header>
 </template>

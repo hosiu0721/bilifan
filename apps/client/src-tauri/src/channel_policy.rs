@@ -32,7 +32,7 @@ pub fn is_allowed_login_url(url: &Url) -> bool {
 
 /// 与 @bilifan/core retry-policy.ts 保持一致：写命令绝不重放
 pub fn can_replay_command(cmd: &str, code: i64) -> bool {
-    if matches!(cmd, "createGroup" | "setGroup") {
+    if matches!(cmd, "createGroup" | "setGroup" | "followUser") {
         return false;
     }
     !matches!(
@@ -234,6 +234,7 @@ mod tests {
         for code in [-1, -400, -412, -992, -995, 0, 500] {
             assert!(!can_replay_command("createGroup", code));
             assert!(!can_replay_command("setGroup", code));
+            assert!(!can_replay_command("followUser", code));
         }
         assert!(can_replay_command("upVideos", -1));
         assert!(!can_replay_command("upVideos", -412));

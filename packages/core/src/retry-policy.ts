@@ -1,12 +1,12 @@
 /**
  * retry-policy.ts — 哪些请求可以重试/重放（全局单一出处）
  *
- * 铁律：写命令（createGroup / setGroup）存在网络假失败（已落库但丢响应），
+ * 铁律：写命令（createGroup / setGroup / followUser）存在网络假失败（已落库但丢响应），
  * 任何层、任何错误码下都绝不自动重放。
  */
 
 /** 会改账号的写命令：任何情况下都不重放 */
-export const WRITE_COMMANDS: ReadonlySet<string> = new Set(['createGroup', 'setGroup']);
+export const WRITE_COMMANDS: ReadonlySet<string> = new Set(['createGroup', 'setGroup', 'followUser']);
 
 /** 风控类错误码：-352 校验 / -412 IP 限流 / -799 请求过频 */
 export const RISK_CODES: ReadonlySet<number> = new Set([-352, -412, -799]);

@@ -19,13 +19,37 @@ export const SCHEMA = 'bilifan/1' as const;
 const num = (v: unknown): number => (Number.isFinite(Number(v)) ? Number(v) : 0);
 
 /**
- * 解析 B 站关注列表接口的 tag 字段（null / [] / [tagid, ...] / number）。
- * 空数组 [] 归为默认分组 0；含 -10 标为特别关注（全局单一出处）。
+ * 头像地址安全归一化（D15）：
+ * - 将 http:// 与 // 协议升级为 https://，消除桌面 CSP img-src 拦截明文 http://i0.hdslb.com；
+ * - 仅放行 https:// 与合法 data:image/，其余协议（javascript:/file:/相对路径等）返回空串走首字圆标兜底。
  */
-export function parseOrigTag(rawTag: unknown): { origTag: number; special: boolean } {
+export function normalizeAvatarUrl(raw: unknown): string {
+  const s = typeof raw === 'string' ? raw.trim() : '';
+  if (!s) return '';
+  if (/^data:image\/[a-z0-9.+-]+(?:;[^,]*)?,/i.test(s)) return s;
+  const upgraded = s.startsWith('//')
+    ? `https:${s}`
+    : /^http:\/\//i.test(s)
+      ? `https://${s.slice(7)}`
+      : s;
+  if (!/^https:\/\//i.test(upgraded)) return '';
+  try {
+    const u = new URL(upgraded);
+    return u.protocol === 'https:' && u.hostname ? u.toString() : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * 解析 B 站关注列表接口的 tag 字段（null / [] / [tagid, ...] / number）与顶层 special。
+ * 空数组 [] 归为默认分组 0；含 -10 或 special === 1 标为特别关注（全局单一出处）。
+ */
+export function parseOrigTag(rawTag: unknown, rawSpecial: unknown = false): { origTag: number; special: boolean } {
   const first = Array.isArray(rawTag) ? rawTag[0] : rawTag;
   const origTag = first == null || !Number.isFinite(Number(first)) ? 0 : Number(first);
-  const special = Array.isArray(rawTag) ? rawTag.some((t) => Number(t) === -10) : origTag === -10;
+  const fromTag = Array.isArray(rawTag) ? rawTag.some((t) => Number(t) === -10) : origTag === -10;
+  const special = fromTag || Number(rawSpecial) === 1 || rawSpecial === true;
   return { origTag, special };
 }
 
@@ -93,7 +117,7 @@ export function normalizeUp(u: Record<string, unknown> | null | undefined): Norm
   const out: NormalizedUp = {
     mid: num(u.mid),
     uname: String(u.uname ?? ''),
-    face: String(u.face ?? ''),
+    face: normalizeAvatarUrl(u.face),
     sign: String(u.sign ?? ''),
     origTag: num(u.origTag),
     special: !!u.special || num(u.origTag) === -10,
@@ -149,19 +173,24 @@ export function buildBundle({
     schema: SCHEMA,
     exportedAt: new Date().toISOString(),
     source,
-    account: account ? { mid: num(account.mid), uname: String(account.uname ?? ''), face: String(account.face ?? '') } : null,
+    account: account
+      ? { mid: num(account.mid), uname: String(account.uname ?? ''), face: normalizeAvatarUrl(account.face) }
+      : null,
     followings: followings
       ? {
           total: num(followings.total),
           pages: num(followings.pages),
           ts: num(followings.ts),
+          ...(followings.truncated ? { truncated: true } : {}),
+          ...(followings.warning ? { warning: String(followings.warning) } : {}),
           list: (followings.list ?? []).map((u) => ({
             mid: num(u.mid),
             uname: String(u.uname ?? ''),
-            face: String(u.face ?? ''),
+            face: normalizeAvatarUrl(u.face),
             sign: String(u.sign ?? ''),
             mtime: num(u.mtime),
             tag: u.tag ?? null,
+            ...(Number(u.special) === 1 || u.special === true ? { special: 1 } : {}),
           })),
         }
       : null,
@@ -296,6 +325,7 @@ export function mergeBundle(
       curUps[inc.mid] = {
         ...cur,
         ...inc,
+        face: inc.face || normalizeAvatarUrl(cur.face),
         special: inc.special || Boolean(cur.special),
         origTag: cur.origTag ?? inc.origTag,
       };
@@ -305,7 +335,7 @@ export function mergeBundle(
       curUps[inc.mid] = {
         ...cur,
         uname: cur.uname || inc.uname,
-        face: cur.face || inc.face,
+        face: normalizeAvatarUrl(cur.face) || inc.face,
         sign: cur.sign || inc.sign,
       };
       stats.keptUps += 1;

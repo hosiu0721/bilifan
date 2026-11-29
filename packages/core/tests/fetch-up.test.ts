@@ -166,4 +166,61 @@ describe('fetch-up & fill-up', () => {
     expect(viewCalls).toBe(1);
     expect(res.errors.some((e) => /分区补齐失败/.test(e.message))).toBe(true);
   });
+
+  it('fetches relationStat fans by default including no-upload UPs and never blocks on relationStat error (D13)', async () => {
+    const statCalls: number[] = [];
+    const vids: VideoItem[] = [
+      { bvid: 'BV10', title: 'v', play: 50, pubdate: 1790000000, tname: '科技', source: 'recent', tags: [] },
+    ];
+    const makeApi = (opts: { empty?: boolean; failStat?: boolean } = {}) => {
+      const fans = new Map<string, number>();
+      return {
+        fans,
+        limiter: new Limiter({ interval: 0, concurrency: 2 }),
+        async spaceVideosInfo() {
+          return opts.empty ? { list: [], count: 0, tids: [] } : { list: vids, count: 1, tids: [] };
+        },
+        async videoTags() {
+          return ['AI'];
+        },
+        async videoView() {
+          return { tname: '科技', tnameV2: '', view: 50 };
+        },
+        async relationStat(mid: number | string) {
+          statCalls.push(Number(mid));
+          if (opts.failStat) throw Object.assign(new Error('stat timeout'), { code: -995 });
+          fans.set(String(mid), 8888);
+          return { mid, fans: 8888 };
+        },
+      };
+    };
+
+    // 正常 UP 默认抓粉丝数
+    const rNormal = await createUpFetcher(makeApi())(101, { mode: 'standard' });
+    expect(rNormal.fans).toBe(8888);
+    expect(statCalls).toContain(101);
+
+    // 0 投稿 no-upload UP 同样默认抓粉丝数
+    const rNoUp = await createUpFetcher(makeApi({ empty: true }))(102, { mode: 'standard' });
+    expect(rNoUp.emptyKind).toBe('no-upload');
+    expect(rNoUp.fans).toBe(8888);
+    expect(statCalls).toContain(102);
+
+    // withFans: false 时不请求 relationStat
+    const beforeLen = statCalls.length;
+    const rSkipFans = await createUpFetcher(makeApi())(103, { mode: 'standard', withFans: false });
+    expect(rSkipFans.fans).toBeNull();
+    expect(statCalls.length).toBe(beforeLen);
+
+    // relationStat 失败仅记入 errors，绝不阻断视频或 no-upload 状态
+    const rFailVid = await createUpFetcher(makeApi({ failStat: true }))(104, { mode: 'standard' });
+    expect(rFailVid.videos).toHaveLength(1);
+    expect(rFailVid.fans).toBeNull();
+    expect(rFailVid.errors.some((e) => /粉丝数获取失败/.test(e.message))).toBe(true);
+
+    const rFailEmpty = await createUpFetcher(makeApi({ empty: true, failStat: true }))(105, { mode: 'standard' });
+    expect(rFailEmpty.emptyKind).toBe('no-upload');
+    expect(rFailEmpty.fans).toBeNull();
+    expect(rFailEmpty.errors.some((e) => /粉丝数获取失败/.test(e.message))).toBe(true);
+  });
 });

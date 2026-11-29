@@ -3,19 +3,33 @@ import type {
   DiagStep,
   FetchUpOptions,
   NormalizedTarget,
+  RawFollowing,
   UpRecord,
   WorkPlanItem,
 } from '@bilifan/host-contract';
 import { BiliApi } from './bili-api.js';
 import { createUpFetcher, type UpFetcher } from './fetch-up.js';
+import { runWithTimeout } from './limiter.js';
+import { normalizeAvatarUrl } from './portable.js';
 
 /**
- * inpage-runtime.ts — 三端同构的页面内 12 指令调度器
+ * inpage-runtime.ts — 三端同构的页面内 15 指令调度器
  *
  * 扩展端（WXT bili.content.ts）直接 import 打包；
  * 桌面/Android 端（Tauri）由 vite.inpage.config.ts 构建为单文件 IIFE 注入同源 WebView。
- * 补齐了原扩展端缺失的 upTids 与 fillUp，三端命令集 100% 对齐。
  */
+
+function mapRawFollowing(u: Record<string, unknown>): RawFollowing {
+  return {
+    mid: Number(u.mid),
+    uname: String(u.uname ?? ''),
+    face: normalizeAvatarUrl(u.face),
+    sign: String(u.sign ?? ''),
+    mtime: Number(u.mtime) || 0,
+    tag: (u.tag as number | number[] | null) ?? null,
+    special: Number(u.special) === 1 ? 1 : 0,
+  };
+}
 
 export const INPAGE_NONCE_PLACEHOLDER = '__BF_NONCE__';
 export const NONCE_MISMATCH_CODE = -401;
@@ -129,10 +143,10 @@ export function createInpageDispatcher({
     self: async () => {
       const a = getApi();
       const me = await currentMe(true);
-      return { ...me, csrf: !!a.csrf, hasBuvid: !!getCookie('buvid3') };
+      return { ...me, face: normalizeAvatarUrl(me.face), csrf: !!a.csrf, hasBuvid: !!getCookie('buvid3') };
     },
 
-    followings: async ({ pn = 1, ps = 50 } = {}) => {
+    followings: async ({ pn = 1, ps = 50, order = 'desc', orderType = 'attention' } = {}) => {
       const a = getApi();
       const me = await currentMe(false);
       if (!me.isLogin) throw Object.assign(new Error('未登录 B 站，请先登录再重试'), { code: -101 });
@@ -140,7 +154,13 @@ export function createInpageDispatcher({
       try {
         data = await a.get(
           '/x/relation/followings',
-          { vmid: me.mid, pn: Number(pn) || 1, ps: Number(ps) || 50, order: 'desc', order_type: 'attention' },
+          {
+            vmid: me.mid,
+            pn: Number(pn) || 1,
+            ps: Number(ps) || 50,
+            order: String(order ?? 'desc'),
+            order_type: String(orderType ?? 'attention'),
+          },
           { wbi: true, timeout: 12000 }
         );
       } catch (e) {
@@ -148,16 +168,9 @@ export function createInpageDispatcher({
         throw e;
       }
       return {
-        me,
+        me: { ...me, face: normalizeAvatarUrl(me.face) },
         total: Number(data?.total) || 0,
-        list: (data?.list ?? []).map((u) => ({
-          mid: Number(u.mid),
-          uname: String(u.uname ?? ''),
-          face: String(u.face ?? ''),
-          sign: String(u.sign ?? ''),
-          mtime: Number(u.mtime) || 0,
-          tag: (u.tag as number | number[] | null) ?? null,
-        })),
+        list: (data?.list ?? []).map(mapRawFollowing),
       };
     },
 
@@ -170,6 +183,39 @@ export function createInpageDispatcher({
       const a = getApi();
       const info = await a.spaceVideosInfo(Number(mid), 'pubdate', { ps: 1 });
       return { tids: info.tids ?? [], count: info.count ?? null };
+    },
+
+    upFans: async ({ mid }) => {
+      const a = getApi();
+      const res = await runWithTimeout(a.limiter, (signal) => a.relationStat(Number(mid), { signal }), 10000);
+      return { mid: Number(mid), fans: res.fans };
+    },
+
+    relationTagMembers: async ({ tagid, pn = 1, ps = 50 }) => {
+      const a = getApi();
+      const rows = await a.relationTagMembers(Number(tagid), {
+        pn: Number(pn) || 1,
+        ps: Number(ps) || 50,
+      });
+      return { list: rows.map(mapRawFollowing) };
+    },
+
+    followingsSearch: async ({ name, pn = 1, ps = 50 }) => {
+      const a = getApi();
+      const me = await currentMe(false);
+      if (!me.isLogin) throw Object.assign(new Error('未登录 B 站，请先登录再重试'), { code: -101 });
+      const q = String(name ?? '').trim();
+      if (!q) return { total: 0, list: [] };
+      try {
+        const data = await a.followingsSearch(me.mid, q, {
+          pn: Number(pn) || 1,
+          ps: Number(ps) || 50,
+        });
+        return { total: data.total, list: data.list.map(mapRawFollowing) };
+      } catch (e) {
+        if ((e as { code?: number })?.code === -101) meCache = null;
+        throw e;
+      }
     },
 
     fillUp: ({ up, plan, target }) => {

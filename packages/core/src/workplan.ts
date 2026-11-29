@@ -23,7 +23,7 @@ export function normalizeTarget({
   hotN = 5,
   withTname = false,
   tagLimit,
-  withInfo = false,
+  withInfo = true,
 }: TargetInput = {}): NormalizedTarget {
   const m: FetchMode = mode === 'lite' || mode === 'standard' || mode === 'full' ? mode : 'standard';
   const parsedTag = tagLimit !== undefined && tagLimit !== null && tagLimit !== '' ? Number(tagLimit) : NaN;
@@ -109,6 +109,18 @@ export function planWork(
 
   if (!stats.count) {
     if (up?.emptyKind === 'no-upload' && ttlHours >= 0) {
+      if (target.withInfo && up?.fans == null) {
+        return {
+          action: 'fill',
+          reason: 'info',
+          needTags: 0,
+          needTname: false,
+          needList: false,
+          needInfo: true,
+          needFans: true,
+          needPubdate: false,
+        };
+      }
       return { action: 'skip', reason: 'no-upload', ...emptyFlags };
     }
     if (up?.status === 'fail') {

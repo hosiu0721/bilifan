@@ -1,11 +1,12 @@
 import { computed, reactive, ref } from 'vue';
 import type { AccountInfo, CrawlScope, FetchMode, UpSummary } from '@bilifan/host-contract';
 import {
-  collectFollowings,
   isRiskCode,
+  normalizeAvatarUrl,
   normalizeTarget,
   planAll,
   sleep,
+  syncFollowingsAdaptive,
   TAG_LIMIT_BY_MODE,
 } from '@bilifan/core';
 import type { HostEnv } from '../context/host.js';
@@ -29,19 +30,25 @@ export interface CrawlConfig {
   withTname: boolean;
 }
 
-const SPEED_GAP: Record<CrawlConfig['speed'], { gapMs: number; interval: number; concurrency: number }> = {
+export const SPEED_GAP: Record<CrawlConfig['speed'], { gapMs: number; interval: number; concurrency: number }> = {
   safe: { gapMs: 1200, interval: 600, concurrency: 1 },
   normal: { gapMs: 300, interval: 280, concurrency: 2 },
   fast: { gapMs: 0, interval: 180, concurrency: 3 },
 };
 
-export function useCrawler(host: HostEnv, notify: (msg: string, level?: 'info' | 'ok' | 'warn' | 'err') => void) {
+export function useCrawler(
+  host: HostEnv,
+  notify: (msg: string, level?: 'info' | 'ok' | 'warn' | 'err') => void,
+  onDataUpdated?: () => Promise<void> | void
+) {
   const account = ref<AccountInfo | null>(null);
   const channelOk = ref(false);
   const channelText = ref('通道未检测');
   const ups = ref<UpSummary[]>([]);
   const followingsTotal = ref(0);
   const followingsTs = ref(0);
+  const followingsTruncated = ref(false);
+  const followingsWarning = ref('');
 
   const config = reactive<CrawlConfig>({
     scope: 'auto',
@@ -51,7 +58,7 @@ export function useCrawler(host: HostEnv, notify: (msg: string, level?: 'info' |
     hotN: 5,
     limit: 0,
     ttlHours: 0,
-    withInfo: false,
+    withInfo: true,
     withTname: false,
   });
 
@@ -111,9 +118,11 @@ export function useCrawler(host: HostEnv, notify: (msg: string, level?: 'info' |
       host.storage.getFollowingsMeta(),
       host.storage.listUps(),
     ]);
-    account.value = acc;
+    account.value = acc ? { ...acc, face: normalizeAvatarUrl(acc.face) } : null;
     followingsTotal.value = meta?.total ?? list.length;
     followingsTs.value = meta?.ts ?? 0;
+    followingsTruncated.value = Boolean(meta?.truncated);
+    followingsWarning.value = meta?.warning ?? '';
     ups.value = list;
   }
 
@@ -123,7 +132,7 @@ export function useCrawler(host: HostEnv, notify: (msg: string, level?: 'info' |
       const me = await host.channel.self();
       channelOk.value = !!me.isLogin;
       if (me.isLogin) {
-        const info: AccountInfo = { mid: me.mid, uname: me.uname, face: me.face };
+        const info: AccountInfo = { mid: me.mid, uname: me.uname, face: normalizeAvatarUrl(me.face) };
         account.value = info;
         await host.storage.setAccount(info);
         channelText.value = me.csrf ? '通道就绪' : '通道就绪（缺 CSRF）';
@@ -154,16 +163,18 @@ export function useCrawler(host: HostEnv, notify: (msg: string, level?: 'info' |
     }
     progress.phase = '正在拉取关注列表…';
     addLog('开始拉取关注列表…');
-    const collected = await collectFollowings({
+    const collected = await syncFollowingsAdaptive({
       ps: 50,
       delay: 420,
       shouldStop: () => stopFlag.value,
       sleep: async (ms) => {
         await waitAbortable(ms);
       },
-      fetchPage: (pn) => host.channel.followings({ pn, ps: 50 }),
-      onProgress: ({ page, got, total }) => {
-        progress.phase = `关注列表第 ${page} 页（${got}/${total || '?'}）`;
+      fetchFollowings: (opts) => host.channel.followings(opts),
+      fetchGroups: () => host.channel.groups(),
+      fetchTagMembers: (opts) => host.channel.relationTagMembers(opts),
+      onProgress: ({ stage, page, got, total }) => {
+        progress.phase = `${stage}第 ${page} 页（${got}/${total || '?'}）`;
       },
     });
     if (!collected.list.length) {
@@ -171,11 +182,21 @@ export function useCrawler(host: HostEnv, notify: (msg: string, level?: 'info' |
       return false;
     }
     await host.storage.syncFollowings(
-      { total: collected.total || collected.list.length, pages: collected.pages, ts: Date.now() },
+      {
+        total: collected.total || collected.list.length,
+        pages: collected.pages,
+        ts: Date.now(),
+        ...(collected.truncated ? { truncated: true } : {}),
+        ...(collected.warning ? { warning: collected.warning } : {}),
+      },
       collected.list
     );
     await refreshLocal();
     addLog(`关注列表同步完成：${collected.list.length} 个 UP（${collected.pages} 页）`, 'ok');
+    if (collected.warning) {
+      addLog(collected.warning, 'warn');
+      notify(collected.warning, 'warn');
+    }
     return true;
   }
 
@@ -251,6 +272,7 @@ export function useCrawler(host: HostEnv, notify: (msg: string, level?: 'info' |
             });
             await host.storage.saveUpVideos(up.mid, {
               videos: res.videos,
+              emptyKind: up.emptyKind ?? null,
               tids: res.tids,
               fans: res.fans,
               mode: activeMode,
@@ -268,6 +290,7 @@ export function useCrawler(host: HostEnv, notify: (msg: string, level?: 'info' |
               hotN: target.hotN,
               tagLimit: TAG_LIMIT_BY_MODE[activeMode],
               withTname: target.withTname,
+              withFans: config.withInfo,
             });
             await host.storage.saveUpVideos(up.mid, {
               videos: res.videos,
@@ -308,6 +331,7 @@ export function useCrawler(host: HostEnv, notify: (msg: string, level?: 'info' |
       }
 
       await refreshLocal();
+      if (progress.ok + progress.filled > 0) await onDataUpdated?.();
       progress.phase = stopFlag.value ? '已手动停止' : `抓取完成（成功 ${progress.ok + progress.filled}，失败 ${progress.fail}）`;
       notify(progress.phase, progress.fail > 0 ? 'warn' : 'ok');
     } finally {
@@ -363,6 +387,7 @@ export function useCrawler(host: HostEnv, notify: (msg: string, level?: 'info' |
         }
       }
       await refreshLocal();
+      if (tidsProgress.ok > 0) await onDataUpdated?.();
       notify(
         stopFlag.value
           ? `补分区已停止：完成 ${tidsProgress.ok}/${tidsProgress.total}`
@@ -382,6 +407,8 @@ export function useCrawler(host: HostEnv, notify: (msg: string, level?: 'info' |
     ups,
     followingsTotal,
     followingsTs,
+    followingsTruncated,
+    followingsWarning,
     config,
     running,
     syncing,

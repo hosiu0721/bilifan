@@ -1,6 +1,7 @@
 import { reactive, ref } from 'vue';
 import type { CategoryDef, ClassifyResult, StoragePort } from '@bilifan/host-contract';
 import {
+  normalizeAvatarUrl,
   suggestCategoriesByLlm,
   validateByokEndpoint,
   type ByokConfig,
@@ -15,6 +16,7 @@ export const BYOK_LOCAL_STORAGE_KEY = 'bf_byok_config_v1';
 
 export interface PendingSemanticItem extends SemanticSuggestion {
   uname: string;
+  face?: string;
 }
 
 function getLocalStorageSafe(): Storage | null {
@@ -140,7 +142,9 @@ export function useSemanticAssist(
           };
         })
       );
-      const nameMap = new Map(targets.map((r) => [r.mid, r.uname]));
+      const metaMap = new Map(
+        targets.map((r) => [r.mid, { uname: r.uname, face: normalizeAvatarUrl(r.face) }])
+      );
       const raw = await suggestCategoriesByLlm(
         { endpoint: checked.url, apiKey: cfg.apiKey.trim(), model: cfg.model.trim() },
         briefs,
@@ -148,8 +152,11 @@ export function useSemanticAssist(
         { fetchImpl }
       );
       const items: PendingSemanticItem[] = raw
-        .filter((it) => nameMap.has(it.mid))
-        .map((it) => ({ ...it, uname: nameMap.get(it.mid) ?? String(it.mid) }));
+        .filter((it) => metaMap.has(it.mid))
+        .map((it) => {
+          const m = metaMap.get(it.mid);
+          return { ...it, uname: m?.uname ?? String(it.mid), face: m?.face ?? '' };
+        });
       suggestions.value = items;
       notify(
         items.length

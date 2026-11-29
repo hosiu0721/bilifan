@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue';
 import type { CategoryDef, ClassifyResult } from '@bilifan/host-contract';
 import { useHost } from '../context/host.js';
 import { useSemanticAssist } from '../composables/useSemanticAssist.js';
+import UpIdentity from './UpIdentity.vue';
 
 const props = defineProps<{
   results: ClassifyResult[];
@@ -12,6 +13,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   changeCategory: [mid: number, category: string];
+  openSpace: [mid: number];
 }>();
 
 const host = useHost();
@@ -118,7 +120,13 @@ async function handleAdoptAll(): Promise<void> {
         <p class="bf-hint">以下建议仅在点选「采纳」后写入本地手动归属，绝不会自动写回 B 站：</p>
         <div v-for="item in assist.suggestions.value" :key="item.mid" class="bf-ai-row">
           <div class="bf-ai-info">
-            <strong>{{ item.uname }}</strong>
+            <UpIdentity
+              :mid="item.mid"
+              :uname="item.uname"
+              :face="item.face ?? ''"
+              size="sm"
+              @open-space="emit('openSpace', $event)"
+            />
             <span class="bf-badge is-manual">{{ item.category }}</span>
             <span class="bf-muted bf-num">{{ Math.round(item.confidence * 100) }}%</span>
             <span class="bf-muted">{{ item.reason }}</span>

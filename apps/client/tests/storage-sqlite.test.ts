@@ -136,4 +136,56 @@ describe('storage-sqlite (real node:sqlite DatabaseSync)', () => {
       c2();
     }
   });
+
+  it('implements D13/D15/D16 invariants: saveUpFans, upsertFollowings, no-null fans overwrite, no-upload clears error, special=1 & https face', async () => {
+    const { driver, close } = createNodeSqliteDriver(':memory:');
+    try {
+      const storage = createSqliteStorage(driver);
+      await storage.syncFollowings({ total: 2, pages: 1, ts: 1000 }, [
+        { mid: 501, uname: '特关无组', face: 'http://i0.hdslb.com/501.jpg', tag: [], special: 1 },
+        { mid: 502, uname: '失败转无投稿', face: 'javascript:alert(1)', tag: [] },
+      ]);
+
+      const ups0 = await storage.listUps();
+      const u501 = ups0.find((u) => u.mid === 501)!;
+      const u502 = ups0.find((u) => u.mid === 502)!;
+      expect(u501.special).toBe(true);
+      expect(u501.face).toBe('https://i0.hdslb.com/501.jpg');
+      expect(u502.face).toBe('');
+
+      // saveUpFans 仅更新粉丝数，不触碰视频或状态
+      await storage.saveUpFans(501, 2048);
+      await storage.saveUpFans(501, null);
+      const afterFans = (await storage.listUps()).find((u) => u.mid === 501)!;
+      expect(afterFans.fans).toBe(2048);
+      expect(afterFans.status).toBe('pending');
+      expect(afterFans.fetchedAt).toBe(0);
+
+      // saveUpVideos 传 fans: null 不冲掉已有粉丝数
+      await storage.saveUpVideos(501, {
+        videos: [{ bvid: 'BV501', title: 'v', play: 10, pubdate: 1700000000, tname: '生活', source: 'recent', tags: [] }],
+        fans: null,
+      });
+      expect((await storage.listUps()).find((u) => u.mid === 501)?.fans).toBe(2048);
+
+      // 失败 UP 重抓确认 no-upload 时同步清空旧 error / errorCode
+      await storage.failUp(502, '风控限制', -412);
+      expect((await storage.listUps()).find((u) => u.mid === 502)?.errorCode).toBe(-412);
+      await storage.saveUpVideos(502, { videos: [], emptyKind: 'no-upload', fans: 99 });
+      const afterNoUp = (await storage.listUps()).find((u) => u.mid === 502)!;
+      expect(afterNoUp.status).toBe('empty');
+      expect(afterNoUp.emptyKind).toBe('no-upload');
+      expect(afterNoUp.error).toBeNull();
+      expect(afterNoUp.errorCode).toBeNull();
+      expect(afterNoUp.fans).toBe(99);
+
+      // upsertFollowings 仅增补，绝不将未出现在参数里的 501/502 标成 removed=true
+      await storage.upsertFollowings([{ mid: 503, uname: '搜索补入', face: '//i2.hdslb.com/503.jpg', tag: [] }]);
+      const afterUpsert = await storage.listUps();
+      expect(afterUpsert.map((u) => u.mid).sort((a, b) => a - b)).toEqual([501, 502, 503]);
+      expect(afterUpsert.find((u) => u.mid === 503)?.face).toBe('https://i2.hdslb.com/503.jpg');
+    } finally {
+      close();
+    }
+  });
 });

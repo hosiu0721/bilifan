@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { normalizeAvatarUrl } from '@bilifan/core';
 import type {
   EmptyKind,
   FetchMode,
@@ -161,7 +162,7 @@ export function rowToUpSummary(r: RawUpRow): UpSummary {
   const out: UpSummary = {
     mid: Number(r.mid),
     uname: r.uname ?? '',
-    face: r.face ?? '',
+    face: normalizeAvatarUrl(r.face),
     sign: r.sign ?? '',
     origTag: Number(r.orig_tag) || 0,
     special: Boolean(r.special),
@@ -182,8 +183,8 @@ export function rowToUpSummary(r: RawUpRow): UpSummary {
   const tids = safeParseJson<TidStat[] | null>(r.tids_json, null);
   if (tids && tids.length) out.tids = tids;
   if (r.tids_at != null) out.tidsAt = Number(r.tids_at);
-  if (r.error != null) out.error = r.error;
-  if (r.error_code != null) out.errorCode = Number(r.error_code);
+  out.error = r.error ?? null;
+  out.errorCode = r.error_code != null ? Number(r.error_code) : null;
   return out;
 }
 
@@ -191,7 +192,7 @@ export function upSummaryToParams(u: UpSummary): SqlParam[] {
   return [
     Number(u.mid),
     u.uname ?? '',
-    u.face ?? '',
+    normalizeAvatarUrl(u.face),
     u.sign ?? '',
     Number(u.origTag) || 0,
     u.special ? 1 : 0,

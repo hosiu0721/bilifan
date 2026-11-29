@@ -6,6 +6,7 @@ import {
   extractCandidates,
   groupResults,
   MAX_NAME_LEN,
+  normalizeAvatarUrl,
   parseCategories,
   PRESETS,
   pruneInvalidAssignments,
@@ -139,19 +140,19 @@ export function useClassifier(
     groups.value = groupResults(mapped, { goneMode: goneMode.value });
   }
 
-  async function runClassify(): Promise<boolean> {
+  async function runClassify({ silent = false }: { silent?: boolean } = {}): Promise<boolean> {
     const cats = parsedCategories.value;
     if (!cats.length) {
-      notify('请先填写或选择至少一个分类标准', 'warn');
+      if (!silent) notify('请先填写或选择至少一个分类标准', 'warn');
       return false;
     }
-    if (overLenNames.value.length) {
+    if (!silent && overLenNames.value.length) {
       notify(`以下分类名超过 ${MAX_NAME_LEN} 字，写回时会被拦截：${overLenNames.value.join('、')}`, 'warn');
     }
     await host.storage.setCategories(cats);
     const upsWithVideos = await host.storage.listUpsWithVideos();
     if (!upsWithVideos.length) {
-      notify('暂无 UP 数据，请先抓取或导入数据包', 'warn');
+      if (!silent) notify('暂无 UP 数据，请先抓取或导入数据包', 'warn');
       return false;
     }
     const raw = classifyAll(upsWithVideos, cats, { threshold: threshold.value, multi: multi.value });
@@ -172,6 +173,7 @@ export function useClassifier(
       const algoCats = [r.primary, ...(r.secondary ?? [])].filter((x): x is string => Boolean(x));
       return {
         ...r,
+        face: normalizeAvatarUrl(r.face),
         videoCount: info.videoCount,
         fans: info.fans,
         latestAt: info.latestAt,
@@ -185,7 +187,9 @@ export function useClassifier(
     assignments.value = await host.storage.getAssignments();
     checkStale(assignments.value, cats);
     applyManualOverrides();
-    notify(`分类完成：${results.value.length} 个 UP → ${groups.value.length} 个分组`, 'ok');
+    if (!silent) {
+      notify(`分类完成：${results.value.length} 个 UP → ${groups.value.length} 个分组`, 'ok');
+    }
     return true;
   }
 

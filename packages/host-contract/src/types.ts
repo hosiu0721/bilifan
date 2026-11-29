@@ -22,12 +22,15 @@ export interface RawFollowing {
   sign?: string;
   mtime?: number;
   tag?: number | number[] | null;
+  special?: number | boolean;
 }
 
 export interface FollowingsMeta {
   total: number;
   pages: number;
   ts: number;
+  truncated?: boolean;
+  warning?: string;
 }
 
 export interface TidStat {
@@ -201,6 +204,7 @@ export interface FetchUpOptions {
   withTname?: boolean;
   mode?: FetchMode;
   tagLimit?: number;
+  withFans?: boolean;
 }
 
 export interface FetchUpResult {

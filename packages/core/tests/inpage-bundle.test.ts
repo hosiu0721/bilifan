@@ -32,19 +32,31 @@ function makeMockFetch() {
             },
           },
         }
-      : u.includes('/relation/followings')
-        ? { code: -400, message: 'probe failed' }
-        : u.includes('/space/wbi/arc/search')
-          ? {
-              code: 0,
-              data: {
-                list: { vlist: [], tlist: { 4: { tid: 4, name: '游戏', count: 12 } } },
-                page: { count: 0 },
-              },
-            }
-          : u.includes('/relation/tags')
-            ? { code: 0, data: [] }
-            : { code: 0, data: {} };
+      : u.includes('/relation/followings/search')
+        ? {
+            code: 0,
+            data: {
+              total: 1,
+              list: [{ mid: 777, uname: '搜到的UP', face: 'http://i0.hdslb.com/s.jpg', special: 1, tag: [] }],
+            },
+          }
+        : u.includes('/relation/followings')
+          ? { code: -400, message: 'probe failed' }
+          : u.includes('/relation/stat')
+            ? { code: 0, data: { follower: 4321 } }
+            : u.includes('/relation/tag?')
+              ? { code: 0, data: [{ mid: 888, uname: '分组成员', face: '//i2.hdslb.com/g.jpg', tag: [12] }] }
+              : u.includes('/space/wbi/arc/search')
+                ? {
+                    code: 0,
+                    data: {
+                      list: { vlist: [], tlist: { 4: { tid: 4, name: '游戏', count: 12 } } },
+                      page: { count: 0 },
+                    },
+                  }
+                : u.includes('/relation/tags')
+                  ? { code: 0, data: [] }
+                  : { code: 0, data: {} };
     return { ok: true, status: 200, text: async () => JSON.stringify(body) };
   }) as unknown as typeof fetch;
 }
@@ -66,14 +78,30 @@ describe('inpage-runtime & built inpage-bundle.iife.js contract', () => {
       'diag',
       'fillUp',
       'followings',
+      'followingsSearch',
       'groups',
       'ping',
+      'relationTagMembers',
       'self',
       'setGroup',
+      'upFans',
       'upTids',
       'upVideos',
       'whoami',
     ]);
+
+    expect((await dispatcher.dispatch('upFans', { mid: 42 })).data).toEqual({ mid: 42, fans: 4321 });
+    const searchRes = await dispatcher.dispatch('followingsSearch', { name: '搜到' });
+    expect(searchRes.ok).toBe(true);
+    expect(searchRes.data).toMatchObject({
+      total: 1,
+      list: [{ mid: 777, face: 'https://i0.hdslb.com/s.jpg', special: 1 }],
+    });
+    const tagMembersRes = await dispatcher.dispatch('relationTagMembers', { tagid: 12 });
+    expect(tagMembersRes.ok).toBe(true);
+    expect(tagMembersRes.data).toMatchObject({
+      list: [{ mid: 888, face: 'https://i2.hdslb.com/g.jpg' }],
+    });
 
     expect((await dispatcher.dispatch('ping')).ok).toBe(true);
     expect((await dispatcher.dispatch('whoami')).data).toEqual({ mid: 999, loggedIn: true });

@@ -54,12 +54,33 @@ export function createUpFetcher(
       withTname = false,
       tagLimit = TAG_LIMIT_BY_MODE[mode] ?? 5,
     } = opts;
+    const withFans = opts.withFans !== false;
 
     const startedAt = now();
     const errors: FetchErrorItem[] = [];
     const byBvid = new Map<string, VideoItem>();
     const note = (message: string, extra: Partial<FetchErrorItem> = {}) => errors.push({ message, ...extra });
     const outOfTime = (reserve = 0) => now() - startedAt + reserve > budgetMs;
+
+    const fetchFansBestEffort = async (): Promise<number | null> => {
+      const cached = api.fans?.get(String(mid));
+      if (cached != null) return cached;
+      if (!withFans || typeof api.relationStat !== 'function' || outOfTime(1500)) {
+        return null;
+      }
+      try {
+        const stat = await runWithTimeout(
+          api.limiter,
+          (signal) => api.relationStat(mid, { signal }),
+          TAG_TIMEOUT
+        );
+        return stat?.fans ?? api.fans?.get(String(mid)) ?? null;
+      } catch (e) {
+        const err = e as { code?: number; message?: string };
+        errors.push({ code: err?.code, message: `粉丝数获取失败：${err?.message ?? String(e)}` });
+        return null;
+      }
+    };
 
     /* 1. 投稿列表 */
     let okPulls = 0;
@@ -102,7 +123,7 @@ export function createUpFetcher(
       }
     };
 
-    const emptyResult = (expectedPulls: number): FetchUpResult => {
+    const emptyResult = async (expectedPulls: number): Promise<FetchUpResult> => {
       if (
         expectedPulls > 0 &&
         okPulls === expectedPulls &&
@@ -110,7 +131,8 @@ export function createUpFetcher(
         totalCount === 0 &&
         errors.length === 0
       ) {
-        return { mid, videos: [], errors: [...errors], emptyKind: 'no-upload', elapsed: now() - startedAt };
+        const fans = await fetchFansBestEffort();
+        return { mid, videos: [], errors: [...errors], emptyKind: 'no-upload', fans, elapsed: now() - startedAt };
       }
       const first = errors[0];
       const why =
@@ -125,7 +147,7 @@ export function createUpFetcher(
 
     if (mode === 'lite') {
       const list = await pull('pubdate', Math.max(30, recentN + hotN));
-      if (!list?.length) return emptyResult(1);
+      if (!list?.length) return await emptyResult(1);
       const keep = new Map<string, VideoItem>();
       for (const v of list.slice(0, recentN)) keep.set(v.bvid, { ...v, source: 'recent' });
       for (const v of [...list].sort((a, b) => b.play - a.play).slice(0, hotN)) {
@@ -140,8 +162,10 @@ export function createUpFetcher(
       const expectedPulls = (recentN > 0 ? 1 : 0) + (hotN > 0 ? 1 : 0);
       await pull('pubdate', recentN);
       await pull('click', hotN);
-      if (byBvid.size === 0) return emptyResult(expectedPulls);
+      if (byBvid.size === 0) return await emptyResult(expectedPulls);
     }
+
+    const fans = await fetchFansBestEffort();
 
     /* 2. 视频标签 */
     const videos = [...byBvid.values()];
@@ -261,7 +285,7 @@ export function createUpFetcher(
       tagFail,
       tagsSkipped,
       tids,
-      fans: api.fans?.get(String(mid)) ?? null,
+      fans: fans ?? api.fans?.get(String(mid)) ?? null,
       elapsed: now() - startedAt,
     };
   }) as UpFetcher;

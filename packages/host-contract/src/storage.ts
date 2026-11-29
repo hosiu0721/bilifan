@@ -24,11 +24,13 @@ export interface StoragePort {
   setAccount(acc: AccountInfo | null): Promise<void>;
   getFollowingsMeta(): Promise<FollowingsMeta | null>;
   syncFollowings(meta: FollowingsMeta, list: RawFollowing[]): Promise<void>;
+  upsertFollowings(list: RawFollowing[]): Promise<void>;
   listUps(opts?: { includeRemoved?: boolean }): Promise<UpSummary[]>;
   getVideos(mid: number): Promise<VideoItem[]>;
   listUpsWithVideos(opts?: { includeRemoved?: boolean }): Promise<UpRecord[]>;
   saveUpVideos(mid: number, payload: SaveUpVideosPayload): Promise<void>;
   saveUpTids(mid: number, tids: TidStat[]): Promise<void>;
+  saveUpFans(mid: number, fans: number | null): Promise<void>;
   failUp(mid: number, message: string, code?: number): Promise<void>;
   getCategories(): Promise<CategoryDef[]>;
   setCategories(cats: CategoryDef[]): Promise<void>;

@@ -8,6 +8,7 @@ import {
   pruneInvalidAssignments,
   parseOrigTag,
   serializeOrigTag,
+  normalizeAvatarUrl,
   planWork,
   normalizeTarget,
 } from '../src/index.js';
@@ -44,6 +45,20 @@ describe('portable (bilifan/1 protocol & origTag roundtrip)', () => {
     expect(serializeOrigTag(0, true)).toEqual([-10]);
     expect(serializeOrigTag(-10, true)).toEqual([-10]);
     expect(serializeOrigTag(123, true)).toEqual([123, -10]);
+
+    // 顶层 special=1 独立识别（D16）
+    expect(parseOrigTag([], 1)).toEqual({ origTag: 0, special: true });
+    expect(parseOrigTag([200], 1)).toEqual({ origTag: 200, special: true });
+    expect(parseOrigTag(null, true)).toEqual({ origTag: 0, special: true });
+
+    // normalizeAvatarUrl（D15）
+    expect(normalizeAvatarUrl('http://i0.hdslb.com/bfs/face/a.jpg')).toBe('https://i0.hdslb.com/bfs/face/a.jpg');
+    expect(normalizeAvatarUrl('//i1.hdslb.com/bfs/face/b.jpg')).toBe('https://i1.hdslb.com/bfs/face/b.jpg');
+    expect(normalizeAvatarUrl('https://i2.hdslb.com/bfs/face/c.jpg')).toBe('https://i2.hdslb.com/bfs/face/c.jpg');
+    expect(normalizeAvatarUrl('data:image/png;base64,AAAA')).toBe('data:image/png;base64,AAAA');
+    expect(normalizeAvatarUrl('javascript:alert(1)')).toBe('');
+    expect(normalizeAvatarUrl('file:///etc/passwd')).toBe('');
+    expect(normalizeAvatarUrl('a.jpg')).toBe('');
 
     // 往返等价
     expect(parseOrigTag(serializeOrigTag(123, true))).toEqual({ origTag: 123, special: true });
@@ -82,7 +97,10 @@ describe('portable (bilifan/1 protocol & origTag roundtrip)', () => {
     }
 
     const emptyOk = normalizeUp({ mid: 9, uname: '空号', videos: [], status: 'empty', emptyKind: 'no-upload', fetchedAt: 1000 });
-    expect(planWork(emptyOk, normalizeTarget({ mode: 'standard' })).reason).toBe('no-upload');
+    expect(planWork(emptyOk, normalizeTarget({ mode: 'standard', withInfo: false })).reason).toBe('no-upload');
+    expect(planWork(emptyOk, normalizeTarget({ mode: 'standard' }))).toMatchObject({ action: 'fill', needFans: true });
+    const emptyWithFans = normalizeUp({ mid: 9, uname: '空号', videos: [], fans: 0, status: 'empty', emptyKind: 'no-upload', fetchedAt: 1000 });
+    expect(planWork(emptyWithFans, normalizeTarget({ mode: 'standard' })).reason).toBe('no-upload');
 
     // N-1：有视频时显式写 emptyKind:null 清掉本地旧标记
     const cur = { ups: { 5: { mid: 5, uname: 'x', videoCount: 0, emptyKind: 'no-upload', fetchedAt: 1000, status: 'empty' } } };

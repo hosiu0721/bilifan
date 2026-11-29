@@ -13,6 +13,7 @@ export const ARC_EXTRA: Readonly<Record<string, string | number>> = {
   dm_img_list: '[]',
   dm_img_str: 'V2ViR0wgMS4wIChPcGVuR0wgRVMgMi4wIENocm9taXVtKQ',
   dm_img_inter: '{"ds":[],"wh":[0,0,0],"of":[0,0,0]}',
+  dm_cover_img_str: 'QU5HTEUgKEludGVsLCBJbnRlbChSKCBIRCBHcmFwaGljcyBEaXJlY3QzRDExIHZzXzVfMCBwc181XzAsIEQzRDExKQ',
 };
 
 /** 归一化 arc/search 的 data.list.tlist（按投稿数降序，最多留 12 个） */
@@ -224,7 +225,12 @@ export class BiliApi {
     };
   }
 
-  async *followings({ ps = 50, pageDelay = 350 }: { ps?: number; pageDelay?: number } = {}) {
+  async *followings({
+    ps = 50,
+    pageDelay = 350,
+    order = 'desc',
+    orderType = 'attention',
+  }: { ps?: number; pageDelay?: number; order?: string; orderType?: string } = {}) {
     const me = await this.self();
     if (!me.isLogin) throw new BiliError(-101, '未登录，请先在浏览器里登录 B 站', '/x/relation/followings');
     let pn = 1;
@@ -233,7 +239,7 @@ export class BiliApi {
     while (fetched < total) {
       const data = await this.get<{ list?: unknown[]; total?: number }>(
         '/x/relation/followings',
-        { vmid: me.mid, pn, ps, order: 'desc', order_type: 'attention' },
+        { vmid: me.mid, pn, ps, order, order_type: orderType },
         { wbi: true }
       );
       const list = data?.list ?? [];
@@ -274,7 +280,6 @@ export class BiliApi {
   ): Promise<SpaceVideosInfo> {
     const data = await this.get<{
       list?: { vlist?: Array<Record<string, unknown>>; tlist?: unknown; page?: { count?: unknown } };
-      card?: { fans?: unknown };
       page?: { count?: unknown };
     }>(
       '/x/space/wbi/arc/search',
@@ -282,8 +287,6 @@ export class BiliApi {
       { wbi: true, retry: 1, timeout: 7000, signal }
     );
     const vlist = data?.list?.vlist ?? [];
-    const fans = Number(data?.card?.fans);
-    if (Number.isFinite(fans) && fans >= 0) this.fans.set(String(mid), fans);
     const rawCount = data?.page?.count ?? data?.list?.page?.count;
     const count =
       rawCount !== null && rawCount !== undefined && rawCount !== '' && Number.isFinite(Number(rawCount))
@@ -305,12 +308,31 @@ export class BiliApi {
   }
 
   async videoTags(bvid: string, { signal }: { signal?: AbortSignal } = {}): Promise<string[]> {
-    const data = await this.get<Array<{ tag_name?: string }> | null>(
-      '/x/tag/archive/tags',
-      { bvid },
-      { retry: 0, timeout: 5000, signal }
-    );
-    return (data ?? []).map((t) => t.tag_name ?? '').filter(Boolean);
+    const extract = (rows: Array<{ tag_name?: string; tag_type?: string }> | null | undefined) => {
+      const seen = new Set<string>();
+      for (const t of rows ?? []) {
+        if (t?.tag_type === 'bgm') continue;
+        const name = String(t?.tag_name ?? '').trim();
+        if (name) seen.add(name);
+      }
+      return [...seen];
+    };
+    try {
+      const data = await this.get<Array<{ tag_name?: string; tag_type?: string }> | null>(
+        '/x/web-interface/view/detail/tag',
+        { bvid },
+        { retry: 0, timeout: 5000, signal }
+      );
+      return extract(data);
+    } catch (e) {
+      if (signal?.aborted || (e as { name?: string })?.name === 'AbortError') throw e;
+      const data = await this.get<Array<{ tag_name?: string; tag_type?: string }> | null>(
+        '/x/tag/archive/tags',
+        { bvid },
+        { retry: 0, timeout: 5000, signal }
+      );
+      return extract(data);
+    }
   }
 
   async videoView(bvid: string, { signal }: { signal?: AbortSignal } = {}): Promise<{ tname: string; tnameV2: string; view: number }> {
@@ -331,6 +353,35 @@ export class BiliApi {
       name: String(t.name ?? ''),
       count: Number(t.count) || 0,
     }));
+  }
+
+  async relationTagMembers(
+    tagid: number,
+    { pn = 1, ps = 50, signal }: { pn?: number; ps?: number; signal?: AbortSignal } = {}
+  ): Promise<Array<Record<string, unknown>>> {
+    const data = await this.get<Array<Record<string, unknown>> | { list?: Array<Record<string, unknown>> } | null>(
+      '/x/relation/tag',
+      { tagid, pn, ps },
+      { timeout: 12000, signal }
+    );
+    if (Array.isArray(data)) return data;
+    return Array.isArray(data?.list) ? data.list : [];
+  }
+
+  async followingsSearch(
+    vmid: number | string,
+    name: string,
+    { pn = 1, ps = 50, signal }: { pn?: number; ps?: number; signal?: AbortSignal } = {}
+  ): Promise<{ total: number; list: Array<Record<string, unknown>> }> {
+    const data = await this.get<{ total?: number; list?: Array<Record<string, unknown>> } | null>(
+      '/x/relation/followings/search',
+      { vmid, name, pn, ps },
+      { timeout: 12000, signal }
+    );
+    return {
+      total: Number(data?.total) || 0,
+      list: Array.isArray(data?.list) ? data.list : [],
+    };
   }
 
   async createGroup(name: string): Promise<number> {

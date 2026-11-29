@@ -15,6 +15,8 @@ const props = defineProps<{
   progress: { done: number; total: number; ok: number; filled: number; fail: number; skipped: number; phase: string };
   tidsProgress: { done: number; total: number; ok: number; fail: number };
   logs: CrawlLogLine[];
+  followingsTruncated?: boolean;
+  followingsWarning?: string;
 }>();
 
 const anyBusy = computed(() => props.running || props.syncing || props.tidsRunning);
@@ -37,6 +39,10 @@ const pct = computed(() => {
 
 <template>
   <section class="bf-panel">
+    <div v-if="followingsTruncated && followingsWarning" class="bf-notice-bar bf-trunc-warn" role="alert">
+      <span>⚠️ {{ followingsWarning }}</span>
+    </div>
+
     <div class="bf-grid-2">
       <div class="bf-card">
         <div class="bf-card-head">
@@ -98,7 +104,7 @@ const pct = computed(() => {
 
         <label class="bf-check">
           <input v-model="config.withInfo" type="checkbox" :disabled="running" />
-          补全 UP 粉丝数与发布时间（每 UP 多 1 请求）
+          同时抓取粉丝数与发布时间（默认开启，每 UP 多 1 请求）
         </label>
         <label class="bf-check">
           <input v-model="config.withTname" type="checkbox" :disabled="running" />
@@ -175,7 +181,7 @@ const pct = computed(() => {
           </button>
           <button v-if="!running" type="button" class="bf-btn bf-btn-primary" :disabled="anyBusy" @click="emit('startCrawl')">开始抓取</button>
           <button v-else type="button" class="bf-btn bf-btn-danger" @click="emit('stopCrawl')">停止抓取</button>
-          <button type="button" class="bf-btn" :disabled="stats.ups === 0" @click="emit('nextStep')">下一步：分类标准</button>
+          <button type="button" class="bf-btn" :disabled="stats.ups === 0" @click="emit('nextStep')">下一步：数据检查</button>
         </div>
       </div>
 

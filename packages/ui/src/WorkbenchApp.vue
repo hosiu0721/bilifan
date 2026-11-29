@@ -5,10 +5,12 @@ import { validateBundle } from '@bilifan/core';
 import { useHost } from './context/host.js';
 import { useToast } from './composables/useToast.js';
 import { useCrawler } from './composables/useCrawler.js';
+import { useInspectActions } from './composables/useInspectActions.js';
 import { useClassifier } from './composables/useClassifier.js';
 import { useWriteback } from './composables/useWriteback.js';
 import TopStatusBar from './components/TopStatusBar.vue';
 import StepCrawlPanel from './components/StepCrawlPanel.vue';
+import StepInspectPanel from './components/StepInspectPanel.vue';
 import StepCategoryPanel from './components/StepCategoryPanel.vue';
 import StepResultPanel from './components/StepResultPanel.vue';
 import WritebackDrawer from './components/WritebackDrawer.vue';
@@ -16,13 +18,25 @@ import DiagModal from './components/DiagModal.vue';
 
 const host = useHost();
 const { toast, show: notify } = useToast();
-const crawler = useCrawler(host, notify);
 const classifier = useClassifier(host, notify);
+const refreshClassifiedIfPresent = async (): Promise<void> => {
+  if (classifier.results.value.length > 0) {
+    await classifier.runClassify({ silent: true });
+  }
+};
+const crawler = useCrawler(host, notify, refreshClassifiedIfPresent);
+const inspect = useInspectActions(host, crawler, notify, refreshClassifiedIfPresent);
 const writeback = useWriteback(host, notify);
 
-const step = ref<1 | 2 | 3>(1);
+const step = ref<1 | 2 | 3 | 4>(1);
 const anyTaskBusy = computed(
-  () => crawler.running.value || crawler.tidsRunning.value || crawler.syncing.value || Boolean(writeback.busy.value)
+  () =>
+    crawler.running.value ||
+    crawler.tidsRunning.value ||
+    crawler.syncing.value ||
+    inspect.running.value ||
+    inspect.fansRunning.value ||
+    Boolean(writeback.busy.value)
 );
 const busyTaskLabel = computed(() => {
   if (writeback.busy.value === 'undo') return '正在撤销写回';
@@ -30,6 +44,8 @@ const busyTaskLabel = computed(() => {
   if (crawler.running.value) return `正在抓取（${crawler.progress.done}/${crawler.progress.total}）`;
   if (crawler.tidsRunning.value) return `正在补分区（${crawler.tidsProgress.done}/${crawler.tidsProgress.total}）`;
   if (crawler.syncing.value) return '正在同步关注列表';
+  if (inspect.fansRunning.value) return `正在补粉丝数（${inspect.progress.done}/${inspect.progress.total}）`;
+  if (inspect.running.value) return `正在检查重抓（${inspect.progress.done}/${inspect.progress.total}）`;
   return '';
 });
 
@@ -176,13 +192,14 @@ async function handleClearCache(): Promise<void> {
   classifier.selectedGroups.value = [];
   classifier.results.value = [];
   classifier.groups.value = [];
+  step.value = 1;
   await writeback.refreshUndoCount();
   notify('本地缓存已清空', 'ok');
 }
 
 async function handleRunClassify(): Promise<void> {
   const ok = await classifier.runClassify();
-  if (ok) step.value = 3;
+  if (ok) step.value = 4;
 }
 
 watch(
@@ -240,16 +257,26 @@ onMounted(async () => {
         @click="step = 2"
       >
         <span class="bf-step-idx bf-num">2</span>
-        <span>分类标准</span>
+        <span>数据检查</span>
       </button>
       <button
         type="button"
         class="bf-step"
         :class="{ 'is-active': step === 3 }"
-        :disabled="classifier.results.value.length === 0"
+        :disabled="crawler.stats.value.ups === 0"
         @click="step = 3"
       >
         <span class="bf-step-idx bf-num">3</span>
+        <span>分类标准</span>
+      </button>
+      <button
+        type="button"
+        class="bf-step"
+        :class="{ 'is-active': step === 4 }"
+        :disabled="classifier.results.value.length === 0"
+        @click="step = 4"
+      >
+        <span class="bf-step-idx bf-num">4</span>
         <span>结果与写回</span>
       </button>
     </nav>
@@ -268,6 +295,8 @@ onMounted(async () => {
         :progress="crawler.progress"
         :tids-progress="crawler.tidsProgress"
         :logs="crawler.logs.value"
+        :followings-truncated="crawler.followingsTruncated.value"
+        :followings-warning="crawler.followingsWarning.value"
         @sync-followings="crawler.syncFollowings(true)"
         @start-crawl="crawler.startCrawl()"
         @stop-crawl="crawler.stopCrawl()"
@@ -277,8 +306,38 @@ onMounted(async () => {
         @update:dark-overlay="(v) => (crawler.darkOverlay.value = v)"
       />
 
-      <StepCategoryPanel
+      <StepInspectPanel
         v-show="step === 2"
+        :config="crawler.config"
+        :ups="crawler.ups.value"
+        :filtered-ups="inspect.filteredUps.value"
+        :filter="inspect.filter.value"
+        :search-query="inspect.searchQuery.value"
+        :counts="inspect.counts.value"
+        :running="inspect.running.value"
+        :fans-running="inspect.fansRunning.value"
+        :searching-remote="inspect.searchingRemote.value"
+        :other-busy="crawler.running.value || crawler.syncing.value || crawler.tidsRunning.value"
+        :channel-ok="crawler.channelOk.value"
+        :active-mid="inspect.activeMid.value"
+        :progress="inspect.progress"
+        :estimated-requests="inspect.estimateRequests(inspect.filteredUps.value)"
+        :followings-truncated="crawler.followingsTruncated.value"
+        :followings-warning="crawler.followingsWarning.value"
+        @update:filter="(v) => (inspect.filter.value = v)"
+        @update:search-query="(v) => (inspect.searchQuery.value = v)"
+        @refetch-one="(up) => inspect.refetchOne(up)"
+        @refetch-filtered="inspect.refetchFiltered()"
+        @fill-missing-fans="inspect.fillMissingFans()"
+        @search-remote="inspect.searchRemoteFollowings()"
+        @stop="inspect.stop()"
+        @next-step="step = 3"
+        @open-space="(mid) => host.platform.openExternal(`https://space.bilibili.com/${mid}`)"
+        @open-video="(bvid) => host.platform.openExternal(`https://www.bilibili.com/video/${bvid}`)"
+      />
+
+      <StepCategoryPanel
+        v-show="step === 3"
         v-model:cat-text="classifier.catText.value"
         v-model:threshold="classifier.threshold.value"
         v-model:multi="classifier.multi.value"
@@ -299,14 +358,16 @@ onMounted(async () => {
       />
 
       <StepResultPanel
-        v-show="step === 3"
+        v-show="step === 4"
         v-model:gone-mode="classifier.goneMode.value"
         :results="classifier.results.value"
         :groups="classifier.groups.value"
         :categories="classifier.parsedCategories.value"
+        :ups="crawler.ups.value"
         :notify="notify"
         @change-category="(mid, cat) => classifier.setManualCategory(mid, cat)"
         @open-space="(mid) => host.platform.openExternal(`https://space.bilibili.com/${mid}`)"
+        @open-video="(bvid) => host.platform.openExternal(`https://www.bilibili.com/video/${bvid}`)"
         @export-json="classifier.exportResultsJson()"
         @export-csv="classifier.exportResultsCsv()"
         @open-writeback="writeback.openDrawer(classifier.groups.value, classifier.results.value, crawler.ups.value)"

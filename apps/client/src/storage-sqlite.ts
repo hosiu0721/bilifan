@@ -16,7 +16,8 @@ import type {
 import {
   buildBundle,
   mergeBundle,
-  parseOrigTag,
+  mergeFollowingSummary,
+  normalizeAvatarUrl,
   pruneInvalidAssignments,
   serializeOrigTag,
 } from '@bilifan/core';
@@ -76,8 +77,12 @@ export function createSqliteStorage(driver: SqlDriver): StoragePort {
   };
 
   return {
-    getAccount: () => getMeta<AccountInfo>('account'),
-    setAccount: (acc) => setMeta('account', acc),
+    getAccount: async () => {
+      const acc = await getMeta<AccountInfo>('account');
+      return acc ? { ...acc, face: normalizeAvatarUrl(acc.face) } : null;
+    },
+    setAccount: (acc) =>
+      setMeta('account', acc ? { ...acc, face: normalizeAvatarUrl(acc.face) } : null),
     getFollowingsMeta: () => getMeta<FollowingsMeta>('followingsMeta'),
 
     async syncFollowings(meta: FollowingsMeta, list: RawFollowing[]): Promise<void> {
@@ -96,34 +101,7 @@ export function createSqliteStorage(driver: SqlDriver): StoragePort {
         const mid = Number(raw.mid);
         if (!Number.isFinite(mid) || mid <= 0) continue;
         seen.add(mid);
-        const { origTag, special } = parseOrigTag(raw.tag);
-        const cur = existing.get(mid);
-        const next: UpSummary = cur
-          ? {
-              ...cur,
-              uname: raw.uname || cur.uname,
-              face: raw.face || cur.face,
-              sign: raw.sign ?? cur.sign,
-              origTag,
-              special,
-              removed: false,
-            }
-          : {
-              mid,
-              uname: raw.uname || '',
-              face: raw.face || '',
-              sign: raw.sign ?? '',
-              origTag,
-              special,
-              status: 'pending',
-              videoCount: 0,
-              taggedCount: 0,
-              missingTname: false,
-              hasPubdate: false,
-              latestAt: 0,
-              fetchedAt: 0,
-              removed: false,
-            };
+        const next = mergeFollowingSummary(raw, existing.get(mid));
         stmts.push({ sql: UPSERT_UP_SQL, params: upSummaryToParams(next) });
       }
 
@@ -134,6 +112,21 @@ export function createSqliteStorage(driver: SqlDriver): StoragePort {
       }
 
       await driver.batch(stmts);
+    },
+
+    async upsertFollowings(list: RawFollowing[]): Promise<void> {
+      await ensureReady();
+      if (!list.length) return;
+      const existingRows = await driver.select<RawUpRow>('SELECT * FROM ups');
+      const existing = new Map(existingRows.map((r) => [Number(r.mid), rowToUpSummary(r)]));
+      const stmts: SqlStatement[] = [];
+      for (const raw of list) {
+        const mid = Number(raw.mid);
+        if (!Number.isFinite(mid) || mid <= 0) continue;
+        const next = mergeFollowingSummary(raw, existing.get(mid), { preserveTagIfMissing: true });
+        stmts.push({ sql: UPSERT_UP_SQL, params: upSummaryToParams(next) });
+      }
+      if (stmts.length) await driver.batch(stmts);
     },
 
     async listUps({ includeRemoved = false } = {}): Promise<UpSummary[]> {
@@ -191,15 +184,16 @@ export function createSqliteStorage(driver: SqlDriver): StoragePort {
         latestAt: 0,
         fetchedAt: 0,
       };
+      const clearErr = videos.length > 0 || payload.emptyKind === 'no-upload';
       const next: UpSummary = {
         ...base,
         ...sum,
         fetchedAt: now,
         status: videos.length ? 'ok' : payload.emptyKind === 'no-upload' ? 'empty' : base.status,
         emptyKind: videos.length ? null : (payload.emptyKind ?? base.emptyKind ?? null),
-        error: videos.length ? null : base.error,
-        errorCode: videos.length ? null : base.errorCode,
-        fans: payload.fans !== undefined ? payload.fans : base.fans,
+        error: clearErr ? null : (base.error ?? null),
+        errorCode: clearErr ? null : (base.errorCode ?? null),
+        fans: payload.fans != null ? payload.fans : (base.fans ?? null),
         tids: payload.tids?.length ? payload.tids : base.tids,
         tidsAt: payload.tids?.length ? now : base.tidsAt,
         fetchedMode: payload.mode ?? base.fetchedMode,
@@ -224,6 +218,17 @@ export function createSqliteStorage(driver: SqlDriver): StoragePort {
         {
           sql: 'UPDATE ups SET tids_json = ?, tids_at = ? WHERE mid = ?',
           params: [tids.length ? JSON.stringify(tids) : null, Date.now(), Number(mid)],
+        },
+      ]);
+    },
+
+    async saveUpFans(mid: number, fans: number | null): Promise<void> {
+      await ensureReady();
+      if (fans == null || !Number.isFinite(Number(fans))) return;
+      await driver.batch([
+        {
+          sql: 'UPDATE ups SET fans = ? WHERE mid = ?',
+          params: [Number(fans), Number(mid)],
         },
       ]);
     },
@@ -332,15 +337,18 @@ export function createSqliteStorage(driver: SqlDriver): StoragePort {
         total: meta?.total ?? upsWithVideos.length,
         pages: meta?.pages ?? 0,
         ts: meta?.ts ?? Date.now(),
+        ...(meta?.truncated ? { truncated: true } : {}),
+        ...(meta?.warning ? { warning: meta.warning } : {}),
         list: upsWithVideos
           .filter((u) => !u.removed)
           .map((u) => ({
             mid: u.mid,
             uname: u.uname,
-            face: u.face,
+            face: normalizeAvatarUrl(u.face),
             sign: u.sign,
             mtime: 0,
             tag: serializeOrigTag(u.origTag, u.special),
+            ...(u.special ? { special: 1 } : {}),
           })),
       };
       return buildBundle({
@@ -385,6 +393,8 @@ export function createSqliteStorage(driver: SqlDriver): StoragePort {
               total: data.followings.total ?? 0,
               pages: data.followings.pages ?? 0,
               ts: data.followings.ts ?? Date.now(),
+              ...(data.followings.truncated ? { truncated: true } : {}),
+              ...(data.followings.warning ? { warning: data.followings.warning } : {}),
             }),
           ],
         });

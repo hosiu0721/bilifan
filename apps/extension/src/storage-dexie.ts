@@ -17,7 +17,8 @@ import type {
 import {
   buildBundle,
   mergeBundle,
-  parseOrigTag,
+  mergeFollowingSummary,
+  normalizeAvatarUrl,
   pruneInvalidAssignments,
   serializeOrigTag,
 } from '@bilifan/core';
@@ -82,8 +83,12 @@ export function createDexieStorage(dbName = 'bilifan-v2'): StoragePort {
   };
 
   return {
-    getAccount: () => getMeta<AccountInfo>('account'),
-    setAccount: (acc) => setMeta('account', acc),
+    getAccount: async () => {
+      const acc = await getMeta<AccountInfo>('account');
+      return acc ? { ...acc, face: normalizeAvatarUrl(acc.face) } : null;
+    },
+    setAccount: (acc) =>
+      setMeta('account', acc ? { ...acc, face: normalizeAvatarUrl(acc.face) } : null),
     getFollowingsMeta: () => getMeta<FollowingsMeta>('followingsMeta'),
 
     async syncFollowings(meta: FollowingsMeta, list: RawFollowing[]): Promise<void> {
@@ -96,36 +101,7 @@ export function createDexieStorage(dbName = 'bilifan-v2'): StoragePort {
           const mid = Number(raw.mid);
           if (!Number.isFinite(mid) || mid <= 0) continue;
           seen.add(mid);
-          const { origTag, special } = parseOrigTag(raw.tag);
-          const cur = existing.get(mid);
-          if (cur) {
-            toPut.push({
-              ...cur,
-              uname: raw.uname || cur.uname,
-              face: raw.face || cur.face,
-              sign: raw.sign ?? cur.sign,
-              origTag,
-              special,
-              removed: false,
-            });
-          } else {
-            toPut.push({
-              mid,
-              uname: raw.uname || '',
-              face: raw.face || '',
-              sign: raw.sign ?? '',
-              origTag,
-              special,
-              status: 'pending',
-              videoCount: 0,
-              taggedCount: 0,
-              missingTname: false,
-              hasPubdate: false,
-              latestAt: 0,
-              fetchedAt: 0,
-              removed: false,
-            });
-          }
+          toPut.push(mergeFollowingSummary(raw, existing.get(mid)));
         }
         for (const [mid, cur] of existing) {
           if (!seen.has(mid) && !cur.removed) {
@@ -136,9 +112,32 @@ export function createDexieStorage(dbName = 'bilifan-v2'): StoragePort {
       });
     },
 
+    async upsertFollowings(list: RawFollowing[]): Promise<void> {
+      if (!list.length) return;
+      await db.transaction('rw', db.ups, async () => {
+        const mids = list.map((r) => Number(r.mid)).filter((m) => Number.isFinite(m) && m > 0);
+        if (!mids.length) return;
+        const rows = await db.ups.bulkGet(mids);
+        const existing = new Map<number, UpSummary>();
+        for (const r of rows) {
+          if (r) existing.set(r.mid, r);
+        }
+        const toPut: UpSummary[] = [];
+        for (const raw of list) {
+          const mid = Number(raw.mid);
+          if (!Number.isFinite(mid) || mid <= 0) continue;
+          toPut.push(mergeFollowingSummary(raw, existing.get(mid), { preserveTagIfMissing: true }));
+        }
+        if (toPut.length) await db.ups.bulkPut(toPut);
+      });
+    },
+
     async listUps({ includeRemoved = false } = {}): Promise<UpSummary[]> {
       const all = await db.ups.toArray();
-      return includeRemoved ? all : all.filter((u) => !u.removed);
+      return (includeRemoved ? all : all.filter((u) => !u.removed)).map((u) => ({
+        ...u,
+        face: normalizeAvatarUrl(u.face),
+      }));
     },
 
     async getVideos(mid: number): Promise<VideoItem[]> {
@@ -151,6 +150,7 @@ export function createDexieStorage(dbName = 'bilifan-v2'): StoragePort {
       const vidMap = new Map(allVids.map((r) => [r.mid, r.videos]));
       return (includeRemoved ? allUps : allUps.filter((u) => !u.removed)).map((u) => ({
         ...u,
+        face: normalizeAvatarUrl(u.face),
         videos: vidMap.get(u.mid) ?? [],
       }));
     },
@@ -181,15 +181,16 @@ export function createDexieStorage(dbName = 'bilifan-v2'): StoragePort {
           latestAt: 0,
           fetchedAt: 0,
         };
+        const clearErr = videos.length > 0 || payload.emptyKind === 'no-upload';
         const next: UpSummary = {
           ...base,
           ...sum,
           fetchedAt: now,
           status: videos.length ? 'ok' : payload.emptyKind === 'no-upload' ? 'empty' : base.status,
           emptyKind: videos.length ? null : (payload.emptyKind ?? base.emptyKind ?? null),
-          error: videos.length ? null : base.error,
-          errorCode: videos.length ? null : base.errorCode,
-          fans: payload.fans !== undefined ? payload.fans : base.fans,
+          error: clearErr ? null : (base.error ?? null),
+          errorCode: clearErr ? null : (base.errorCode ?? null),
+          fans: payload.fans != null ? payload.fans : (base.fans ?? null),
           tids: payload.tids?.length ? payload.tids : base.tids,
           tidsAt: payload.tids?.length ? now : base.tidsAt,
           fetchedMode: payload.mode ?? base.fetchedMode,
@@ -205,6 +206,13 @@ export function createDexieStorage(dbName = 'bilifan-v2'): StoragePort {
       const cur = await db.ups.get(Number(mid));
       if (!cur) return;
       await db.ups.put({ ...cur, tids, tidsAt: Date.now() });
+    },
+
+    async saveUpFans(mid: number, fans: number | null): Promise<void> {
+      if (fans == null || !Number.isFinite(Number(fans))) return;
+      const cur = await db.ups.get(Number(mid));
+      if (!cur) return;
+      await db.ups.put({ ...cur, fans: Number(fans) });
     },
 
     async failUp(mid: number, message: string, code?: number): Promise<void> {
@@ -285,16 +293,19 @@ export function createDexieStorage(dbName = 'bilifan-v2'): StoragePort {
         total: meta?.total ?? upsWithVideos.length,
         pages: meta?.pages ?? 0,
         ts: meta?.ts ?? Date.now(),
+        ...(meta?.truncated ? { truncated: true } : {}),
+        ...(meta?.warning ? { warning: meta.warning } : {}),
         list: upsWithVideos
           .filter((u) => !u.removed)
           .map((u) => ({
             mid: u.mid,
             uname: u.uname,
-            face: u.face,
+            face: normalizeAvatarUrl(u.face),
             sign: u.sign,
             mtime: 0,
             // 统一使用 serializeOrigTag，同时保留普通分组与 -10 特别关注
             tag: serializeOrigTag(u.origTag, u.special),
+            ...(u.special ? { special: 1 } : {}),
           })),
       };
       return buildBundle({
@@ -339,6 +350,8 @@ export function createDexieStorage(dbName = 'bilifan-v2'): StoragePort {
               total: data.followings.total ?? 0,
               pages: data.followings.pages ?? 0,
               ts: data.followings.ts ?? Date.now(),
+              ...(data.followings.truncated ? { truncated: true } : {}),
+              ...(data.followings.warning ? { warning: data.followings.warning } : {}),
             },
           });
         }

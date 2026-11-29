@@ -28,6 +28,7 @@ describe('workplan', () => {
     expect(normalizeTarget({ mode: 'full' }).tagLimit).toBe(10);
     expect(normalizeTarget({ mode: 'xxx' }).mode).toBe('standard');
     expect(normalizeTarget({ mode: 'full', tagLimit: 99 }).tagLimit).toBe(10);
+    expect(normalizeTarget().withInfo).toBe(true);
     expect(normalizeTarget({ recentN: 3, hotN: 4 }).wantVideos).toBe(7);
 
     // P2-3: 兼容字符串数字
@@ -50,15 +51,26 @@ describe('workplan', () => {
     });
 
     const liteUp = up({ fetchedMode: 'lite', videos: [V('a', ['x']), V('b', ['y']), V('c', ['z']), V('d')] });
-    const pUp = planWork(liteUp, normalizeTarget({ mode: 'standard' }));
+    const pUp = planWork(liteUp, normalizeTarget({ mode: 'standard', withInfo: false }));
     expect(pUp.action).toBe('fill');
     expect(pUp.needTags).toBeGreaterThan(0);
     expect(pUp.needList).toBe(true);
-    expect(planWork(liteUp, normalizeTarget({ mode: 'lite' })).action).toBe('skip');
+    expect(planWork(liteUp, normalizeTarget({ mode: 'lite', withInfo: false })).action).toBe('skip');
 
-    // no-upload 跳过，除非 ttlHours < 0
+    // no-upload 在 withInfo=false 或已有粉丝数时跳过；默认 withInfo=true 且缺粉丝数时生成 fill(needFans)
     const noUp = up({ emptyKind: 'no-upload', videos: [] });
-    expect(planWork(noUp, normalizeTarget({ mode: 'full' }))).toMatchObject({ action: 'skip', reason: 'no-upload' });
+    expect(planWork(noUp, normalizeTarget({ mode: 'full', withInfo: false }))).toMatchObject({ action: 'skip', reason: 'no-upload' });
+    expect(planWork(noUp, normalizeTarget({ mode: 'full' }))).toMatchObject({
+      action: 'fill',
+      reason: 'info',
+      needInfo: true,
+      needFans: true,
+      needPubdate: false,
+    });
+    expect(planWork(up({ emptyKind: 'no-upload', videos: [], fans: 0 }), normalizeTarget({ mode: 'full' }))).toMatchObject({
+      action: 'skip',
+      reason: 'no-upload',
+    });
     expect(planWork(noUp, normalizeTarget({ mode: 'full' }), { ttlHours: -1 }).action).toBe('full');
 
     // blocked 仍需重试
@@ -66,7 +78,7 @@ describe('workplan', () => {
 
     // withInfo
     const withPub = up({ fetchedMode: 'full', videos: [V('a', ['t'], '', 1790000000)] });
-    expect(planWork(withPub, normalizeTarget({ mode: 'full' })).action).toBe('skip');
+    expect(planWork(withPub, normalizeTarget({ mode: 'full', withInfo: false })).action).toBe('skip');
     expect(planWork(withPub, normalizeTarget({ mode: 'full', withInfo: true }))).toMatchObject({
       action: 'fill',
       needFans: true,
@@ -85,19 +97,21 @@ describe('workplan', () => {
       up({ mid: 12, videos: [], fetchedAt: 0 }),
       up({ mid: 13, videos: [], status: 'fail', fetchedAt: 2 }),
       up({ mid: 14, videos: [V('a', ['x']), V('b')], fetchedMode: 'lite' }),
-      up({ mid: 15, videos: [V('a', ['x']), V('b', ['y'])], fetchedMode: 'full', fans: 1 }),
+      up({ mid: 15, videos: [V('a', ['x'], '', 1700000000), V('b', ['y'], '', 1700000001)], fetchedMode: 'full', fans: 1 }),
       up({ mid: 16, special: true, videos: [], fetchedAt: 0 }),
+      up({ mid: 17, emptyKind: 'no-upload', videos: [], fans: null }),
     ];
     const target = normalizeTarget({ mode: 'standard' });
     const auto = planAll(all, target, { scope: 'auto' });
     expect(auto.stats.newCount).toBe(3);
     expect(auto.stats.retryCount).toBe(1);
-    expect(auto.stats.fillCount).toBe(1);
+    expect(auto.stats.fillCount).toBe(2);
     expect(auto.items.some((i) => i.up.mid === 16)).toBe(true);
+    expect(auto.items.some((i) => i.up.mid === 17 && i.plan.needFans)).toBe(true);
 
     expect(planAll(all, target, { scope: 'new' }).items.map((i) => i.up.mid)).toEqual([11, 12, 16]);
     expect(planAll(all, target, { scope: 'retry' }).items.map((i) => i.up.mid)).toEqual([13]);
-    expect(planAll(all, target, { scope: 'fill' }).items.map((i) => i.up.mid)).toEqual([14]);
+    expect(planAll(all, target, { scope: 'fill' }).items.map((i) => i.up.mid)).toEqual([14, 17]);
     expect(Object.keys(SCOPES)).toEqual(['auto', 'new', 'retry', 'fill', 'all']);
     expect(matchScope(up(), { action: 'fill', reason: 'tags+1', needTags: 1, needTname: false, needList: false, needInfo: false, needFans: false, needPubdate: false }, 'auto')).toBe(true);
 

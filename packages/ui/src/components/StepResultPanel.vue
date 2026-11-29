@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import type { CategoryDef, ClassifyGroup, ClassifyResult } from '@bilifan/host-contract';
+import type { CategoryDef, ClassifyGroup, ClassifyResult, UpSummary } from '@bilifan/host-contract';
 import UpCardList from './UpCardList.vue';
 import SemanticAssistBox from './SemanticAssistBox.vue';
 
@@ -8,6 +8,7 @@ const props = defineProps<{
   results: ClassifyResult[];
   groups: ClassifyGroup[];
   categories: CategoryDef[];
+  ups?: UpSummary[];
   goneMode: 'group' | 'last';
   notify: (msg: string, level?: 'info' | 'ok' | 'warn' | 'err') => void;
 }>();
@@ -16,6 +17,7 @@ const emit = defineEmits<{
   'update:goneMode': [v: 'group' | 'last'];
   changeCategory: [mid: number, category: string];
   openSpace: [mid: number];
+  openVideo: [bvid: string];
   exportJson: [];
   exportCsv: [];
   openWriteback: [];
@@ -93,7 +95,7 @@ const filtered = computed(() => {
 
       <div class="bf-result-main">
         <div class="bf-toolbar">
-          <input v-model="search" class="bf-search" placeholder="搜索 UP 名 / UID / 命中标签" />
+          <input v-model="search" class="bf-search" placeholder="搜索 UP 名 / 命中标签" />
           <select v-model="sortBy" aria-label="排序方式">
             <option value="conf">按置信度</option>
             <option value="fans">按粉丝数</option>
@@ -121,13 +123,16 @@ const filtered = computed(() => {
           :categories="categories"
           :notify="notify"
           @change-category="(mid, cat) => emit('changeCategory', mid, cat)"
+          @open-space="(mid) => emit('openSpace', mid)"
         />
 
         <UpCardList
           :items="filtered"
           :categories="categories"
+          :ups="ups"
           @change-category="(mid, cat) => emit('changeCategory', mid, cat)"
           @open-space="(mid) => emit('openSpace', mid)"
+          @open-video="(bvid) => emit('openVideo', bvid)"
         />
       </div>
     </div>

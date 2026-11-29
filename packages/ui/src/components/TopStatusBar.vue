@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { computed, ref, watch } from 'vue';
 import type { AccountInfo, HostKind, LegacyStoreInfo } from '@bilifan/host-contract';
+import { normalizeAvatarUrl } from '@bilifan/core';
 
-defineProps<{
+const props = defineProps<{
   account: AccountInfo | null;
   channelOk: boolean;
   channelText: string;
@@ -23,6 +25,16 @@ const emit = defineEmits<{
   importBundle: [];
 }>();
 
+const accountFace = computed(() => normalizeAvatarUrl(props.account?.face));
+const faceFailed = ref(false);
+watch(accountFace, () => {
+  faceFailed.value = false;
+});
+const accountInitial = computed(() => {
+  const ch = String(props.account?.uname ?? '').trim().slice(0, 1);
+  return ch ? ch.toUpperCase() : 'B';
+});
+
 const hostLabel: Record<HostKind, string> = {
   extension: '浏览器扩展',
   desktop: '桌面客户端',
@@ -41,8 +53,19 @@ const hostLabel: Record<HostKind, string> = {
     </div>
 
     <div class="bf-top-actions">
-      <span class="bf-pill" :class="{ 'is-ok': !!account }">
-        {{ account ? account.uname || `UID ${account.mid}` : '未登录' }}
+      <span class="bf-pill bf-pill-account" :class="{ 'is-ok': !!account }">
+        <img
+          v-if="account && accountFace && !faceFailed"
+          :src="accountFace"
+          :alt="account.uname || '账号头像'"
+          class="bf-pill-avatar"
+          referrerpolicy="no-referrer"
+          @error="faceFailed = true"
+        />
+        <span v-else-if="account" class="bf-pill-avatar bf-avatar-fallback" aria-hidden="true">
+          {{ accountInitial }}
+        </span>
+        <span>{{ account ? account.uname || '已登录账号' : '未登录' }}</span>
       </span>
       <button
         v-if="supportsLoginWindow"

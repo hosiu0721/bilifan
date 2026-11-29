@@ -1,5 +1,5 @@
 import type { PortableBundle } from '@bilifan/host-contract';
-import { buildBundle, parseOrigTag, serializeOrigTag } from '@bilifan/core';
+import { buildBundle, normalizeAvatarUrl, parseOrigTag, serializeOrigTag } from '@bilifan/core';
 
 export interface LegacyDbShape {
   schemaVersion?: number;
@@ -58,6 +58,7 @@ export function convertLegacyStoreToBundle(
     upsWithVideos.push({
       ...item,
       mid,
+      face: normalizeAvatarUrl(item.face),
       origTag: parsed.origTag,
       special: parsed.special,
       videos,
@@ -69,10 +70,11 @@ export function convertLegacyStoreToBundle(
     .map((u) => ({
       mid: Number(u.mid),
       uname: String(u.uname ?? ''),
-      face: String(u.face ?? ''),
+      face: normalizeAvatarUrl(u.face),
       sign: String(u.sign ?? ''),
       mtime: 0,
       tag: serializeOrigTag(u.origTag, Boolean(u.special)),
+      ...(Boolean(u.special) ? { special: 1 } : {}),
     }));
 
   const followings = rawDb.followings
@@ -103,7 +105,7 @@ export function convertLegacyStoreToBundle(
       ? {
           mid: Number(rawDb.account.mid) || 0,
           uname: String(rawDb.account.uname ?? ''),
-          face: String(rawDb.account.face ?? ''),
+          face: normalizeAvatarUrl(rawDb.account.face),
         }
       : null,
     followings,

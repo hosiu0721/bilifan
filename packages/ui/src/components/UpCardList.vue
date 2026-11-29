@@ -1,19 +1,45 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
-import type { CategoryDef, ClassifyResult } from '@bilifan/host-contract';
+import { computed, inject, reactive, ref, watch } from 'vue';
+import type { CategoryDef, ClassifyResult, TidStat, UpSummary, VideoItem } from '@bilifan/host-contract';
+import { HOST_KEY } from '../context/host.js';
+import UpIdentity from './UpIdentity.vue';
+import UpVideoTable from './UpVideoTable.vue';
 
 const props = defineProps<{
   items: ClassifyResult[];
   categories: CategoryDef[];
+  ups?: UpSummary[];
+  loadVideos?: (mid: number) => Promise<VideoItem[]>;
 }>();
 
 const emit = defineEmits<{
   changeCategory: [mid: number, category: string];
   openSpace: [mid: number];
+  openVideo: [bvid: string];
 }>();
 
+const host = inject(HOST_KEY, null);
 const PAGE_SIZE = 48;
 const page = ref(1);
+const expanded = ref<Set<number>>(new Set());
+const loadingMids = ref<Set<number>>(new Set());
+const videosMap = reactive<Record<number, VideoItem[]>>({});
+
+const specialSet = computed(() => {
+  const s = new Set<number>();
+  for (const u of props.ups ?? []) {
+    if (u.special || u.origTag === -10) s.add(u.mid);
+  }
+  return s;
+});
+
+const tidsMap = computed(() => {
+  const m = new Map<number, TidStat[]>();
+  for (const u of props.ups ?? []) {
+    if (u.tids?.length) m.set(u.mid, u.tids);
+  }
+  return m;
+});
 
 const totalPages = computed(() => Math.max(1, Math.ceil(props.items.length / PAGE_SIZE)));
 const visibleItems = computed(() => {
@@ -28,6 +54,43 @@ watch(
   }
 );
 
+watch(
+  () => props.items,
+  async () => {
+    for (const mid of expanded.value) {
+      await fetchVideos(mid);
+    }
+  }
+);
+
+async function fetchVideos(mid: number): Promise<void> {
+  const fetcher = props.loadVideos ?? ((id: number) => host?.storage.getVideos(id) ?? Promise.resolve([]));
+  const next = new Set(loadingMids.value);
+  next.add(mid);
+  loadingMids.value = next;
+  try {
+    videosMap[mid] = await fetcher(mid);
+  } finally {
+    const done = new Set(loadingMids.value);
+    done.delete(mid);
+    loadingMids.value = done;
+  }
+}
+
+async function toggleVideos(mid: number): Promise<void> {
+  const next = new Set(expanded.value);
+  if (next.has(mid)) {
+    next.delete(mid);
+    expanded.value = next;
+    return;
+  }
+  next.add(mid);
+  expanded.value = next;
+  if (!videosMap[mid]) {
+    await fetchVideos(mid);
+  }
+}
+
 function fmtFans(n: number | null | undefined): string {
   if (n == null) return '-';
   if (n >= 10000) return `${(n / 10000).toFixed(1)}万`;
@@ -41,12 +104,14 @@ function fmtFans(n: number | null | undefined): string {
     <div v-else class="bf-cards">
       <article v-for="item in visibleItems" :key="item.mid" class="bf-up-card" :data-mid="item.mid">
         <div class="bf-up-head">
-          <div class="bf-up-title">
-            <button type="button" class="bf-link-btn" @click="emit('openSpace', item.mid)">
-              {{ item.uname || `UID ${item.mid}` }}
-            </button>
-            <span class="bf-muted bf-num">UID {{ item.mid }}</span>
-          </div>
+          <UpIdentity
+            :mid="item.mid"
+            :uname="item.uname"
+            :face="item.face"
+            :special="specialSet.has(item.mid)"
+            size="md"
+            @open-space="emit('openSpace', $event)"
+          />
           <div class="bf-badges">
             <span class="bf-badge" :class="{ 'is-manual': item.manual }">{{ item.primary || '未分类' }}</span>
             <span v-if="item.manual" class="bf-badge is-warn">手动</span>
@@ -62,15 +127,36 @@ function fmtFans(n: number | null | undefined): string {
 
         <div class="bf-up-foot">
           <span class="bf-muted bf-num">视频 {{ item.videoCount ?? 0 }} · 粉丝 {{ fmtFans(item.fans) }}</span>
-          <select
-            class="bf-cat-select"
-            :value="item.manual ? (item.primary ?? '') : '__auto__'"
-            @change="emit('changeCategory', item.mid, ($event.target as HTMLSelectElement).value)"
-          >
-            <option value="__auto__">恢复算法归属</option>
-            <option v-for="c in categories" :key="c.name" :value="c.name">{{ c.name }}</option>
-            <option value="未分类">未分类</option>
-          </select>
+          <div class="bf-actions-inline">
+            <button
+              v-if="(item.videoCount ?? 0) > 0"
+              type="button"
+              class="bf-btn bf-btn-ghost bf-btn-xs"
+              :aria-expanded="expanded.has(item.mid)"
+              @click="toggleVideos(item.mid)"
+            >
+              {{ expanded.has(item.mid) ? '收起' : `展开视频明细（${item.videoCount ?? 0}）▾` }}
+            </button>
+            <select
+              class="bf-cat-select"
+              :value="item.manual ? (item.primary ?? '') : '__auto__'"
+              @change="emit('changeCategory', item.mid, ($event.target as HTMLSelectElement).value)"
+            >
+              <option value="__auto__">恢复算法归属</option>
+              <option v-for="c in categories" :key="c.name" :value="c.name">{{ c.name }}</option>
+              <option value="未分类">未分类</option>
+            </select>
+          </div>
+        </div>
+
+        <div v-if="expanded.has(item.mid)" class="bf-card-videos">
+          <UpVideoTable
+            :videos="videosMap[item.mid] ?? []"
+            :tids="tidsMap.get(item.mid)"
+            :top-score="item.scores[0] ?? null"
+            :loading="loadingMids.has(item.mid)"
+            @open-video="emit('openVideo', $event)"
+          />
         </div>
       </article>
     </div>

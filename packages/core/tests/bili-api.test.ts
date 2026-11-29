@@ -6,6 +6,7 @@ import {
   encWbi,
   MIXIN_KEY_ENC_TAB,
   BiliApi,
+  ARC_EXTRA,
   normalizeTlist,
   Limiter,
   canReplay,
@@ -168,7 +169,11 @@ describe('BiliApi & Limiter & retry-policy', () => {
     expect(info.list[0]?.typeid).toBe(17);
     expect(info.tids.map((x) => x.name)).toEqual(['游戏', '生活']);
     expect(info.count).toBe(10);
-    expect(api.fans.get('42')).toBe(1234);
+    // D13/D16: arc/search 不存在 card.fans 字段，不再误读 card.fans
+    expect(api.fans.has('42')).toBe(false);
+    expect(ARC_EXTRA.dm_cover_img_str).toBe(
+      'QU5HTEUgKEludGVsLCBJbnRlbChSKCBIRCBHcmFwaGljcyBEaXJlY3QzRDExIHZzXzVfMCBwc181XzAsIEQzRDExKQ'
+    );
 
     // 铁律：page.count 缺失时必须为 null，不能兜底成 0
     api.get = (async () => ({ list: { vlist: [] } })) as unknown as BiliApi['get'];
@@ -293,5 +298,71 @@ describe('BiliApi & Limiter & retry-policy', () => {
     const keys = await Promise.all([api.wbiKeys(true), api.wbiKeys(true), api.wbiKeys(true), api.wbiKeys(true)]);
     expect(navCalls - before).toBe(1);
     expect(keys.every((k) => k === keys[0])).toBe(true);
+  });
+
+  it('prefers /x/web-interface/view/detail/tag filtering bgm and falls back only on non-abort errors', async () => {
+    const urls: string[] = [];
+    const apiPrimary = new BiliApi({
+      fetchImpl: (async (url: string) => {
+        urls.push(url);
+        return {
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              code: 0,
+              data: [
+                { tag_name: '科普', tag_type: 'topic' },
+                { tag_name: '科普', tag_type: 'old_channel' },
+                { tag_name: '背景音乐BGM', tag_type: 'bgm' },
+              ],
+            }),
+        };
+      }) as unknown as typeof fetch,
+    });
+    expect(await apiPrimary.videoTags('BV1xx')).toEqual(['科普']);
+    expect(urls).toHaveLength(1);
+    expect(urls[0]).toContain('/x/web-interface/view/detail/tag');
+
+    // 主接口正常返回空数组 [] 时不重复发兜底请求
+    const emptyUrls: string[] = [];
+    const apiEmpty = new BiliApi({
+      fetchImpl: (async (url: string) => {
+        emptyUrls.push(url);
+        return { status: 200, text: async () => JSON.stringify({ code: 0, data: [] }) };
+      }) as unknown as typeof fetch,
+    });
+    expect(await apiEmpty.videoTags('BV2yy')).toEqual([]);
+    expect(emptyUrls).toHaveLength(1);
+
+    // 主接口抛非 AbortError 时回退 /x/tag/archive/tags
+    const fbUrls: string[] = [];
+    const apiFb = new BiliApi({
+      fetchImpl: (async (url: string) => {
+        fbUrls.push(url);
+        if (url.includes('/view/detail/tag')) {
+          return { status: 404, text: async () => JSON.stringify({ code: -404, message: 'not found' }) };
+        }
+        return {
+          status: 200,
+          text: async () => JSON.stringify({ code: 0, data: [{ tag_name: '单机游戏', tag_type: 'old' }] }),
+        };
+      }) as unknown as typeof fetch,
+    });
+    expect(await apiFb.videoTags('BV3zz')).toEqual(['单机游戏']);
+    expect(fbUrls).toHaveLength(2);
+    expect(fbUrls[1]).toContain('/x/tag/archive/tags');
+
+    // signal.aborted 时绝不回退
+    const ac = new AbortController();
+    ac.abort();
+    const abortUrls: string[] = [];
+    const apiAbort = new BiliApi({
+      fetchImpl: (async (url: string) => {
+        abortUrls.push(url);
+        return { status: 200, text: async () => JSON.stringify({ code: 0, data: [] }) };
+      }) as unknown as typeof fetch,
+    });
+    await expect(apiAbort.videoTags('BV4ww', { signal: ac.signal })).rejects.toMatchObject({ code: -995 });
+    expect(abortUrls).toHaveLength(0);
   });
 });

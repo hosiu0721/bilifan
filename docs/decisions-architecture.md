@@ -72,8 +72,34 @@
   2. **可选 BYOK 语义辅助 UI（选 A）**：在 `packages/ui` 结果页接入默认折叠的 `SemanticAssistBox.vue`，API Key 仅存本机 `localStorage`（严禁进 `StoragePort` 与 `bilifan/1` 导出包），`endpoint` 仅放行 `https://` 与本机回环 `http://localhost` / `127.0.0.1`，AI 建议仅经人工确认后写入本地手动归属。
   3. **旧版 v1 归档与 v2 护栏升级（选 B）**：将旧版根目录 `app/`、`src/`、`ui/`、`icons/`、`manifest.json`、`.bat` 与 v1 `tools/*` 通过 `git mv` 归档至 `legacy/`（保留 `legacy/tools/validate.mjs` 自包含校验），升级根目录 `tools/validate.mjs` 为 v2 架构不变式护栏，同时继续保持 `docs/代码审查报告-2026-11-12.md` 原封不动。
 
+### D13｜粉丝数默认必抓 + 增量补全 + 覆盖保护
+- **结论**：
+  1. 移除 `bili-api.ts` `spaceVideosInfo` 对 `/x/space/wbi/arc/search` 不存在字段 `data?.card?.fans` 的误读；`FetchUpOptions` 新增 `withFans?: boolean`（默认 `true`），`fetchUpVideos` 在抓取视频或确认 `no-upload`（0 投稿）UP 时均默认顺带调用 `relationStat(mid)`，单次失败仅记入 `errors` 日志而不阻断视频与 `no-upload` 状态落库。
+  2. `workplan.ts` `normalizeTarget` 默认 `withInfo = true`、`useCrawler.ts` 默认 `config.withInfo = true`；修复 `planWork` 对 `no-upload && fans == null` 的判断为 `fill(needFans: true)` 并计入 `fillCount`。
+  3. 通道层新增只读命令 `upFans`；仓储层新增 `saveUpFans(mid, fans)` 与增量 `upsertFollowings(list)`；`saveUpVideos` 采用 `payload.fans != null ? payload.fans : (base.fans ?? null)` 防止空值覆盖已有粉丝数，并在转为 `no-upload` 时同步清空旧 `error` / `errorCode`；抓取或补粉丝数完成后若已有分类结果，静默刷新 `classifier.runClassify({ silent: true })`。
+
+### D14｜四步工作流「2. 数据检查」验收页 + 结果卡片就地展开 + 两层视频明细
+- **结论**：
+  1. 恢复四步工作流（`1. 抓取数据 -> 2. 数据检查 -> 3. 分类标准 -> 4. 结果与写回`），新增 `useInspectActions.ts`（严禁调用 `setBusyState`，统一由 `WorkbenchApp.vue` 聚合 `watch` 驱动）与 `StepInspectPanel.vue`（状态筛选胶囊、本地搜索 + `followingsSearch` 服务端补搜入库、与步骤 1 双向同步的强度/速度选择、单 UP/筛选批量重抓含失败批抓 `fast -> normal` 速度钳制与 25s 风控冷却、一键补全缺失粉丝数）。
+  2. 新增共用 `UpVideoTable.vue` 实现两层渐进披露：第 1 层默认展示视频标题外链、播放量、发布日期（`YYYY-MM-DD`）与来源徽标；第 2 层默认折叠，点「分区与标签详情 ▾」展开二级分区、标签、UP 频道分布及第 4 步分类命中词高亮；第 2 步列表行与第 4 步 `UpCardList.vue` 卡片均复用该组件。
+
+### D15｜全场景 UP 身份组件化 + 头像安全归一化 + 纯主页链接去 UID
+- **结论**：
+  1. 在 `@bilifan/core` 新增并导出 `normalizeAvatarUrl`，统一将 `http://` 与 `//` 协议升级为 `https://`，仅放行 `https://` 与 `data:image/`，其余非法协议返回空串走首字占位。
+  2. 新建 `UpIdentity.vue`（左侧圆形头像含 `referrerpolicy="no-referrer"` + `@error` 首字圆标兜底，右侧上方名称 + 下方纯 `前往主页 ↗`，严格不展示 `UID xxx`），统一覆盖 `StepInspectPanel.vue`、`UpCardList.vue`、`SemanticAssistBox.vue`（补齐 `face` 与 `openSpace` 透传），并在顶栏 `TopStatusBar.vue` 账号胶囊渲染登录头像。
+
+### D16｜BAC Document 接口体检纠偏
+- **结论**：
+  1. `bili-api.ts` `ARC_EXTRA` 补齐现行 `dm_cover_img_str`；`RawFollowing` / `inpage-runtime.ts` / `parseOrigTag(rawTag, rawSpecial)` / `buildBundle` / 双端存储全面贯通顶层 `special === 1`。
+  2. `videoTags(bvid, { signal })` 优先请求新版 `/x/web-interface/view/detail/tag` 并剔除 `tag_type === 'bgm'`，仅在主接口抛非 `AbortError` 且 `!signal?.aborted` 时降级请求 `/x/tag/archive/tags`。
+
+### D17｜关注列表同步稳态分层（`<2000` 原方案稳态，`≥2000`/截断四层补齐）
+- **结论**：
+  1. 新建 `packages/core/src/followings-sync.ts` 并集成至 `useCrawler.ts`：第一段保持 `order: 'desc', orderType: 'attention'`；当 `total < 2000` 且未截断（`seen.size >= total`）时立即返回，零额外请求。
+  2. 仅当 `total >= 2000` 或首段截断且未停机时，依次追加 `order_type: '', order: 'desc'/'asc'`（`maxPages = 250`）与遍历 `groups() + [-10, 0]` 的 `relationTagMembers` 去重合并；仍不足时记录 `FollowingsMeta.truncated = true` 与告警提示，并在步骤 1 与步骤 2 顶部展示黄色告警条。
+
 ---
 
 ## 二、待定问题
 
-- 无（阶段 M1–M4 全部架构决策与实施边界均已定案并落地闭环，详细评估见 [技术选型与架构评估.md](./技术选型与架构评估.md)）。
+- 无（阶段 M1–M5 全部架构决策与实施边界均已定案并落地闭环，详细评估见 [技术选型与架构评估.md](./技术选型与架构评估.md)）。

@@ -28,6 +28,7 @@ function createFakeStorage(): { storage: StoragePort; assignments: Record<string
     setAccount: async () => {},
     getFollowingsMeta: async () => ({ total: 1, pages: 1, ts: 1 }),
     syncFollowings: async () => {},
+    upsertFollowings: async () => {},
     listUps: async () => [],
     getVideos: async () => [
       { bvid: 'BV1ai', title: 'Rust 系统编程实战', play: 100, pubdate: 1700000000, tname: '科技', source: 'recent', tags: ['Rust'] },
@@ -35,6 +36,7 @@ function createFakeStorage(): { storage: StoragePort; assignments: Record<string
     listUpsWithVideos: async () => [],
     saveUpVideos: async () => {},
     saveUpTids: async () => {},
+    saveUpFans: async () => {},
     failUp: async () => {},
     getCategories: async () => [{ name: '编程', keywords: ['代码'] }],
     setCategories: async () => {},

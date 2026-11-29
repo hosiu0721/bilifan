@@ -4,6 +4,7 @@ export * from './wbi.js';
 export * from './limiter.js';
 export * from './bili-api.js';
 export * from './paginate.js';
+export * from './followings-sync.js';
 export * from './plan.js';
 export * from './workplan.js';
 export * from './classify.js';

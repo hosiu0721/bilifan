@@ -138,15 +138,40 @@ check(
   'portable.ts：bilifan/1 导出协议不包含任何 BYOK 密钥字段'
 );
 
-/* ---------------- 5. 忙态单一写入源（M3-9） ---------------- */
-const wbApp = read('packages/ui/src/WorkbenchApp.vue');
-const useCrawlerSrc = read('packages/ui/src/composables/useCrawler.ts');
-const useWritebackSrc = read('packages/ui/src/composables/useWriteback.ts');
+/* ---------------- 5. 忙态单一写入源（M3-9 / M5） ---------------- */
+const wbApp = stripComments(read('packages/ui/src/WorkbenchApp.vue'));
+const useCrawlerSrc = stripComments(read('packages/ui/src/composables/useCrawler.ts'));
+const useWritebackSrc = stripComments(read('packages/ui/src/composables/useWriteback.ts'));
+const useInspectSrc = stripComments(read('packages/ui/src/composables/useInspectActions.ts'));
 check(
   wbApp.includes('setBusyState') &&
     !useCrawlerSrc.includes('setBusyState') &&
-    !useWritebackSrc.includes('setBusyState'),
-  'UI 忙态：仅由 WorkbenchApp.vue 聚合单一处调用 setBusyState'
+    !useWritebackSrc.includes('setBusyState') &&
+    !useInspectSrc.includes('setBusyState'),
+  'UI 忙态：仅由 WorkbenchApp.vue 聚合单一处调用 setBusyState（含 useInspectActions 禁调检查）'
+);
+
+/* ---------------- 5.5 M5 API 纠偏、头像归一化与关注同步稳态护栏 ---------------- */
+const biliApiSrc = stripComments(read('packages/core/src/bili-api.ts'));
+const followSyncSrc = stripComments(read('packages/core/src/followings-sync.ts'));
+const upIdSrc = read('packages/ui/src/components/UpIdentity.vue');
+check(
+  biliApiSrc.includes('dm_cover_img_str') &&
+    !biliApiSrc.includes('card?.fans') &&
+    biliApiSrc.includes('/x/web-interface/view/detail/tag') &&
+    biliApiSrc.includes("tag_type === 'bgm'"),
+  'bili-api.ts：补齐 dm_cover_img_str、删除 card.fans 误读、启用 view/detail/tag 并过滤 bgm'
+);
+check(
+  portableSrc.includes('normalizeAvatarUrl') &&
+    upIdSrc.includes('normalizeAvatarUrl') &&
+    upIdSrc.includes('referrerpolicy="no-referrer"') &&
+    !upIdSrc.includes('UID '),
+  '头像与身份组件：全链路使用 normalizeAvatarUrl、no-referrer 且 UpIdentity 无 UID 文本'
+);
+check(
+  followSyncSrc.includes('total < 2000') && followSyncSrc.includes('seen.size >= total'),
+  'followings-sync.ts：保留 < 2000 且未截断稳态零额外请求分支'
 );
 
 /* ---------------- 6. 宿主配置元信息与 v2 体积护栏 ---------------- */

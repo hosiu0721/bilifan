@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, inject, reactive, ref, watch } from 'vue';
+import { computed, inject, ref, watch } from 'vue';
 import type { CategoryDef, ClassifyResult, TidStat, UpSummary, VideoItem } from '@bilifan/host-contract';
 import { HOST_KEY } from '../context/host.js';
+import { useExpandedVideos } from '../composables/useExpandedVideos.js';
 import UpIdentity from './UpIdentity.vue';
 import UpVideoTable from './UpVideoTable.vue';
 
@@ -21,9 +22,10 @@ const emit = defineEmits<{
 const host = inject(HOST_KEY, null);
 const PAGE_SIZE = 48;
 const page = ref(1);
-const expanded = ref<Set<number>>(new Set());
-const loadingMids = ref<Set<number>>(new Set());
-const videosMap = reactive<Record<number, VideoItem[]>>({});
+const { expanded, loadingMids, videosMap, toggle: toggleVideos } = useExpandedVideos({
+  ups: () => props.ups,
+  load: (id) => (props.loadVideos ?? ((mid: number) => host?.storage.getVideos(mid) ?? Promise.resolve([])))(id),
+});
 
 const upMap = computed(() => {
   const m = new Map<number, UpSummary>();
@@ -102,51 +104,6 @@ watch(
     if (page.value > totalPages.value) page.value = 1;
   }
 );
-
-const fetchSeq = new Map<number, number>();
-
-watch(
-  () => props.ups,
-  async () => {
-    if (!expanded.value.size) return;
-    await Promise.all([...expanded.value].map((mid) => fetchVideos(mid)));
-  }
-);
-
-async function fetchVideos(mid: number): Promise<void> {
-  const seq = (fetchSeq.get(mid) ?? 0) + 1;
-  fetchSeq.set(mid, seq);
-  const fetcher = props.loadVideos ?? ((id: number) => host?.storage.getVideos(id) ?? Promise.resolve([]));
-  const next = new Set(loadingMids.value);
-  next.add(mid);
-  loadingMids.value = next;
-  try {
-    const list = await fetcher(mid);
-    if (fetchSeq.get(mid) === seq) {
-      videosMap[mid] = list;
-    }
-  } finally {
-    if (fetchSeq.get(mid) === seq) {
-      const done = new Set(loadingMids.value);
-      done.delete(mid);
-      loadingMids.value = done;
-    }
-  }
-}
-
-async function toggleVideos(mid: number): Promise<void> {
-  const next = new Set(expanded.value);
-  if (next.has(mid)) {
-    next.delete(mid);
-    expanded.value = next;
-    return;
-  }
-  next.add(mid);
-  expanded.value = next;
-  if (!videosMap[mid]) {
-    await fetchVideos(mid);
-  }
-}
 
 function fmtFans(n: number | null | undefined): string {
   if (n == null) return '-';

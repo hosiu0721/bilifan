@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, inject, reactive, ref, watch } from 'vue';
+import { computed, inject, ref, watch } from 'vue';
 import type { UpSummary, VideoItem } from '@bilifan/host-contract';
 import { HOST_KEY } from '../context/host.js';
 import type { CrawlConfig } from '../composables/useCrawler.js';
 import type { InspectFilter } from '../composables/useInspectActions.js';
+import { useExpandedVideos } from '../composables/useExpandedVideos.js';
 import UpIdentity from './UpIdentity.vue';
 import UpVideoTable from './UpVideoTable.vue';
 
@@ -51,9 +52,11 @@ const emit = defineEmits<{
 const host = inject(HOST_KEY, null);
 const PAGE_SIZE = 40;
 const page = ref(1);
-const expanded = ref<Set<number>>(new Set());
-const loadingMids = ref<Set<number>>(new Set());
-const videosMap = reactive<Record<number, VideoItem[]>>({});
+const { expanded, loadingMids, videosMap, toggle: toggleExpand } = useExpandedVideos({
+  ups: () => props.ups,
+  load: (id) => (props.loadVideos ?? ((mid: number) => host?.storage.getVideos(mid) ?? Promise.resolve([])))(id),
+  alwaysFetchOnExpand: true,
+});
 
 const anyBusy = computed(() => props.running || props.fansRunning || props.searchingRemote || props.otherBusy);
 const selfRunning = computed(() => props.running || props.fansRunning);
@@ -71,15 +74,6 @@ watch(
   }
 );
 
-watch(
-  () => props.ups,
-  async () => {
-    for (const mid of expanded.value) {
-      await fetchLocalVideos(mid);
-    }
-  }
-);
-
 const pct = computed(() => {
   if (!props.progress.total) return 0;
   return Math.min(100, Math.round((props.progress.done / props.progress.total) * 100));
@@ -94,41 +88,6 @@ const filterTabs = computed<Array<{ id: InspectFilter; label: string; count: num
   { id: 'no-fans', label: '缺粉丝数', count: props.counts.noFans },
   { id: 'special', label: '特别关注', count: props.counts.special },
 ]);
-
-const fetchSeq = new Map<number, number>();
-
-async function fetchLocalVideos(mid: number): Promise<void> {
-  const seq = (fetchSeq.get(mid) ?? 0) + 1;
-  fetchSeq.set(mid, seq);
-  const fetcher = props.loadVideos ?? ((id: number) => host?.storage.getVideos(id) ?? Promise.resolve([]));
-  const nextSet = new Set(loadingMids.value);
-  nextSet.add(mid);
-  loadingMids.value = nextSet;
-  try {
-    const list = await fetcher(mid);
-    if (fetchSeq.get(mid) === seq) {
-      videosMap[mid] = list;
-    }
-  } finally {
-    if (fetchSeq.get(mid) === seq) {
-      const doneSet = new Set(loadingMids.value);
-      doneSet.delete(mid);
-      loadingMids.value = doneSet;
-    }
-  }
-}
-
-async function toggleExpand(mid: number): Promise<void> {
-  const next = new Set(expanded.value);
-  if (next.has(mid)) {
-    next.delete(mid);
-    expanded.value = next;
-    return;
-  }
-  next.add(mid);
-  expanded.value = next;
-  await fetchLocalVideos(mid);
-}
 
 function fmtFans(n: number | null | undefined): string {
   if (n == null) return '-';

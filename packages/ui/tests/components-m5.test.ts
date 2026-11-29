@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createSSRApp, defineComponent, h } from 'vue';
+import { createSSRApp, defineComponent, effectScope, h, nextTick, ref } from 'vue';
 import { renderToString } from 'vue/server-renderer';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { CategoryDef, ChannelPort, ClassifyResult, PlatformPort, StoragePort, UpSummary, VideoItem } from '@bilifan/host-contract';
+import { useExpandedVideos } from '../src/composables/useExpandedVideos.js';
 import UpIdentity from '../src/components/UpIdentity.vue';
 import UpVideoTable from '../src/components/UpVideoTable.vue';
 import UpCardList from '../src/components/UpCardList.vue';
@@ -368,8 +369,89 @@ describe('M5 UI SSR rendering contracts (D14/D15)', () => {
     expect(mediaPart).toContain('.bf-btn.bf-btn-xs');
 
     const cardListSrc = readFileSync(join(UI_SRC_DIR, 'components', 'UpCardList.vue'), 'utf8');
+    const expandedSrc = readFileSync(join(UI_SRC_DIR, 'composables', 'useExpandedVideos.ts'), 'utf8');
     expect(cardListSrc).toContain('() => props.ups');
+    expect(cardListSrc).toContain('useExpandedVideos');
     expect(cardListSrc).not.toContain('() => props.items,');
-    expect(cardListSrc).toContain('fetchSeq');
+    expect(expandedSrc).toContain('fetchSeq');
+    expect(expandedSrc).toContain('clearAllCaches');
+  });
+
+  it('invalidates collapsed video cache on ups update and resets expanded state when ups cleared (M5-7)', async () => {
+    const mkUp = (mid: number, fetchedAt: number): UpSummary => ({
+      mid,
+      uname: `UP-${mid}`,
+      face: '',
+      sign: '',
+      origTag: 0,
+      special: false,
+      fans: 100,
+      status: 'ok',
+      videoCount: 1,
+      taggedCount: 1,
+      missingTname: false,
+      hasPubdate: true,
+      latestAt: 1700000000,
+      fetchedAt,
+    });
+    const mkVid = (title: string): VideoItem => ({
+      bvid: `BV-${title}`,
+      title,
+      play: 10,
+      pubdate: 1700000000,
+      tname: '科技',
+      source: 'recent',
+      tags: ['AI'],
+    });
+
+    let version = 1;
+    const loadSpy = vi.fn(async (mid: number) => [mkVid(`${mid}-v${version}`)]);
+    const ups = ref<UpSummary[]>([mkUp(10, 100), mkUp(20, 100)]);
+
+    const scope = effectScope();
+    const state = scope.run(() =>
+      useExpandedVideos({
+        ups: () => ups.value,
+        load: loadSpy,
+      })
+    )!;
+
+    try {
+      // 1. 展开 10 和 20 → 各加载一次
+      await state.toggle(10);
+      await state.toggle(20);
+      expect(loadSpy).toHaveBeenCalledTimes(2);
+      expect(state.videosMap[10]?.[0]?.title).toBe('10-v1');
+      expect(state.videosMap[20]?.[0]?.title).toBe('20-v1');
+
+      // 2. 收起 10（保持 20 展开）
+      await state.toggle(10);
+      expect(state.expanded.value.has(10)).toBe(false);
+
+      // 3. 底层 ups 数据更新（如重抓后 refreshLocal）
+      version = 2;
+      ups.value = [mkUp(10, 200), mkUp(20, 200)];
+      await nextTick();
+      // 等待异步刷新展开项 20 完成
+      await new Promise((r) => setTimeout(r, 10));
+
+      // 已收起的 10 缓存必须被失效删除，且未展开时不主动发请求；展开的 20 已刷新到 v2
+      expect(state.videosMap[10]).toBeUndefined();
+      expect(state.videosMap[20]?.[0]?.title).toBe('20-v2');
+      expect(loadSpy).toHaveBeenCalledTimes(3);
+
+      // 4. 再次展开 10 → 必须重新调用 load 取到最新 v2 数据
+      await state.toggle(10);
+      expect(loadSpy).toHaveBeenCalledTimes(4);
+      expect(state.videosMap[10]?.[0]?.title).toBe('10-v2');
+
+      // 5. 清空缓存 ups = [] → 展开态与全部视频缓存一并清空
+      ups.value = [];
+      await nextTick();
+      expect(state.expanded.value.size).toBe(0);
+      expect(Object.keys(state.videosMap)).toHaveLength(0);
+    } finally {
+      scope.stop();
+    }
   });
 });

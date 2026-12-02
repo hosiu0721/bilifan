@@ -18,6 +18,7 @@ import StepInspectPanel from '../src/components/StepInspectPanel.vue';
 import StepResultPanel from '../src/components/StepResultPanel.vue';
 import DevCrossAccountModal from '../src/components/DevCrossAccountModal.vue';
 import { useClassifier } from '../src/composables/useClassifier.js';
+import { useCrawler } from '../src/composables/useCrawler.js';
 import { useCrossAccount, CLONE_STAGED_SOURCE_KEY } from '../src/composables/useCrossAccount.js';
 import { useAccountGuard } from '../src/composables/useAccountGuard.js';
 import { HOST_KEY, type HostEnv } from '../src/context/host.js';
@@ -34,9 +35,10 @@ function createM7MockHost(opts: {
   storedAccount?: AccountInfo | null;
   channel?: Partial<ChannelPort>;
 } = {}) {
-  const ups = opts.ups ?? [];
+  let ups = [...(opts.ups ?? [])];
   let assigns = { ...(opts.assignments ?? {}) };
-  let account: AccountInfo | null = opts.storedAccount ?? { mid: 1, uname: '测试号', face: '' };
+  let account: AccountInfo | null =
+    opts.storedAccount !== undefined ? opts.storedAccount : { mid: 1, uname: '测试号', face: '' };
 
   const storage: StoragePort = {
     getAccount: async () => account,
@@ -44,7 +46,24 @@ function createM7MockHost(opts: {
       account = a;
     },
     getFollowingsMeta: async () => ({ total: ups.length, pages: 1, ts: 1 }),
-    syncFollowings: async () => {},
+    syncFollowings: async (_meta, list) => {
+      ups = list.map((u) => ({
+        mid: u.mid,
+        uname: u.uname,
+        face: u.face ?? '',
+        sign: '',
+        origTag: 0,
+        special: false,
+        status: 'pending' as const,
+        videoCount: 0,
+        taggedCount: 0,
+        missingTname: false,
+        hasPubdate: false,
+        latestAt: 0,
+        fetchedAt: 0,
+        videos: [],
+      }));
+    },
     upsertFollowings: async () => {},
     listUps: async () => ups.map(({ videos: _v, ...s }) => s),
     getVideos: async (mid) => ups.find((u) => u.mid === mid)?.videos ?? [],
@@ -294,6 +313,7 @@ describe('M7 UI: D24–D27 regressions', () => {
       sourceLabel: ca.sourceLabel.value,
       sourceAccount: ca.sourceAccount.value,
       targetAccount: ca.targetAccount.value,
+      hasFreshDiff: false,
       isSameAccount: true,
       plan: ca.plan.value,
       selectedMids: ca.selectedMids.value,
@@ -309,6 +329,109 @@ describe('M7 UI: D24–D27 regressions', () => {
     expect(modalHtml).toContain('③ 勾选分组并分批执行迁移');
     expect(modalHtml).toContain('导入源 JSON 文件');
     expect(modalHtml).toContain('展开成员');
+    expect(modalHtml).toContain('尚未对比目标号在线状态，请点击「刷新对比目标账号」');
+    expect(modalHtml).toMatch(/disabled[^>]*>\s*开始跨号迁移/);
     expect(CLONE_STAGED_SOURCE_KEY).toBe('bf_clone_staged_source_v1');
+  });
+
+  it('M7-1/2/3 regressions: syncs storedAccount via callback, clears diff cache across accounts, gates startClone on hasFreshDiff, and appends createdGroups', async () => {
+    // M7-1：空库 checkChannel 写 account 后通过 onStoredAccountChanged 同步 guard.storedAccount
+    let activeMid = 1001;
+    let followingsShouldFail = true;
+    const env = createM7MockHost({
+      storedAccount: null,
+      channel: {
+        self: async () => ({
+          isLogin: true,
+          mid: activeMid,
+          uname: activeMid === 1001 ? '大号A' : '小号B',
+          face: '',
+          csrf: true,
+          hasBuvid: true,
+        }),
+        followings: async () => {
+          if (followingsShouldFail) throw new Error('网络中断');
+          return {
+            me: { mid: activeMid, uname: activeMid === 1001 ? '大号A' : '小号B', face: '' },
+            total: 1,
+            list: [{ mid: 501, uname: '在线UP', face: '', tag: [50], special: 1 }],
+          };
+        },
+        groups: async () => (activeMid === 888 ? [{ tagid: 50, name: '科普', count: 1 }] : []),
+      },
+    });
+    const upsRef = ref<UpSummary[]>([]);
+    const groupsRef = ref([]);
+    let guardRef!: ReturnType<typeof useAccountGuard>;
+    const crawler = useCrawler(env, () => {}, undefined, () => false, () => guardRef.refreshStoredAccount());
+    guardRef = useAccountGuard(env, crawler.account, upsRef, groupsRef);
+    expect(await crawler.checkChannel()).toBe(true);
+    expect(guardRef.storedAccount.value?.mid).toBe(1001);
+
+    // 同步失败时不得提前把 storedAccount 篡改成新号
+    await env.storage.syncFollowings({ total: 1, pages: 1, ts: 1 }, [{ mid: 501, uname: 'U', face: '' }]);
+    await crawler.refreshLocal();
+    activeMid = 1002;
+    await crawler.checkChannel();
+    expect(guardRef.accountMismatch.value).toBe(true);
+    await expect(crawler.syncFollowings(true)).rejects.toThrow('网络中断');
+    expect(guardRef.storedAccount.value?.mid).toBe(1001);
+
+    // M7-2 & M7-3：导入源 JSON 后尚未对比目标号 -> hasFreshDiff=false 阻止 startClone；切换目标号清空旧缓存；建组增量回填 onlineGroups
+    activeMid = 888;
+    const notify = vi.fn();
+    const cloneEnv = createM7MockHost({
+      channel: {
+        self: async () => ({
+          isLogin: true,
+          mid: activeMid,
+          uname: activeMid === 888 ? '目标888' : '目标999',
+          face: '',
+          csrf: true,
+          hasBuvid: true,
+        }),
+        followings: async () => ({
+          me: { mid: activeMid, uname: '目标', face: '' },
+          total: activeMid === 888 ? 1 : 0,
+          list: activeMid === 888 ? [{ mid: 601, uname: 'U1', face: '' }] : [],
+        }),
+        groups: async () => (activeMid === 888 ? [{ tagid: 50, name: '科普', count: 1 }] : []),
+        createGroup: async ({ name }) => ({ name, tagid: 777 }),
+      },
+    });
+    const ca = useCrossAccount(cloneEnv, notify);
+    ca.loadSourceText(
+      JSON.stringify({
+        results: [
+          { mid: 601, uname: 'U1', primary: '科普' },
+          { mid: 602, uname: 'U2', primary: '新分组A' },
+        ],
+      }),
+      'src.json'
+    );
+    await ca.probeTargetAccount();
+    expect(ca.hasFreshDiff.value).toBe(false);
+    await ca.startClone();
+    expect(notify).toHaveBeenCalledWith(expect.stringContaining('尚未对比当前目标账号在线状态'), 'warn');
+
+    // 对 888 执行对比 -> hasFreshDiff=true 且识别出 888 的「科普 (#50)」
+    await ca.refreshDiff();
+    expect(ca.hasFreshDiff.value).toBe(true);
+    expect(ca.onlineGroups.value).toEqual([{ tagid: 50, name: '科普', count: 1 }]);
+
+    // 切换到新目标号 999 探测时立即清空 888 的旧缓存，且 hasFreshDiff 回落 false
+    activeMid = 999;
+    await ca.probeTargetAccount();
+    expect(ca.targetAccount.value?.mid).toBe(999);
+    expect(ca.hasFreshDiff.value).toBe(false);
+    expect(ca.onlineGroups.value).toEqual([]);
+    expect(ca.plan.value?.summary.needFollow).toBe(2);
+
+    // 对比 999 后限额 1 人执行迁移（先新建「科普」再配额停止于新分组），createdGroup 777 必须即时并入 onlineGroups
+    await ca.refreshDiff();
+    ca.maxNewFollows.value = 1;
+    await ca.startClone();
+    expect(ca.onlineGroups.value.some((g) => g.tagid === 777 && g.name === '科普')).toBe(true);
+    expect(ca.plan.value?.groups.find((g) => g.category === '科普')?.existingTagid).toBe(777);
   });
 });

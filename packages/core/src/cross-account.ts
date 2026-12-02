@@ -97,6 +97,7 @@ export interface RunCrossAccountDeps {
   signal?: AbortSignal;
   onProgress?: (p: CloneProgress) => void;
   onFollowedMid?: (mid: number) => void;
+  onGroupCreated?: (group: { category: string; tagid: number }) => void;
   onDoneMid?: (mid: number) => void;
   onLog?: (msg: string, level?: 'ok' | 'err' | 'info' | 'warn') => void;
 }
@@ -203,6 +204,7 @@ export async function runCrossAccountClone(
     signal,
     onProgress,
     onFollowedMid,
+    onGroupCreated,
     onDoneMid,
     onLog,
   } = deps;
@@ -345,6 +347,7 @@ export async function runCrossAccountClone(
         tagid = Number(created.tagid);
         groupTagMap.set(category, tagid);
         createdGroups.push({ category, tagid });
+        onGroupCreated?.({ category, tagid });
         onLog?.(`已新建目标分组「${category}」(tagid=${tagid})`, 'info');
       }
 

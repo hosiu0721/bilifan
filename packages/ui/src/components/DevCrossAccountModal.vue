@@ -16,6 +16,7 @@ const props = defineProps<{
   sourceLabel?: string;
   sourceAccount: { mid: number; uname: string } | null;
   targetAccount: AccountInfo | null;
+  hasFreshDiff?: boolean;
   isSameAccount?: boolean;
   lastQuotaStopped?: boolean;
   plan: CrossAccountPlan | null;
@@ -143,8 +144,14 @@ function toggleExpandGroup(category: string): void {
             >
               {{ loadingDiff ? '正在拉取目标号…' : '刷新对比目标账号' }}
             </button>
-            <span v-if="targetAccount" class="bf-pill is-ok">
+            <span v-if="targetAccount && hasFreshDiff" class="bf-pill is-ok">
               当前目标号：{{ targetAccount.uname }} ({{ targetAccount.mid }})
+            </span>
+            <span v-else-if="plan && !hasFreshDiff" class="bf-pill is-warn">
+              尚未对比目标号在线状态，请点击「刷新对比目标账号」
+            </span>
+            <span v-else-if="targetAccount" class="bf-pill">
+              当前登录号：{{ targetAccount.uname }} ({{ targetAccount.mid }})
             </span>
             <span v-else class="bf-pill">尚未读取目标账号</span>
           </div>
@@ -281,7 +288,7 @@ function toggleExpandGroup(category: string): void {
               v-else
               type="button"
               class="bf-btn bf-btn-primary"
-              :disabled="modalLocked || isSameAccount || !plan || !targetAccount || !selectedCount"
+              :disabled="modalLocked || isSameAccount || !plan || !targetAccount || !hasFreshDiff || !selectedCount"
               @click="emit('startClone')"
             >
               开始跨号迁移 ({{ selectedCount }})

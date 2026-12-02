@@ -50,7 +50,8 @@ export function useCrawler(
   host: HostEnv,
   notify: (msg: string, level?: 'info' | 'ok' | 'warn' | 'err') => void,
   onDataUpdated?: () => Promise<void> | void,
-  isExternalBusy?: () => boolean
+  isExternalBusy?: () => boolean,
+  onStoredAccountChanged?: () => Promise<unknown> | unknown
 ) {
   const account = ref<AccountInfo | null>(null);
   const channelOk = ref(false);
@@ -148,6 +149,7 @@ export function useCrawler(
         const stored = await host.storage.getAccount();
         if (!stored?.mid || ups.value.length === 0 || Number(stored.mid) === Number(info.mid)) {
           await host.storage.setAccount(info);
+          await onStoredAccountChanged?.();
         }
         channelText.value = me.csrf ? '通道就绪' : '通道就绪（缺 CSRF）';
       } else {

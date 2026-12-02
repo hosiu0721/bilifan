@@ -42,7 +42,13 @@ const otherForInspect = computed(() => crawlBusy() || wbOrSnapBusy() || crossBus
 const otherForWriteback = computed(() => crawlBusy() || inspectBusy() || crossBusy());
 const otherForCross = computed(() => crawlBusy() || inspectBusy() || wbOrSnapBusy());
 
-const crawler = useCrawler(host, notify, refreshClassifiedIfPresent, () => otherForCrawl.value);
+const crawler = useCrawler(
+  host,
+  notify,
+  refreshClassifiedIfPresent,
+  () => otherForCrawl.value,
+  () => guard.refreshStoredAccount()
+);
 const inspect = useInspectActions(host, crawler, notify, refreshClassifiedIfPresent, () => otherForInspect.value);
 inspectRef = inspect;
 const writeback = useWriteback(host, notify, () => crawlBusy() || inspectBusy() || Boolean(snapshots.busy.value) || crossBusy());
@@ -165,8 +171,13 @@ async function handleClearCache(): Promise<void> {
 
 async function handleSyncFollowings(): Promise<void> {
   if (!guard.confirmAccountAction('重新拉取关注列表并同步本地库')) return;
-  if (crawler.account.value) await guard.updateStoredAccount(crawler.account.value);
-  await crawler.syncFollowings(true);
+  const ok = await crawler.syncFollowings(true);
+  if (ok && crawler.account.value) await guard.updateStoredAccount(crawler.account.value);
+}
+
+async function handleStartCrawl(): Promise<void> {
+  if (!guard.confirmAccountAction('开始或继续抓取当前登录号关注视频')) return;
+  await crawler.startCrawl();
 }
 
 async function handleRunClassify(): Promise<void> {
@@ -273,7 +284,7 @@ onMounted(async () => {
         :followings-truncated="crawler.followingsTruncated.value"
         :followings-warning="crawler.followingsWarning.value"
         @sync-followings="handleSyncFollowings()"
-        @start-crawl="crawler.startCrawl()"
+        @start-crawl="handleStartCrawl()"
         @stop-crawl="crawler.stopCrawl()"
         @fill-tids="crawler.fillMissingTids()"
         @clear-cache="handleClearCache()"

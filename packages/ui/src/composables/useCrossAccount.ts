@@ -55,6 +55,7 @@ export function useCrossAccount(
   const maxNewFollows = ref(50);
   const targetAccount = ref<AccountInfo | null>(null);
   const onlineGroups = ref<BiliRelationTag[]>([]);
+  const diffTargetMid = ref(0);
   const doneSet = ref<Set<number>>(new Set());
   const logs = ref<CrossAccountLogLine[]>([]);
   const lastQuotaStopped = ref(false);
@@ -78,6 +79,19 @@ export function useCrossAccount(
         Number(sourceAccount.value.mid) === Number(targetAccount.value.mid)
     )
   );
+  const hasFreshDiff = computed(() =>
+    Boolean(targetAccount.value?.mid && diffTargetMid.value === targetAccount.value.mid)
+  );
+
+  function clearDiffCache(clearTarget = false): void {
+    cachedOnlineFollowings = [];
+    onlineGroups.value = [];
+    diffTargetMid.value = 0;
+    if (clearTarget) {
+      targetAccount.value = null;
+      doneSet.value = new Set();
+    }
+  }
 
   function addLog(text: string, level: CrossAccountLogLine['level'] = 'info'): void {
     const time = new Date().toTimeString().slice(0, 8);
@@ -272,8 +286,13 @@ export function useCrossAccount(
     try {
       const me = await host.channel.self();
       if (!me.isLogin || !me.mid) {
-        targetAccount.value = null;
+        clearDiffCache(true);
+        rebuildPlanFromCache();
         return null;
+      }
+      const prevMid = targetAccount.value?.mid ?? 0;
+      if ((prevMid && prevMid !== me.mid) || (diffTargetMid.value && diffTargetMid.value !== me.mid)) {
+        clearDiffCache(false);
       }
       const acc: AccountInfo = { mid: me.mid, uname: me.uname, face: me.face };
       targetAccount.value = acc;
@@ -281,7 +300,9 @@ export function useCrossAccount(
       rebuildPlanFromCache();
       return acc;
     } catch {
-      return targetAccount.value;
+      clearDiffCache(true);
+      rebuildPlanFromCache();
+      return null;
     }
   }
 
@@ -299,9 +320,13 @@ export function useCrossAccount(
     try {
       const me = await host.channel.self();
       if (!me.isLogin || !me.mid) {
-        targetAccount.value = null;
+        clearDiffCache(true);
+        rebuildPlanFromCache();
         notify('目标账号未登录，请先在 B 站登录目标账号', 'warn');
         return;
+      }
+      if (diffTargetMid.value !== me.mid) {
+        clearDiffCache(false);
       }
       targetAccount.value = { mid: me.mid, uname: me.uname, face: me.face };
       doneSet.value = loadCheckpoint(me.mid);
@@ -317,6 +342,7 @@ export function useCrossAccount(
       const groups = await host.channel.groups();
       cachedOnlineFollowings = collected.list.map((u) => ({ mid: u.mid }));
       onlineGroups.value = groups;
+      diffTargetMid.value = me.mid;
       rebuildPlanFromCache();
       const s = plan.value?.summary;
       addLog(
@@ -324,6 +350,8 @@ export function useCrossAccount(
         'ok'
       );
     } catch (e) {
+      clearDiffCache(false);
+      rebuildPlanFromCache();
       notify(`拉取目标账号线上状态失败：${(e as Error).message}`, 'err');
     } finally {
       loadingDiff.value = false;
@@ -333,6 +361,8 @@ export function useCrossAccount(
   async function switchTargetAccount(): Promise<void> {
     if (busy.value || loadingDiff.value || capturingSource.value || isOtherBusy()) return;
     if (!opts.onSwitchTargetAccount) return;
+    clearDiffCache(true);
+    rebuildPlanFromCache();
     await opts.onSwitchTargetAccount();
     await probeTargetAccount();
     if (sourceItems.value.length && targetAccount.value?.mid) {
@@ -395,6 +425,7 @@ export function useCrossAccount(
     sourceLabel: sourceLabel.value,
     sourceAccount: sourceAccount.value,
     targetAccount: targetAccount.value,
+    hasFreshDiff: hasFreshDiff.value,
     isSameAccount: isSameAccount.value,
     lastQuotaStopped: lastQuotaStopped.value,
     plan: plan.value,
@@ -417,12 +448,12 @@ export function useCrossAccount(
       notify('请先在步骤 ① 准备源账号名单并在步骤 ② 对比目标账号', 'warn');
       return;
     }
-    if (!targetAccount.value?.mid) {
-      notify('请先在步骤 ② 确认当前目标号已登录并完成对比', 'warn');
-      return;
-    }
     if (isSameAccount.value) {
       notify('源账号与目标账号相同，请先扫码切换目标账号后再执行迁移', 'warn');
+      return;
+    }
+    if (!targetAccount.value?.mid || !hasFreshDiff.value) {
+      notify('尚未对比当前目标账号在线状态，请先在步骤 ② 点击「刷新对比目标账号」', 'warn');
       return;
     }
     if (!selectedMids.value.size) {
@@ -458,6 +489,11 @@ export function useCrossAccount(
         onFollowedMid: (mid) => {
           if (!cachedOnlineFollowings.some((u) => u.mid === mid)) {
             cachedOnlineFollowings.push({ mid });
+          }
+        },
+        onGroupCreated: ({ category, tagid }) => {
+          if (!onlineGroups.value.some((g) => Number(g.tagid) === Number(tagid) || g.name === category)) {
+            onlineGroups.value = [...onlineGroups.value, { tagid, name: category, count: 0 }];
           }
         },
         onDoneMid: (mid) => {
@@ -507,6 +543,8 @@ export function useCrossAccount(
     syncSpecial,
     maxNewFollows,
     targetAccount,
+    diffTargetMid,
+    hasFreshDiff,
     isSameAccount,
     lastQuotaStopped,
     onlineGroups,

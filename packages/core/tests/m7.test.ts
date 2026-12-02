@@ -137,6 +137,7 @@ describe('M7 core: D26 UNCLASSIFIED/pruneInvalidAssignments & D27 cross-account-
     const createGroupSpy = vi.fn(async (name: string) => ({ tagid: name === '知识' ? 501 : 999 }));
     const followSpy = vi.fn(async (fid: number) => ({ fid, status: 'followed' as const }));
     const setGroupSpy = vi.fn(async () => {});
+    const createdEvents: Array<{ category: string; tagid: number }> = [];
     const res = await runCrossAccountClone(plan, {
       syncSpecial: false,
       delayRangeMs: [5, 5],
@@ -144,10 +145,12 @@ describe('M7 core: D26 UNCLASSIFIED/pruneInvalidAssignments & D27 cross-account-
       createGroup: createGroupSpy,
       setGroup: setGroupSpy,
       sleep: async () => {},
+      onGroupCreated: (g) => createdEvents.push(g),
     });
     expect(res.ok).toBe(true);
     expect(followSpy).toHaveBeenCalledTimes(2);
     expect(createGroupSpy).toHaveBeenCalledTimes(1);
     expect(createGroupSpy).toHaveBeenCalledWith('知识');
+    expect(createdEvents).toEqual([{ category: '知识', tagid: 501 }]);
   });
 });

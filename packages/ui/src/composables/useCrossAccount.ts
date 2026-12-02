@@ -1,16 +1,23 @@
 import { computed, reactive, ref } from 'vue';
-import type { AccountInfo, BiliRelationTag } from '@bilifan/host-contract';
+import type { AccountInfo, BiliRelationTag, ClassifyResult, UpSummary } from '@bilifan/host-contract';
 import {
+  buildCloneSourceFromResults,
+  captureOnlineCloneSource,
   clampCloneBatchLimit,
   cloneCheckpointKey,
   diffCrossAccountPlan,
+  NO_CREATE_GROUP_NAMES,
   parseCloneSourceJson,
   runCrossAccountClone,
   syncFollowingsAdaptive,
+  type CloneSourceFormat,
   type CloneSourceItem,
   type CrossAccountPlan,
+  type ParsedCloneSource,
 } from '@bilifan/core';
 import type { HostEnv } from '../context/host.js';
+
+export const CLONE_STAGED_SOURCE_KEY = 'bf_clone_staged_source_v1';
 
 export interface CrossAccountLogLine {
   id: number;
@@ -19,16 +26,27 @@ export interface CrossAccountLogLine {
   text: string;
 }
 
+export interface UseCrossAccountOptions {
+  isOtherBusy?: () => boolean;
+  onSwitchTargetAccount?: () => Promise<void>;
+}
+
 export function useCrossAccount(
   host: HostEnv,
   notify: (msg: string, level?: 'info' | 'ok' | 'warn' | 'err') => void,
-  isOtherBusy: () => boolean = () => false
+  isOtherBusyOrOpts: (() => boolean) | UseCrossAccountOptions = () => false
 ) {
+  const opts: UseCrossAccountOptions =
+    typeof isOtherBusyOrOpts === 'function' ? { isOtherBusy: isOtherBusyOrOpts } : isOtherBusyOrOpts;
+  const isOtherBusy = opts.isOtherBusy ?? (() => false);
+
   const open = ref(false);
   const busy = ref(false);
   const loadingDiff = ref(false);
-  const sourceFormat = ref<'bilifan/1' | 'bilifan-results' | null>(null);
+  const capturingSource = ref(false);
+  const sourceFormat = ref<CloneSourceFormat | null>(null);
   const sourceAccount = ref<{ mid: number; uname: string } | null>(null);
+  const sourceLabel = ref('');
   const sourceItems = ref<CloneSourceItem[]>([]);
   const plan = ref<CrossAccountPlan | null>(null);
   const selectedMids = ref<Set<number>>(new Set());
@@ -39,6 +57,7 @@ export function useCrossAccount(
   const onlineGroups = ref<BiliRelationTag[]>([]);
   const doneSet = ref<Set<number>>(new Set());
   const logs = ref<CrossAccountLogLine[]>([]);
+  const lastQuotaStopped = ref(false);
   const progress = reactive({
     phase: '' as '' | 'follow' | 'group',
     doneFollows: 0,
@@ -51,6 +70,14 @@ export function useCrossAccount(
   let logSeq = 0;
   let abortCtrl: AbortController | null = null;
   let cachedOnlineFollowings: Array<{ mid: number }> = [];
+
+  const isSameAccount = computed(() =>
+    Boolean(
+      sourceAccount.value?.mid &&
+        targetAccount.value?.mid &&
+        Number(sourceAccount.value.mid) === Number(targetAccount.value.mid)
+    )
+  );
 
   function addLog(text: string, level: CrossAccountLogLine['level'] = 'info'): void {
     const time = new Date().toTimeString().slice(0, 8);
@@ -79,23 +106,35 @@ export function useCrossAccount(
     }
   }
 
-  function clearCheckpoint(): void {
-    const mid = targetAccount.value?.mid ?? 0;
-    doneSet.value = new Set();
-    if (mid && typeof localStorage !== 'undefined') {
-      try {
-        localStorage.removeItem(cloneCheckpointKey(mid));
-      } catch {
-        /* 忽略 */
-      }
+  function saveStagedSource(parsed: ParsedCloneSource, label: string): void {
+    if (typeof localStorage === 'undefined') return;
+    try {
+      localStorage.setItem(
+        CLONE_STAGED_SOURCE_KEY,
+        JSON.stringify({ ...parsed, label })
+      );
+    } catch {
+      /* 忽略存储受限或超限 */
     }
-    rebuildPlanFromCache();
-    notify('已清空当前目标账号的跨号迁移断点', 'info');
+  }
+
+  function restoreStagedSource(): void {
+    if (typeof localStorage === 'undefined') return;
+    try {
+      const raw = localStorage.getItem(CLONE_STAGED_SOURCE_KEY);
+      if (!raw) return;
+      const saved = JSON.parse(raw) as ParsedCloneSource & { label?: string };
+      if (!saved || !Array.isArray(saved.items) || !saved.items.length) return;
+      applyParsedSource(saved, saved.label || '上次暂存源名单', { persist: false, quiet: true });
+    } catch {
+      /* 忽略损坏暂存 */
+    }
   }
 
   function rebuildPlanFromCache(): void {
     if (!sourceItems.value.length) {
       plan.value = null;
+      selectedMids.value = new Set();
       return;
     }
     const nextPlan = diffCrossAccountPlan(
@@ -114,16 +153,61 @@ export function useCrossAccount(
     selectedMids.value = autoSelect;
   }
 
+  function applyParsedSource(
+    parsed: ParsedCloneSource,
+    label: string,
+    { persist = true, quiet = false }: { persist?: boolean; quiet?: boolean } = {}
+  ): void {
+    sourceFormat.value = parsed.format;
+    sourceAccount.value = parsed.sourceAccount;
+    sourceLabel.value = label;
+    sourceItems.value = parsed.items;
+    lastQuotaStopped.value = false;
+    rebuildPlanFromCache();
+    if (persist) saveStagedSource(parsed, label);
+    if (!quiet) {
+      addLog(`已在内存中就绪源名单「${label}」（${parsed.format}，共 ${parsed.items.length} 位 UP，未写入本地库）`, 'ok');
+      notify(`已载入 ${parsed.items.length} 位待对比 UP`, 'ok');
+    }
+  }
+
+  function clearSource(): void {
+    if (busy.value || loadingDiff.value || capturingSource.value) return;
+    sourceFormat.value = null;
+    sourceAccount.value = null;
+    sourceLabel.value = '';
+    sourceItems.value = [];
+    plan.value = null;
+    selectedMids.value = new Set();
+    lastQuotaStopped.value = false;
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.removeItem(CLONE_STAGED_SOURCE_KEY);
+      } catch {
+        /* 忽略 */
+      }
+    }
+    addLog('已清空跨号迁移暂存源名单');
+  }
+
+  function clearCheckpoint(): void {
+    const mid = targetAccount.value?.mid ?? 0;
+    doneSet.value = new Set();
+    if (mid && typeof localStorage !== 'undefined') {
+      try {
+        localStorage.removeItem(cloneCheckpointKey(mid));
+      } catch {
+        /* 忽略 */
+      }
+    }
+    rebuildPlanFromCache();
+    notify('已清空当前目标账号的跨号迁移断点', 'info');
+  }
+
   function loadSourceText(rawText: string, label = '导入文件'): boolean {
     try {
       const parsed = parseCloneSourceJson(rawText);
-      sourceFormat.value = parsed.format;
-      sourceAccount.value = parsed.sourceAccount;
-      sourceItems.value = parsed.items;
-      plan.value = diffCrossAccountPlan(parsed.items, cachedOnlineFollowings, onlineGroups.value, doneSet.value);
-      rebuildPlanFromCache();
-      addLog(`已在内存中载入「${label}」（${parsed.format}，共 ${parsed.items.length} 位 UP，未写入本地库）`, 'ok');
-      notify(`已载入 ${parsed.items.length} 位待对比 UP`, 'ok');
+      applyParsedSource(parsed, label);
       return true;
     } catch (e) {
       notify((e as Error).message, 'err');
@@ -131,21 +215,84 @@ export function useCrossAccount(
     }
   }
 
+  function loadFromWorkbenchResults(
+    results: ReadonlyArray<ClassifyResult>,
+    ups: ReadonlyArray<UpSummary>,
+    account: AccountInfo | null
+  ): boolean {
+    if (busy.value || loadingDiff.value || capturingSource.value || isOtherBusy()) return false;
+    try {
+      const parsed = buildCloneSourceFromResults(results, ups, account);
+      const label = account?.uname ? `工作台分类结果（${account.uname}）` : '工作台当前分类结果';
+      applyParsedSource(parsed, label);
+      return true;
+    } catch (e) {
+      notify((e as Error).message, 'warn');
+      return false;
+    }
+  }
+
   async function pickSourceFile(): Promise<void> {
-    if (busy.value || loadingDiff.value || isOtherBusy()) return;
+    if (busy.value || loadingDiff.value || capturingSource.value || isOtherBusy()) return;
     const res = await host.platform.openJsonFile();
     if (res.canceled || !res.text) return;
     loadSourceText(res.text, res.filename || '源账号导出.json');
   }
 
+  async function captureOnlineSource(): Promise<boolean> {
+    if (busy.value || loadingDiff.value || capturingSource.value) return false;
+    if (isOtherBusy()) {
+      notify('已有其他任务正在运行，请先停止', 'warn');
+      return false;
+    }
+    capturingSource.value = true;
+    try {
+      addLog('正在直接抓取当前登录源账号的关注列表与分组（不写入本地库）…');
+      const parsed = await captureOnlineCloneSource({
+        self: () => host.channel.self(),
+        followings: (o) => host.channel.followings(o),
+        groups: () => host.channel.groups(),
+        relationTagMembers: (o) => host.channel.relationTagMembers(o),
+        sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      });
+      const label = parsed.sourceAccount
+        ? `线上抓取：${parsed.sourceAccount.uname} (${parsed.sourceAccount.mid})`
+        : '线上抓取源账号';
+      applyParsedSource(parsed, label);
+      return true;
+    } catch (e) {
+      notify(`抓取源账号线上状态失败：${(e as Error).message}`, 'err');
+      return false;
+    } finally {
+      capturingSource.value = false;
+    }
+  }
+
+  async function probeTargetAccount(): Promise<AccountInfo | null> {
+    try {
+      const me = await host.channel.self();
+      if (!me.isLogin || !me.mid) {
+        targetAccount.value = null;
+        return null;
+      }
+      const acc: AccountInfo = { mid: me.mid, uname: me.uname, face: me.face };
+      targetAccount.value = acc;
+      doneSet.value = loadCheckpoint(me.mid);
+      rebuildPlanFromCache();
+      return acc;
+    } catch {
+      return targetAccount.value;
+    }
+  }
+
   async function refreshDiff(): Promise<void> {
-    if (busy.value || loadingDiff.value) return;
+    if (busy.value || loadingDiff.value || capturingSource.value) return;
     if (isOtherBusy()) {
       notify('已有其他抓取或写回任务正在运行，请先停止', 'warn');
       return;
     }
     if (!sourceItems.value.length) {
-      notify('请先导入源账号导出的 JSON 文件', 'warn');
+      notify('请先在步骤 ① 准备源账号名单', 'warn');
       return;
     }
     loadingDiff.value = true;
@@ -183,6 +330,16 @@ export function useCrossAccount(
     }
   }
 
+  async function switchTargetAccount(): Promise<void> {
+    if (busy.value || loadingDiff.value || capturingSource.value || isOtherBusy()) return;
+    if (!opts.onSwitchTargetAccount) return;
+    await opts.onSwitchTargetAccount();
+    await probeTargetAccount();
+    if (sourceItems.value.length && targetAccount.value?.mid) {
+      await refreshDiff();
+    }
+  }
+
   function toggleMember(mid: number): void {
     const next = new Set(selectedMids.value);
     if (next.has(mid)) next.delete(mid);
@@ -215,20 +372,57 @@ export function useCrossAccount(
     selectedMids.value = next;
   }
 
+  function selectCustomGroupsOnly(): void {
+    if (!plan.value) return;
+    const next = new Set<number>();
+    for (const g of plan.value.groups) {
+      if (NO_CREATE_GROUP_NAMES.has(g.category)) continue;
+      for (const m of g.members) {
+        if (!m.alreadyDone) next.add(m.mid);
+      }
+    }
+    selectedMids.value = next;
+  }
+
   const selectedCount = computed(() => selectedMids.value.size);
 
+  const modalProps = computed(() => ({
+    open: open.value,
+    busy: busy.value,
+    loadingDiff: loadingDiff.value,
+    capturingSource: capturingSource.value,
+    sourceFormat: sourceFormat.value,
+    sourceLabel: sourceLabel.value,
+    sourceAccount: sourceAccount.value,
+    targetAccount: targetAccount.value,
+    isSameAccount: isSameAccount.value,
+    lastQuotaStopped: lastQuotaStopped.value,
+    plan: plan.value,
+    selectedMids: selectedMids.value,
+    selectedCount: selectedCount.value,
+    doneCount: doneSet.value.size,
+    syncSpecial: syncSpecial.value,
+    maxNewFollows: maxNewFollows.value,
+    logs: logs.value,
+    progress,
+  }));
+
   async function startClone(): Promise<void> {
-    if (busy.value || loadingDiff.value) return;
+    if (busy.value || loadingDiff.value || capturingSource.value) return;
     if (isOtherBusy()) {
       notify('已有其他抓取或写回任务正在运行，请先停止', 'warn');
       return;
     }
     if (!plan.value) {
-      notify('请先导入源 JSON 并对比目标账号', 'warn');
+      notify('请先在步骤 ① 准备源账号名单并在步骤 ② 对比目标账号', 'warn');
       return;
     }
     if (!targetAccount.value?.mid) {
-      notify('请先点击「对比目标账号状态」确认当前目标号已登录', 'warn');
+      notify('请先在步骤 ② 确认当前目标号已登录并完成对比', 'warn');
+      return;
+    }
+    if (isSameAccount.value) {
+      notify('源账号与目标账号相同，请先扫码切换目标账号后再执行迁移', 'warn');
       return;
     }
     if (!selectedMids.value.size) {
@@ -237,6 +431,7 @@ export function useCrossAccount(
     }
 
     busy.value = true;
+    lastQuotaStopped.value = false;
     abortCtrl = new AbortController();
     const targetMid = targetAccount.value.mid;
     const quota = clampCloneBatchLimit(maxNewFollows.value);
@@ -275,7 +470,8 @@ export function useCrossAccount(
       });
 
       if (res.stoppedReason === 'quota') {
-        notify(`已按上限关注 ${res.followedCount} 人并完成归组，其余条目可下次续传`, 'info');
+        lastQuotaStopped.value = true;
+        notify(`已按上限关注 ${res.followedCount} 人并完成归组，剩余条目已保留，下次可直接续传`, 'info');
       } else if (res.ok) {
         notify(`跨号迁移完成：新关注 ${res.followedCount} 人，归组 ${res.groupedCount} 人`, 'ok');
       } else {
@@ -294,12 +490,16 @@ export function useCrossAccount(
     addLog('正在安全暂停并保留已完成断点…', 'warn');
   }
 
+  restoreStagedSource();
+
   return {
     open,
     busy,
     loadingDiff,
+    capturingSource,
     sourceFormat,
     sourceAccount,
+    sourceLabel,
     sourceItems,
     plan,
     selectedMids,
@@ -307,23 +507,33 @@ export function useCrossAccount(
     syncSpecial,
     maxNewFollows,
     targetAccount,
+    isSameAccount,
+    lastQuotaStopped,
     onlineGroups,
     doneSet,
     logs,
     progress,
+    modalProps,
     openModal: () => {
       open.value = true;
+      void probeTargetAccount();
     },
     closeModal: () => {
-      if (!busy.value && !loadingDiff.value) open.value = false;
+      if (!busy.value && !loadingDiff.value && !capturingSource.value) open.value = false;
     },
     loadSourceText,
+    loadFromWorkbenchResults,
     pickSourceFile,
+    captureOnlineSource,
+    clearSource,
+    probeTargetAccount,
     refreshDiff,
+    switchTargetAccount,
     clearCheckpoint,
     toggleMember,
     toggleGroup,
     toggleAll,
+    selectCustomGroupsOnly,
     startClone,
     pauseClone,
   };

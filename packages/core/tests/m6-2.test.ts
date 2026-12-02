@@ -141,7 +141,10 @@ describe('M6-2 core: D20 web-llm-json & D22 cross-account + followUser 0-replay'
           ],
         },
         ups: [makeUp(101, 'U1'), makeUp(102, 'U2')],
-        categories: [{ name: '知识', keywords: ['知识'] }],
+        categories: [
+          { name: '知识', keywords: ['知识'] },
+          { name: '游戏', keywords: ['游戏'] },
+        ],
         assignments: { '101': '知识', '102': '游戏' },
       })
     );

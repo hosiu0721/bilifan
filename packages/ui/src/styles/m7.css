@@ -1,0 +1,48 @@
+/* m7.css — 阶段 M7：说明卡直选、双区左侧栏、账户错位告警与跨号迁移三步向导样式 */
+
+button.bf-mode-item.is-selectable {
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+button.bf-mode-item.is-selectable:hover:not(:disabled) { border-color: var(--bf-accent); }
+button.bf-mode-item.is-selectable:disabled { opacity: 0.6; cursor: not-allowed; }
+
+.bf-gnav-heading {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--bf-muted);
+  padding: 6px 10px 2px;
+  letter-spacing: 0.02em;
+}
+.bf-gnav-divider { height: 1px; background: var(--bf-border); margin: 4px 6px; }
+.bf-gnav-item.is-empty { color: var(--bf-muted); opacity: 0.85; }
+.bf-gnav-item.is-system { font-size: 13px; }
+
+.bf-account-warn {
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  border-radius: var(--bf-radius);
+  border: 1px solid #f59e0b;
+  background: #fffbeb;
+  color: #92400e;
+  font-size: 13px;
+}
+
+.bf-dev-step {
+  padding: 10px 12px;
+  border: 1px solid var(--bf-border);
+  border-radius: var(--bf-radius);
+  background: var(--bf-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.bf-dev-step-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.bf-dev-meta-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+@media (max-width: 767px) {
+  .bf-gnav-heading, .bf-gnav-divider { display: none; }
+}

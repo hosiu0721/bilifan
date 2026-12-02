@@ -97,10 +97,10 @@ const hostLabel: Record<HostKind, string> = {
       <button
         type="button"
         class="bf-btn bf-btn-ghost"
-        title="开发者模式：跨账号关注与分组克隆"
+        title="开发者功能：跨账号关注与分组克隆向导"
         @click="emit('openDev')"
       >
-        开发者
+        开发者功能
       </button>
     </div>
   </header>

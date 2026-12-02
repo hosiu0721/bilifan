@@ -104,3 +104,4 @@
 
 - 无（阶段 M1–M5 全部架构决策与实施边界均已定案并落地闭环，详细评估见 [技术选型与架构评估.md](./技术选型与架构评估.md)）。
 - 阶段 M6 增量演进决策（D18–D23）已记录于 [decisions-m6-upgrade.md](./decisions-m6-upgrade.md)。
+- 阶段 M7 实测体验修复与跨号向导决策（D24–D27）已记录于 [decisions-m7-ux-fixes.md](./decisions-m7-ux-fixes.md)。

@@ -32,13 +32,35 @@ const emit = defineEmits<{
 
 const activeGroup = ref('__all__');
 
-// V2-5④：分组变化时若当前激活分组已消失，自动回退全部视图
+const groupMap = computed(() => new Map(props.groups.map((g) => [g.name, g.items])));
+
+const targetNavGroups = computed(() =>
+  props.categories.map((c) => {
+    const items = groupMap.value.get(c.name) ?? [];
+    return { name: c.name, count: items.length };
+  })
+);
+
+const systemNavGroups = computed(() => {
+  const out: Array<{ name: string; count: number }> = [
+    { name: '未分类', count: (groupMap.value.get('未分类') ?? []).length },
+  ];
+  for (const sys of ['未抓到视频', '已注销']) {
+    const cnt = (groupMap.value.get(sys) ?? []).length;
+    if (cnt > 0 || activeGroup.value === sys) out.push({ name: sys, count: cnt });
+  }
+  return out;
+});
+
+// D26：仅当激活分组既不在目标分类、也不在常驻系统桶或当前结果分组中时才回退全部（允许切入 0 人目标组）
 watch(
-  () => props.groups,
-  (next) => {
-    if (activeGroup.value !== '__all__' && !next.some((g) => g.name === activeGroup.value)) {
-      activeGroup.value = '__all__';
-    }
+  () => [props.groups, props.categories] as const,
+  ([nextGroups, nextCats]) => {
+    const cur = activeGroup.value;
+    if (cur === '__all__' || cur === '未分类') return;
+    if (nextCats.some((c) => c.name === cur)) return;
+    if (nextGroups.some((g) => g.name === cur)) return;
+    activeGroup.value = '__all__';
   }
 );
 const search = ref('');
@@ -87,16 +109,32 @@ const filtered = computed(() => {
           <span>全部</span>
           <span class="bf-num">{{ results.length }}</span>
         </button>
+
+        <div class="bf-gnav-heading">目标分组</div>
         <button
-          v-for="g in groups"
+          v-for="g in targetNavGroups"
           :key="g.name"
           type="button"
           class="bf-gnav-item"
-          :class="{ 'is-active': activeGroup === g.name }"
+          :class="{ 'is-active': activeGroup === g.name, 'is-empty': g.count === 0 }"
           @click="activeGroup = g.name"
         >
           <span>{{ g.name }}</span>
-          <span class="bf-num">{{ g.items.length }}</span>
+          <span class="bf-num">{{ g.count }}</span>
+        </button>
+
+        <div class="bf-gnav-divider" role="separator"></div>
+        <div class="bf-gnav-heading">待处理 / 不建组</div>
+        <button
+          v-for="s in systemNavGroups"
+          :key="s.name"
+          type="button"
+          class="bf-gnav-item is-system"
+          :class="{ 'is-active': activeGroup === s.name, 'is-empty': s.count === 0 }"
+          @click="activeGroup = s.name"
+        >
+          <span>{{ s.name }}</span>
+          <span class="bf-num">{{ s.count }}</span>
         </button>
       </aside>
 

@@ -1,6 +1,7 @@
 /* responsive.css — 简洁黑白灰底色 + B站蓝主强调色，桌面宽屏与移动竖屏统一适配 */
 @import './inspect.css';
 @import './m6.css';
+@import './m7.css';
 
 :root {
   --bf-bg: #f7f7f8;

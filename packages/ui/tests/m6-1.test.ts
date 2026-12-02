@@ -194,29 +194,29 @@ describe('M6-1 UI: D18/D21/D23 components & composables', () => {
     expect(cls.results.value.find((r) => r.mid === 1)?.primary).toBe('游戏');
     expect(cls.results.value.find((r) => r.mid === 2)?.primary).toBe('未分类');
 
-    // 新增分类后仅重算「未分类」或「勾选 UP」：UP 1 保持不变，UP 2 更新为 科技
-    cls.catText.value = '科技: 科技数码';
+    // 新增分类后局部范围「未分类」或「勾选 UP」采用纯子集模式（仅保留本次重算对象，不混入未选旧结果）
+    cls.catText.value = '游戏: 单机\n科技: 科技数码';
     cls.classifyScope.value = 'unclassified';
     await cls.runClassify();
-    expect(cls.results.value.find((r) => r.mid === 1)?.primary).toBe('游戏');
-    expect(cls.results.value.find((r) => r.mid === 2)?.primary).toBe('科技');
+    expect(cls.results.value.map((r) => r.mid)).toEqual([2]);
+    expect(cls.results.value[0]?.primary).toBe('科技');
 
-    // 按勾选局部重算
+    // 按勾选局部重算：仅含选中的 UP 1
     cls.catText.value = '游戏: 单机\n生活: 日常';
     cls.classifyScope.value = 'selected';
     await cls.runClassify({ selectedMids: new Set([1]) });
-    expect(cls.results.value.find((r) => r.mid === 1)?.primary).toBe('游戏');
-    expect(cls.results.value.find((r) => r.mid === 2)?.primary).toBe('科技');
+    expect(cls.results.value.map((r) => r.mid)).toEqual([1]);
+    expect(cls.results.value[0]?.primary).toBe('游戏');
 
-    // M6-1-4：unclassified 跳过有效人工归属，且目标为空时仍执行 checkStale 与 applyManualOverrides
+    // M6-1-4：unclassified 跳过有效人工/算法归属，目标为空时清空当前子集并仍刷新 staleNotice
     await env.storage.setAssignments(2, ['游戏']);
     cls.catText.value = '游戏: 单机\n科技: 科技数码';
     cls.classifyScope.value = 'all';
     await cls.runClassify();
-    // 人工将 2 归为 游戏 后，即使把 baseResults 设为未分类也应被有效人工归属跳过；删除「游戏」分类后空目标仍刷新 staleNotice
     cls.catText.value = '科技: 科技数码';
     cls.classifyScope.value = 'unclassified';
     await cls.runClassify();
+    expect(cls.results.value.map((r) => r.mid)).toEqual([1]);
     expect(cls.staleNotice.value.count).toBe(1);
     expect(cls.staleNotice.value.names).toEqual(['游戏']);
   });

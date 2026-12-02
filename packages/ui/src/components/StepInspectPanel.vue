@@ -163,8 +163,8 @@ function statusLabel(u: UpSummary): { text: string; cls: string } {
             <span>抓取强度</span>
             <select v-model="config.mode" :disabled="anyBusy">
               <option value="lite">省流（约 4 请求/UP）</option>
-              <option value="standard">标准（约 7 请求/UP）</option>
-              <option value="full">完整（约 12 请求/UP）</option>
+              <option value="standard">标准（约 8 请求/UP）</option>
+              <option value="full">完整（约 13 请求/UP）</option>
             </select>
           </label>
 

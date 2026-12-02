@@ -7,6 +7,12 @@ const props = defineProps<{
   speed: 'safe' | 'normal' | 'fast';
   plannedCount: number;
   compact?: boolean;
+  selectable?: boolean;
+  disabled?: boolean;
+}>();
+
+const emit = defineEmits<{
+  selectMode: [mode: FetchMode];
 }>();
 
 const MODE_SPECS: ReadonlyArray<{
@@ -59,7 +65,31 @@ const estimate = computed(() => {
         当前预计：{{ estimate.count }} 位 UP · 约 {{ estimate.reqs }} 次请求 · 耗时 {{ estimate.duration }}
       </span>
     </div>
-    <div v-if="!compact" class="bf-mode-grid">
+    <div
+      v-if="!compact && selectable"
+      class="bf-mode-grid"
+      role="radiogroup"
+      aria-label="抓取强度选择"
+    >
+      <button
+        v-for="spec in MODE_SPECS"
+        :key="spec.id"
+        type="button"
+        role="radio"
+        :aria-checked="spec.id === mode"
+        :disabled="disabled"
+        class="bf-mode-item is-selectable"
+        :class="{ 'is-active': spec.id === mode }"
+        @click="emit('selectMode', spec.id)"
+      >
+        <div class="bf-mode-title">
+          <strong>{{ spec.title }}</strong>
+          <span class="bf-badge bf-num">{{ spec.lists }} · {{ spec.tags }}</span>
+        </div>
+        <span class="bf-muted">{{ spec.fit }}</span>
+      </button>
+    </div>
+    <div v-else-if="!compact" class="bf-mode-grid">
       <div
         v-for="spec in MODE_SPECS"
         :key="spec.id"

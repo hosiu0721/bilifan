@@ -9,10 +9,11 @@ import { useWriteback } from './composables/useWriteback.js';
 import { useGroupSnapshots } from './composables/useGroupSnapshots.js';
 import { useHostActions } from './composables/useHostActions.js';
 import { useCrossAccount } from './composables/useCrossAccount.js';
+import { formatBusyTaskLabel, useAccountGuard } from './composables/useAccountGuard.js';
 import TopStatusBar from './components/TopStatusBar.vue';
 import StepCrawlPanel from './components/StepCrawlPanel.vue';
 import StepInspectPanel from './components/StepInspectPanel.vue';
-import StepCategoryPanel, { type OrigGroupOption } from './components/StepCategoryPanel.vue';
+import StepCategoryPanel from './components/StepCategoryPanel.vue';
 import StepResultPanel from './components/StepResultPanel.vue';
 import WritebackDrawer from './components/WritebackDrawer.vue';
 import DiagModal from './components/DiagModal.vue';
@@ -27,131 +28,26 @@ const refreshClassifiedIfPresent = async (): Promise<void> => {
     await classifier.runClassify({ silent: true, selectedMids: inspectRef?.selectedMids.value });
   }
 };
-const crawler = useCrawler(
-  host,
-  notify,
-  refreshClassifiedIfPresent,
-  () =>
-    inspect.running.value ||
-    inspect.fansRunning.value ||
-    inspect.searchingRemote.value ||
-    Boolean(writeback.busy.value) ||
-    Boolean(snapshots.busy.value) ||
-    crossAccount.busy.value ||
-    crossAccount.loadingDiff.value
-);
-const inspect = useInspectActions(
-  host,
-  crawler,
-  notify,
-  refreshClassifiedIfPresent,
-  () =>
-    Boolean(writeback.busy.value) ||
-    Boolean(snapshots.busy.value) ||
-    crossAccount.busy.value ||
-    crossAccount.loadingDiff.value
-);
+
+const crossBusy = () =>
+  crossAccount.busy.value || crossAccount.loadingDiff.value || crossAccount.capturingSource.value;
+const crawlBusy = () =>
+  crawler.running.value || crawler.syncing.value || crawler.tidsRunning.value;
+const inspectBusy = () =>
+  inspect.running.value || inspect.fansRunning.value || inspect.searchingRemote.value;
+const wbOrSnapBusy = () => Boolean(writeback.busy.value) || Boolean(snapshots.busy.value);
+
+const otherForCrawl = computed(() => inspectBusy() || wbOrSnapBusy() || crossBusy());
+const otherForInspect = computed(() => crawlBusy() || wbOrSnapBusy() || crossBusy());
+const otherForWriteback = computed(() => crawlBusy() || inspectBusy() || crossBusy());
+const otherForCross = computed(() => crawlBusy() || inspectBusy() || wbOrSnapBusy());
+
+const crawler = useCrawler(host, notify, refreshClassifiedIfPresent, () => otherForCrawl.value);
+const inspect = useInspectActions(host, crawler, notify, refreshClassifiedIfPresent, () => otherForInspect.value);
 inspectRef = inspect;
-const writeback = useWriteback(
-  host,
-  notify,
-  () =>
-    crawler.running.value ||
-    crawler.syncing.value ||
-    crawler.tidsRunning.value ||
-    inspect.running.value ||
-    inspect.fansRunning.value ||
-    inspect.searchingRemote.value ||
-    Boolean(snapshots.busy.value) ||
-    crossAccount.busy.value ||
-    crossAccount.loadingDiff.value
-);
-const snapshots = useGroupSnapshots(
-  host,
-  notify,
-  () =>
-    crawler.running.value ||
-    crawler.syncing.value ||
-    crawler.tidsRunning.value ||
-    inspect.running.value ||
-    inspect.fansRunning.value ||
-    inspect.searchingRemote.value ||
-    Boolean(writeback.busy.value) ||
-    crossAccount.busy.value ||
-    crossAccount.loadingDiff.value
-);
-const crossAccount = useCrossAccount(
-  host,
-  notify,
-  () =>
-    crawler.running.value ||
-    crawler.syncing.value ||
-    crawler.tidsRunning.value ||
-    inspect.running.value ||
-    inspect.fansRunning.value ||
-    inspect.searchingRemote.value ||
-    Boolean(writeback.busy.value) ||
-    Boolean(snapshots.busy.value)
-);
-
-const step = ref<1 | 2 | 3 | 4>(1);
-const anyTaskBusy = computed(
-  () =>
-    crawler.running.value ||
-    crawler.tidsRunning.value ||
-    crawler.syncing.value ||
-    inspect.running.value ||
-    inspect.fansRunning.value ||
-    inspect.searchingRemote.value ||
-    Boolean(writeback.busy.value) ||
-    Boolean(snapshots.busy.value) ||
-    crossAccount.busy.value ||
-    crossAccount.loadingDiff.value
-);
-const busyTaskLabel = computed(() => {
-  if (crossAccount.busy.value) {
-    return `正在跨号迁移（${crossAccount.progress.doneFollows}/${crossAccount.progress.totalFollows}）`;
-  }
-  if (crossAccount.loadingDiff.value) return '正在对比目标账号关注列表';
-  if (snapshots.busy.value === 'capture') return '正在抓取线上分组备份';
-  if (snapshots.busy.value === 'restore') return '正在复原分组备份';
-  if (writeback.busy.value === 'undo') return '正在撤销写回';
-  if (writeback.busy.value === 'writeback') return '正在写回分组';
-  if (crawler.running.value) return `正在抓取（${crawler.progress.done}/${crawler.progress.total}）`;
-  if (crawler.tidsRunning.value) return `正在补分区（${crawler.tidsProgress.done}/${crawler.tidsProgress.total}）`;
-  if (crawler.syncing.value) return '正在同步关注列表';
-  if (inspect.fansRunning.value) return `正在补粉丝数（${inspect.progress.done}/${inspect.progress.total}）`;
-  if (inspect.running.value) return `正在检查重抓（${inspect.progress.done}/${inspect.progress.total}）`;
-  if (inspect.searchingRemote.value) return '正在从 B 站关注中搜索补充';
-  return '';
-});
-
-const origGroupOptions = computed<OrigGroupOption[]>(() => {
-  const counts = new Map<number, number>();
-  let specialCnt = 0;
-  for (const u of crawler.ups.value) {
-    const tag = Number(u.origTag) || 0;
-    counts.set(tag, (counts.get(tag) ?? 0) + 1);
-    if (u.special || tag === -10) specialCnt += 1;
-  }
-  const nameMap = new Map(writeback.existingGroups.value.map((g) => [Number(g.tagid), g.name]));
-  const opts: OrigGroupOption[] = [{ tagid: 0, label: '默认分组 (0)', count: counts.get(0) ?? 0 }];
-  if (specialCnt > 0) opts.push({ tagid: -10, label: '特别关注 (-10)', count: specialCnt });
-  for (const [tagid, count] of counts) {
-    if (tagid <= 0) continue;
-    const name = nameMap.get(tagid);
-    opts.push({ tagid, label: name ? `${name} (${tagid})` : `原分组 ${tagid}`, count });
-  }
-  return opts;
-});
-
-watch(
-  [anyTaskBusy, busyTaskLabel],
-  ([busy, label]) => {
-    void host.platform.setBusyState?.(busy, label || undefined);
-  },
-  { immediate: true }
-);
+const writeback = useWriteback(host, notify, () => crawlBusy() || inspectBusy() || Boolean(snapshots.busy.value) || crossBusy());
+const snapshots = useGroupSnapshots(host, notify, () => crawlBusy() || inspectBusy() || Boolean(writeback.busy.value) || crossBusy());
+const guard = useAccountGuard(host, crawler.account, crawler.ups, writeback.existingGroups);
 
 const {
   loginBusy,
@@ -173,12 +69,80 @@ const {
   isBusy: () => anyTaskBusy.value,
   onChannelUpdated: () => crawler.checkChannel(),
   onBundleImported: async () => {
-    await Promise.all([crawler.refreshLocal(), classifier.loadSaved(), writeback.refreshUndoCount(), snapshots.loadHistory()]);
+    await Promise.all([
+      crawler.refreshLocal(),
+      classifier.loadSaved(),
+      writeback.refreshUndoCount(),
+      snapshots.loadHistory(),
+      guard.refreshStoredAccount(),
+    ]);
     if (classifier.parsedCategories.value.length && crawler.stats.value.ups > 0) {
       await classifier.runClassify();
     }
   },
 });
+
+const crossAccount = useCrossAccount(host, notify, {
+  isOtherBusy: () => otherForCross.value,
+  onSwitchTargetAccount: handleLogin,
+});
+
+const step = ref<1 | 2 | 3 | 4>(1);
+const anyTaskBusy = computed(() => crawlBusy() || inspectBusy() || wbOrSnapBusy() || crossBusy());
+const busyTaskLabel = computed(() =>
+  formatBusyTaskLabel({
+    crossBusy: crossAccount.busy.value,
+    crossFollowDone: crossAccount.progress.doneFollows,
+    crossFollowTotal: crossAccount.progress.totalFollows,
+    crossCapturing: crossAccount.capturingSource.value,
+    crossLoadingDiff: crossAccount.loadingDiff.value,
+    snapshotBusy: snapshots.busy.value,
+    writebackBusy: writeback.busy.value,
+    crawlRunning: crawler.running.value,
+    crawlDone: crawler.progress.done,
+    crawlTotal: crawler.progress.total,
+    tidsRunning: crawler.tidsRunning.value,
+    tidsDone: crawler.tidsProgress.done,
+    tidsTotal: crawler.tidsProgress.total,
+    syncing: crawler.syncing.value,
+    fansRunning: inspect.fansRunning.value,
+    inspectRunning: inspect.running.value,
+    inspectDone: inspect.progress.done,
+    inspectTotal: inspect.progress.total,
+    searchingRemote: inspect.searchingRemote.value,
+  })
+);
+
+// 全仓唯一 setBusyState 写入出处
+watch(
+  [anyTaskBusy, busyTaskLabel],
+  ([busy, label]) => {
+    void host.platform.setBusyState?.(busy, label || undefined);
+  },
+  { immediate: true }
+);
+
+// D25 防抢改联动：仅当步骤 2 勾选集合本身发生变化时同步范围，切步骤保留用户在步骤 3 手动选定值
+let lastInspectSelectionSig = '';
+watch(
+  () => [...inspect.selectedMids.value].sort((a, b) => a - b).join(','),
+  (sig) => {
+    if (sig === lastInspectSelectionSig) return;
+    lastInspectSelectionSig = sig;
+    if (inspect.selectedMids.value.size > 0) {
+      classifier.classifyScope.value = 'selected';
+    } else if (classifier.classifyScope.value === 'selected') {
+      classifier.classifyScope.value = 'all';
+    }
+  }
+);
+
+const stepNavItems = computed(() => [
+  { id: 1 as const, label: '抓取数据', disabled: false },
+  { id: 2 as const, label: '数据检查', disabled: crawler.stats.value.ups === 0 },
+  { id: 3 as const, label: '分类标准', disabled: crawler.stats.value.ups === 0 },
+  { id: 4 as const, label: '结果与写回', disabled: classifier.results.value.length === 0 },
+]);
 
 async function handleClearCache(): Promise<void> {
   if (anyTaskBusy.value) {
@@ -189,15 +153,8 @@ async function handleClearCache(): Promise<void> {
     return;
   }
   await host.storage.clearAll();
+  await guard.updateStoredAccount(null);
   await crawler.refreshLocal();
-  // V2-5②：同步清空所有内存态，防止残留旧分类/归属/候选/撤销计数
-  classifier.catText.value = '';
-  classifier.assignments.value = {};
-  classifier.staleNotice.value = { count: 0, names: [] };
-  classifier.candidates.value = [];
-  classifier.selectedGroups.value = [];
-  classifier.results.value = [];
-  classifier.groups.value = [];
   classifier.resetBase();
   inspect.clearSelected();
   writeback.clearExcluded();
@@ -206,9 +163,18 @@ async function handleClearCache(): Promise<void> {
   notify('本地缓存已清空', 'ok');
 }
 
+async function handleSyncFollowings(): Promise<void> {
+  if (!guard.confirmAccountAction('重新拉取关注列表并同步本地库')) return;
+  if (crawler.account.value) await guard.updateStoredAccount(crawler.account.value);
+  await crawler.syncFollowings(true);
+}
+
 async function handleRunClassify(): Promise<void> {
   const ok = await classifier.runClassify({ selectedMids: inspect.selectedMids.value });
-  if (ok) step.value = 4;
+  if (ok) {
+    writeback.clearExcluded();
+    if (classifier.results.value.length > 0) step.value = 4;
+  }
 }
 
 function handleClassifySelected(): void {
@@ -221,6 +187,7 @@ async function handleOpenWriteback(): Promise<void> {
     notify('后台任务正在运行，请先停止后再打开写回抽屉', 'warn');
     return;
   }
+  if (!guard.confirmAccountAction('打开分组写回与复原抽屉')) return;
   await snapshots.loadHistory();
   await writeback.openDrawer(classifier.groups.value, classifier.results.value, crawler.ups.value);
 }
@@ -233,8 +200,13 @@ watch(
 );
 
 onMounted(async () => {
-  await Promise.all([crawler.refreshLocal(), classifier.loadSaved(), snapshots.loadHistory()]);
-  crawler.checkChannel();
+  await Promise.all([
+    crawler.refreshLocal(),
+    classifier.loadSaved(),
+    snapshots.loadHistory(),
+    guard.refreshStoredAccount(),
+  ]);
+  await crawler.checkChannel();
   probeLegacyStore();
 });
 </script>
@@ -261,40 +233,24 @@ onMounted(async () => {
       @open-dev="crossAccount.openModal()"
     />
 
+    <div v-if="guard.accountMismatch.value" class="bf-notice-bar bf-account-warn" role="alert">
+      <span>
+        ⚠️ 本地数据归属账号「{{ guard.storedAccount.value?.uname || guard.storedAccount.value?.mid }}」，当前线上登录「{{ crawler.account.value?.uname || crawler.account.value?.mid }}」。跨号写回会修改当前登录号分组，如需跨号迁移请点击顶部「开发者功能」。
+      </span>
+    </div>
+
     <nav class="bf-steps" aria-label="工作流步骤">
-      <button type="button" class="bf-step" :class="{ 'is-active': step === 1 }" @click="step = 1">
-        <span class="bf-step-idx bf-num">1</span>
-        <span>抓取数据</span>
-      </button>
       <button
+        v-for="s in stepNavItems"
+        :key="s.id"
         type="button"
         class="bf-step"
-        :class="{ 'is-active': step === 2 }"
-        :disabled="crawler.stats.value.ups === 0"
-        @click="step = 2"
+        :class="{ 'is-active': step === s.id }"
+        :disabled="s.disabled"
+        @click="step = s.id"
       >
-        <span class="bf-step-idx bf-num">2</span>
-        <span>数据检查</span>
-      </button>
-      <button
-        type="button"
-        class="bf-step"
-        :class="{ 'is-active': step === 3 }"
-        :disabled="crawler.stats.value.ups === 0"
-        @click="step = 3"
-      >
-        <span class="bf-step-idx bf-num">3</span>
-        <span>分类标准</span>
-      </button>
-      <button
-        type="button"
-        class="bf-step"
-        :class="{ 'is-active': step === 4 }"
-        :disabled="classifier.results.value.length === 0"
-        @click="step = 4"
-      >
-        <span class="bf-step-idx bf-num">4</span>
-        <span>结果与写回</span>
+        <span class="bf-step-idx bf-num">{{ s.id }}</span>
+        <span>{{ s.label }}</span>
       </button>
     </nav>
 
@@ -308,7 +264,7 @@ onMounted(async () => {
         :running="crawler.running.value"
         :syncing="crawler.syncing.value"
         :tids-running="crawler.tidsRunning.value"
-        :other-busy="inspect.running.value || inspect.fansRunning.value || inspect.searchingRemote.value || Boolean(writeback.busy.value) || Boolean(snapshots.busy.value) || crossAccount.busy.value || crossAccount.loadingDiff.value"
+        :other-busy="otherForCrawl"
         :dark-overlay="crawler.darkOverlay.value"
         :supports-keep-awake="host.platform.capabilities.supportsKeepAwake"
         :progress="crawler.progress"
@@ -316,7 +272,7 @@ onMounted(async () => {
         :logs="crawler.logs.value"
         :followings-truncated="crawler.followingsTruncated.value"
         :followings-warning="crawler.followingsWarning.value"
-        @sync-followings="crawler.syncFollowings(true)"
+        @sync-followings="handleSyncFollowings()"
         @start-crawl="crawler.startCrawl()"
         @stop-crawl="crawler.stopCrawl()"
         @fill-tids="crawler.fillMissingTids()"
@@ -337,7 +293,7 @@ onMounted(async () => {
         :running="inspect.running.value"
         :fans-running="inspect.fansRunning.value"
         :searching-remote="inspect.searchingRemote.value"
-        :other-busy="crawler.running.value || crawler.syncing.value || crawler.tidsRunning.value || Boolean(writeback.busy.value) || Boolean(snapshots.busy.value) || crossAccount.busy.value || crossAccount.loadingDiff.value"
+        :other-busy="otherForInspect"
         :channel-ok="crawler.channelOk.value"
         :active-mid="inspect.activeMid.value"
         :progress="inspect.progress"
@@ -369,7 +325,7 @@ onMounted(async () => {
         v-model:scope-orig-tag="classifier.scopeOrigTag.value"
         v-model:selected-groups="classifier.selectedGroups.value"
         v-model:keep-base="classifier.keepBase.value"
-        :orig-group-options="origGroupOptions"
+        :orig-group-options="guard.origGroupOptions.value"
         :selected-inspect-count="inspect.selectedMids.value.size"
         :parsed-categories="classifier.parsedCategories.value"
         :over-len-names="classifier.overLenNames.value"
@@ -412,7 +368,7 @@ onMounted(async () => {
       :open="writeback.open.value"
       :loading="writeback.loading.value"
       :busy="writeback.busy.value"
-      :other-busy="crawler.running.value || crawler.syncing.value || crawler.tidsRunning.value || inspect.running.value || inspect.fansRunning.value || inspect.searchingRemote.value || crossAccount.busy.value || crossAccount.loadingDiff.value"
+      :other-busy="otherForWriteback"
       v-model:confirmed="writeback.confirmed.value"
       :existing-groups="writeback.existingGroups.value"
       :plan="writeback.plan.value"
@@ -437,39 +393,25 @@ onMounted(async () => {
       @run-undo="writeback.executeUndo()"
     />
 
-    <DiagModal
-      :open="diagOpen"
-      :loading="diagLoading"
-      :steps="diagSteps"
-      :error="diagError"
-      @close="diagOpen = false"
-      @rerun="runDiag()"
-    />
+    <DiagModal :open="diagOpen" :loading="diagLoading" :steps="diagSteps" :error="diagError" @close="diagOpen = false" @rerun="runDiag()" />
 
     <DevCrossAccountModal
-      :open="crossAccount.open.value"
-      :busy="crossAccount.busy.value"
-      :loading-diff="crossAccount.loadingDiff.value"
-      :other-busy="crawler.running.value || crawler.syncing.value || crawler.tidsRunning.value || inspect.running.value || inspect.fansRunning.value || inspect.searchingRemote.value || Boolean(writeback.busy.value) || Boolean(snapshots.busy.value)"
-      :source-format="crossAccount.sourceFormat.value"
-      :source-account="crossAccount.sourceAccount.value"
-      :target-account="crossAccount.targetAccount.value"
-      :plan="crossAccount.plan.value"
-      :selected-mids="crossAccount.selectedMids.value"
-      :selected-count="crossAccount.selectedCount.value"
-      :done-count="crossAccount.doneSet.value.size"
-      :sync-special="crossAccount.syncSpecial.value"
-      :max-new-follows="crossAccount.maxNewFollows.value"
-      :logs="crossAccount.logs.value"
-      :progress="crossAccount.progress"
+      v-bind="crossAccount.modalProps.value"
+      :other-busy="otherForCross"
+      :has-workbench-results="classifier.results.value.length > 0"
+      :supports-login-window="host.platform.capabilities.supportsLoginWindow"
       @close="crossAccount.closeModal()"
-      @load-text="(t, n) => crossAccount.loadSourceText(t, n)"
+      @use-results="crossAccount.loadFromWorkbenchResults(classifier.results.value, crawler.ups.value, crawler.account.value)"
+      @capture-online="crossAccount.captureOnlineSource()"
       @pick-file="crossAccount.pickSourceFile()"
+      @clear-source="crossAccount.clearSource()"
+      @switch-target="crossAccount.switchTargetAccount()"
       @refresh-diff="crossAccount.refreshDiff()"
       @clear-checkpoint="crossAccount.clearCheckpoint()"
       @toggle-member="(m) => crossAccount.toggleMember(m)"
       @toggle-group="(c, v) => crossAccount.toggleGroup(c, v)"
       @toggle-all="(v) => crossAccount.toggleAll(v)"
+      @select-custom-only="crossAccount.selectCustomGroupsOnly()"
       @update:sync-special="(v) => (crossAccount.syncSpecial.value = v)"
       @update:max-new-follows="(v) => (crossAccount.maxNewFollows.value = v)"
       @start-clone="crossAccount.startClone()"

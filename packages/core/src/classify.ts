@@ -302,15 +302,15 @@ export function groupResults(
       push('未抓到视频', r);
       continue;
     }
+    if (r.gone && goneMode === 'group') {
+      push('已注销', r);
+      continue;
+    }
     const cats = (Array.isArray(r.categories) && r.categories.length ? r.categories : [r.primary]).filter(
-      (x): x is string => Boolean(x)
+      (x): x is string => Boolean(x) && x !== '未分类' && x !== '未抓到视频' && x !== '已注销'
     );
     if (!cats.length) {
       push('未分类', r);
-      continue;
-    }
-    if (r.gone && goneMode === 'group') {
-      push('已注销', r);
       continue;
     }
     for (const name of new Set(cats)) push(name, r);

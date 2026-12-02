@@ -145,7 +145,10 @@ export function useCrawler(
       if (me.isLogin) {
         const info: AccountInfo = { mid: me.mid, uname: me.uname, face: normalizeAvatarUrl(me.face) };
         account.value = info;
-        await host.storage.setAccount(info);
+        const stored = await host.storage.getAccount();
+        if (!stored?.mid || ups.value.length === 0 || Number(stored.mid) === Number(info.mid)) {
+          await host.storage.setAccount(info);
+        }
         channelText.value = me.csrf ? '通道就绪' : '通道就绪（缺 CSRF）';
       } else {
         channelText.value = '未登录 B 站';

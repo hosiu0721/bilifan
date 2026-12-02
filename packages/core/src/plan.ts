@@ -10,7 +10,7 @@ export const MAX_GROUPS = 16;
 export const MAX_NAME_LEN = 16;
 export const BATCH_SIZE = 10;
 
-export const UNCLASSIFIED: ReadonlySet<string> = new Set(['未分类', '未抓到视频']);
+export const UNCLASSIFIED: ReadonlySet<string> = new Set(['未分类', '未抓到视频', '已注销']);
 
 export function chunk<T>(arr: readonly T[], size = BATCH_SIZE): T[][] {
   const out: T[][] = [];

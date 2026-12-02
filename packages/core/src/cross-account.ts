@@ -1,13 +1,37 @@
-import type { BiliRelationTag, PortableBundle, RawFollowing } from '@bilifan/host-contract';
-import { chunk, UNCLASSIFIED } from './plan.js';
-import { parseOrigTag } from './portable.js';
+import type { BiliRelationTag, RawFollowing } from '@bilifan/host-contract';
+import {
+  buildCloneSourceFromResults,
+  buildCloneSourceFromSnapshot,
+  captureOnlineCloneSource,
+  DEFAULT_GROUP_NAME,
+  NO_CREATE_GROUP_NAMES,
+  parseCloneSourceJson,
+  type CaptureOnlineCloneDeps,
+  type CloneSourceFormat,
+  type CloneSourceItem,
+  type ParsedCloneSource,
+} from './cross-account-source.js';
+import { chunk } from './plan.js';
 import { isRiskCode } from './retry-policy.js';
 
+export {
+  buildCloneSourceFromResults,
+  buildCloneSourceFromSnapshot,
+  captureOnlineCloneSource,
+  DEFAULT_GROUP_NAME,
+  NO_CREATE_GROUP_NAMES,
+  parseCloneSourceJson,
+  type CaptureOnlineCloneDeps,
+  type CloneSourceFormat,
+  type CloneSourceItem,
+  type ParsedCloneSource,
+};
+
 /**
- * cross-account.ts — D22 开发者模式：跨账号关注与分组克隆引擎（写命令严格 0 重放）
+ * cross-account.ts — D22 / D27 开发者模式：跨账号关注与分组克隆引擎（写命令严格 0 重放）
  *
  * 安全原则：
- *   1. 解析外部源 JSON 完全在内存完成，绝不写入宿主 StoragePort；
+ *   1. 解析外部源数据完全在内存完成，绝不写入宿主 StoragePort；
  *   2. followUser / createGroup / setGroup 统一通过 callOnce 一次性调用，失败即停并保留断点；
  *   3. 遇到 22009 / -352 / -412 / -799 / -101 / -111 或中止信号立即安全停止；
  *   4. syncSpecial 默认严格为 false，仅人工勾选时同步特别关注（-10）。
@@ -24,19 +48,6 @@ export const CLONE_CHECKPOINT_PREFIX = 'bf_clone_done_';
 const callOnce = <T>(fn: () => Promise<T>): Promise<T> => fn();
 
 const STOP_FOLLOW_CODES = new Set([22009, -101, -111, -352, -412, -799]);
-
-export interface CloneSourceItem {
-  mid: number;
-  uname: string;
-  category: string;
-  special: boolean;
-}
-
-export interface ParsedCloneSource {
-  format: 'bilifan/1' | 'bilifan-results';
-  sourceAccount: { mid: number; uname: string } | null;
-  items: CloneSourceItem[];
-}
 
 export interface CloneMemberPlan extends CloneSourceItem {
   alreadyFollowed: boolean;
@@ -112,77 +123,6 @@ export function cloneCheckpointKey(targetMid: number): string {
   return `${CLONE_CHECKPOINT_PREFIX}${Math.trunc(Number(targetMid) || 0)}`;
 }
 
-function firstCategory(val: unknown): string {
-  if (Array.isArray(val)) return String(val[0] ?? '').trim();
-  return String(val ?? '').trim();
-}
-
-export function parseCloneSourceJson(rawText: string): ParsedCloneSource {
-  let obj: Record<string, unknown>;
-  try {
-    obj = JSON.parse(String(rawText ?? '')) as Record<string, unknown>;
-  } catch {
-    throw new Error('导入文件不是合法 JSON');
-  }
-  if (!obj || typeof obj !== 'object') throw new Error('JSON 顶层必须是对象');
-
-  const seen = new Set<number>();
-  const items: CloneSourceItem[] = [];
-
-  if (obj.schema === 'bilifan/1') {
-    const bundle = obj as unknown as PortableBundle;
-    const specialMap = new Map<number, boolean>();
-    for (const f of bundle.followings?.list ?? []) {
-      const mid = Math.trunc(Number(f?.mid));
-      if (mid > 0) specialMap.set(mid, parseOrigTag(f.tag, f.special).special);
-    }
-    const assignments = bundle.assignments ?? {};
-    const primarySource = Array.isArray(bundle.ups) && bundle.ups.length ? bundle.ups : bundle.followings?.list ?? [];
-    for (const raw of primarySource) {
-      const rec = raw as unknown as Record<string, unknown>;
-      const mid = Math.trunc(Number(rec?.mid));
-      if (!Number.isFinite(mid) || mid <= 0 || seen.has(mid)) continue;
-      seen.add(mid);
-      const assigned = firstCategory(assignments[String(mid)]);
-      const special = Boolean(rec.special) || specialMap.get(mid) === true;
-      items.push({
-        mid,
-        uname: String(rec.uname ?? `UID_${mid}`),
-        category: assigned || '未分类',
-        special,
-      });
-    }
-    if (!items.length) throw new Error('数据包中未找到有效的 UP 列表');
-    return {
-      format: 'bilifan/1',
-      sourceAccount: bundle.account
-        ? { mid: Number(bundle.account.mid) || 0, uname: String(bundle.account.uname ?? '') }
-        : null,
-      items,
-    };
-  }
-
-  if (Array.isArray(obj.results)) {
-    for (const raw of obj.results) {
-      const rec = raw as Record<string, unknown>;
-      const mid = Math.trunc(Number(rec?.mid));
-      if (!Number.isFinite(mid) || mid <= 0 || seen.has(mid)) continue;
-      seen.add(mid);
-      const cat = String(rec.primary ?? firstCategory(rec.categories) ?? '').trim() || '未分类';
-      items.push({
-        mid,
-        uname: String(rec.uname ?? `UID_${mid}`),
-        category: cat,
-        special: Boolean(rec.special),
-      });
-    }
-    if (!items.length) throw new Error('结果文件中未找到有效 UP 条目');
-    return { format: 'bilifan-results', sourceAccount: null, items };
-  }
-
-  throw new Error('不支持的文件格式：仅支持 bilifan/1 数据包或分类结果 JSON');
-}
-
 export function diffCrossAccountPlan(
   sourceItems: ReadonlyArray<CloneSourceItem>,
   onlineFollowings: ReadonlyArray<Pick<RawFollowing, 'mid'>>,
@@ -229,7 +169,7 @@ export function diffCrossAccountPlan(
 
   const groups: CloneGroupPlan[] = [...buckets.entries()].map(([category, members]) => ({
     category,
-    existingTagid: UNCLASSIFIED.has(category) ? null : (groupTagMap.get(category) ?? null),
+    existingTagid: NO_CREATE_GROUP_NAMES.has(category) ? null : (groupTagMap.get(category) ?? null),
     members,
     needFollowCount: members.filter((m) => m.action === 'follow-and-group').length,
     groupOnlyCount: members.filter((m) => m.action === 'group-only').length,
@@ -364,7 +304,6 @@ export async function runCrossAccountClone(
     }
   }
 
-  // 若是手动中止且没有已就绪成员或处于风控中止，不再做归组；quota 达到时为本批已关注成员完成归组
   if (stoppedReason === 'aborted') {
     return {
       ok: false,
@@ -380,7 +319,7 @@ export async function runCrossAccountClone(
 
   const byCat = new Map<string, CloneMemberPlan[]>();
   for (const m of readyForGroup) {
-    if (UNCLASSIFIED.has(m.category) && !(syncSpecial && m.special)) {
+    if (NO_CREATE_GROUP_NAMES.has(m.category) && !(syncSpecial && m.special)) {
       doneMids.push(m.mid);
       onDoneMid?.(m.mid);
       continue;
@@ -399,8 +338,9 @@ export async function runCrossAccountClone(
       break;
     }
     try {
-      let tagid = UNCLASSIFIED.has(category) ? 0 : (groupTagMap.get(category) ?? 0);
-      if (!UNCLASSIFIED.has(category) && !tagid) {
+      const noCreate = NO_CREATE_GROUP_NAMES.has(category);
+      let tagid = noCreate ? 0 : (groupTagMap.get(category) ?? 0);
+      if (!noCreate && !tagid) {
         const created = await callOnce(() => createGroup(category));
         tagid = Number(created.tagid);
         groupTagMap.set(category, tagid);
@@ -442,7 +382,7 @@ export async function runCrossAccountClone(
         totalGroups: groupEntries.length,
         currentUname: category,
       });
-      onLog?.(`分组「${category}」已归组 ${members.length} 人`, 'ok');
+      onLog?.(`分组「${category}」${noCreate ? '仅保留关注/特关' : `已归组 ${members.length} 人`}`, 'ok');
     } catch (e) {
       const code = (e as { code?: number })?.code;
       const msg = (e as Error)?.message || '归组失败';

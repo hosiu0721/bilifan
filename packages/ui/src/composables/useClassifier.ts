@@ -131,20 +131,35 @@ export function useClassifier(
   }
 
   let baseResults: ClassifyResult[] = [];
+  const allAlgoMap = new Map<number, ClassifyResult>();
+  let lastTargetMids: Set<number> | null = null;
 
   function applyManualOverrides(): void {
+    const validCatNames = new Set(parsedCategories.value.map((c) => c.name));
     const assigns = assignments.value;
     const mapped = baseResults.map((r) => {
+      const validAlgo = (r.algoCategories ?? []).filter((name) => validCatNames.has(name));
       const forced = assigns[String(r.mid)];
-      if (!forced || !forced.length) {
-        return {
-          ...r,
-          categories: r.algoCategories ?? [],
-          primary: r.algoCategories?.[0] ?? r.primary,
-          manual: false,
-        };
+      if (forced && forced.length) {
+        if (forced.includes('未分类')) {
+          return {
+            ...r,
+            categories: [],
+            primary: r.status === 'nodata' ? r.primary : '未分类',
+            manual: true,
+          };
+        }
+        const validForced = forced.filter((name) => validCatNames.has(name));
+        if (validForced.length > 0) {
+          return { ...r, categories: [...validForced], primary: validForced[0]!, manual: true };
+        }
       }
-      return { ...r, categories: [...forced], primary: forced[0] ?? null, manual: true };
+      return {
+        ...r,
+        categories: validAlgo,
+        primary: r.status === 'nodata' ? r.primary : (validAlgo[0] ?? '未分类'),
+        manual: false,
+      };
     });
     results.value = mapped;
     groups.value = groupResults(mapped, { goneMode: goneMode.value });
@@ -168,38 +183,49 @@ export function useClassifier(
 
     const latestAssigns = await host.storage.getAssignments();
     const validCatNames = new Set(cats.map((c) => c.name));
-    const prevMap = new Map(baseResults.map((r) => [r.mid, r]));
     let targetUps = upsWithVideos;
-    if (classifyScope.value === 'selected') {
+    if (silent) {
+      targetUps = lastTargetMids === null ? upsWithVideos : upsWithVideos.filter((u) => lastTargetMids!.has(u.mid));
+    } else if (classifyScope.value === 'all') {
+      lastTargetMids = null;
+      targetUps = upsWithVideos;
+    } else if (classifyScope.value === 'selected') {
       const picked = selectedMids ?? new Set<number>();
       targetUps = upsWithVideos.filter((u) => picked.has(u.mid));
       if (!targetUps.length) {
-        if (!silent) notify('请先在「数据检查」页勾选至少一个要分类的 UP 主', 'warn');
+        notify('请先在「数据检查」页勾选至少一个要分类的 UP 主', 'warn');
         return false;
       }
-    } else if (classifyScope.value === 'unclassified' && prevMap.size > 0) {
+      lastTargetMids = new Set(targetUps.map((u) => u.mid));
+    } else if (classifyScope.value === 'unclassified') {
       targetUps = upsWithVideos.filter((u) => {
         const forced = latestAssigns[String(u.mid)];
-        if (forced?.some((name) => validCatNames.has(name))) return false;
-        const prev = prevMap.get(u.mid);
-        return !prev || !prev.primary || prev.primary === '未分类' || prev.primary === '未抓到视频';
+        if (forced?.some((name) => name === '未分类' || validCatNames.has(name))) return false;
+        const prevAlgo = allAlgoMap.get(u.mid);
+        if (prevAlgo && prevAlgo.primary && validCatNames.has(prevAlgo.primary)) return false;
+        return true;
       });
       if (!targetUps.length) {
+        lastTargetMids = new Set();
+        baseResults = [];
+        results.value = [];
+        groups.value = [];
         assignments.value = latestAssigns;
         checkStale(assignments.value, cats);
-        applyManualOverrides();
-        if (!silent) notify('当前已没有待重算的未分类 UP', 'info');
+        notify('当前全库已没有待分类的未分类 UP', 'info');
         return true;
       }
+      lastTargetMids = new Set(targetUps.map((u) => u.mid));
     } else if (classifyScope.value === 'orig-group') {
       const tag = Number(scopeOrigTag.value);
       targetUps = upsWithVideos.filter((u) =>
         tag === -10 ? Boolean(u.special || u.origTag === -10) : Number(u.origTag) === tag
       );
       if (!targetUps.length) {
-        if (!silent) notify('所选原 B 站分组下没有 UP 数据', 'warn');
+        notify('所选原 B 站分组下没有 UP 数据', 'warn');
         return false;
       }
+      lastTargetMids = new Set(targetUps.map((u) => u.mid));
     }
 
     const raw = classifyAll(targetUps, cats, { threshold: threshold.value, multi: multi.value });
@@ -219,8 +245,9 @@ export function useClassifier(
 
     const mappedNew = raw.map((r) => {
       const info = infoMap.get(r.mid) ?? { uname: r.uname, face: '', videoCount: 0, fans: null, latestAt: 0, gone: false };
-      const algoCats = [r.primary, ...(r.secondary ?? [])].filter((x): x is string => Boolean(x));
-      return {
+      const algoCats =
+        r.status === 'nodata' ? [] : [r.primary, ...(r.secondary ?? [])].filter((x): x is string => Boolean(x));
+      const item: ClassifyResult = {
         ...r,
         face: normalizeAvatarUrl(r.face || info.face),
         videoCount: info.videoCount,
@@ -231,45 +258,18 @@ export function useClassifier(
         primary: r.primary ?? '未分类',
         categories: algoCats,
       };
+      allAlgoMap.set(r.mid, item);
+      return item;
     });
 
-    if (classifyScope.value === 'all' || prevMap.size === 0) {
-      baseResults = mappedNew;
-    } else {
-      const newMap = new Map(mappedNew.map((r) => [r.mid, r]));
-      const merged: ClassifyResult[] = [];
-      for (const u of upsWithVideos) {
-        const fresh = newMap.get(u.mid);
-        if (fresh) {
-          merged.push(fresh);
-          continue;
-        }
-        const prev = prevMap.get(u.mid);
-        if (prev) {
-          const info = infoMap.get(u.mid);
-          merged.push(
-            info
-              ? {
-                  ...prev,
-                  uname: info.uname || prev.uname,
-                  face: info.face || prev.face,
-                  videoCount: info.videoCount,
-                  fans: info.fans,
-                  latestAt: info.latestAt,
-                  gone: info.gone,
-                }
-              : prev
-          );
-        }
-      }
-      baseResults = merged;
-    }
+    // D25 纯子集模式：显式或静默重算均只保留当前目标集合的结果，绝不合入未选旧结果
+    baseResults = mappedNew;
 
     assignments.value = await host.storage.getAssignments();
     checkStale(assignments.value, cats);
     applyManualOverrides();
     if (!silent) {
-      const scopeHint = classifyScope.value === 'all' ? '' : `（局部重算 ${mappedNew.length} 人）`;
+      const scopeHint = classifyScope.value === 'all' ? '' : `（局部范围 ${mappedNew.length} 人）`;
       notify(`分类完成${scopeHint}：${results.value.length} 个 UP → ${groups.value.length} 个分组`, 'ok');
     }
     return true;
@@ -354,7 +354,16 @@ export function useClassifier(
     exportResultsJson,
     exportResultsCsv,
     resetBase: () => {
+      catText.value = '';
+      assignments.value = {};
+      staleNotice.value = { count: 0, names: [] };
+      candidates.value = [];
+      selectedGroups.value = [];
+      results.value = [];
+      groups.value = [];
       baseResults = [];
+      allAlgoMap.clear();
+      lastTargetMids = null;
     },
   };
 }

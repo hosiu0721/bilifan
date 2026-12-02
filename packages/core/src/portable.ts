@@ -236,7 +236,8 @@ export function pruneInvalidAssignments(
     for (const raw of list) {
       const name = String(raw ?? '').trim();
       if (!name) continue;
-      if (prune && !valid.has(name)) {
+      // 「未分类」属于合法人工维持未分类状态，不判定为失效手动归属
+      if (prune && name !== '未分类' && !valid.has(name)) {
         staleNames.add(name);
         droppedHere = true;
         continue;

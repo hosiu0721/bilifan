@@ -149,16 +149,19 @@ const useInspectSrc = stripComments(read('packages/ui/src/composables/useInspect
 const useSnapSrc = stripComments(read('packages/ui/src/composables/useGroupSnapshots.ts'));
 const useHostActSrc = stripComments(read('packages/ui/src/composables/useHostActions.ts'));
 const useCrossSrc = stripComments(read('packages/ui/src/composables/useCrossAccount.ts'));
+const useGuardSrc = stripComments(read('packages/ui/src/composables/useAccountGuard.ts'));
 check(
   wbApp.includes('setBusyState') &&
     wbApp.includes('crossAccount.loadingDiff.value') &&
+    wbApp.includes('crossAccount.capturingSource.value') &&
     !useCrawlerSrc.includes('setBusyState') &&
     !useWritebackSrc.includes('setBusyState') &&
     !useInspectSrc.includes('setBusyState') &&
     !useSnapSrc.includes('setBusyState') &&
     !useHostActSrc.includes('setBusyState') &&
-    !useCrossSrc.includes('setBusyState'),
-  'UI 忙态：仅由 WorkbenchApp.vue 聚合单一处调用 setBusyState（含 useInspectActions / useGroupSnapshots / useHostActions / useCrossAccount 禁调检查）'
+    !useCrossSrc.includes('setBusyState') &&
+    !useGuardSrc.includes('setBusyState'),
+  'UI 忙态：仅由 WorkbenchApp.vue 聚合单一处调用 setBusyState（含全量 composables 禁调检查）'
 );
 
 /* ---------------- 5.5 M5/M6 护栏（API 双队列、静态分区、分组快照单次无删组） ---------------- */

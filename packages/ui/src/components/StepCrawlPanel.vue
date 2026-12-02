@@ -54,19 +54,10 @@ const pct = computed(() => {
         </div>
 
         <div class="bf-form-grid">
-          <label class="bf-field bf-field-wide">
+          <label class="bf-field">
             <span>抓取范围</span>
             <select v-model="config.scope" :disabled="anyBusy">
               <option v-for="(label, key) in SCOPES" :key="key" :value="key">{{ label }}</option>
-            </select>
-          </label>
-
-          <label class="bf-field">
-            <span>抓取强度</span>
-            <select v-model="config.mode" :disabled="anyBusy">
-              <option value="lite">省流（约 4 请求/UP）</option>
-              <option value="standard">标准（约 7 请求/UP）</option>
-              <option value="full">完整（约 12 请求/UP）</option>
             </select>
           </label>
 
@@ -109,6 +100,9 @@ const pct = computed(() => {
           :mode="config.mode"
           :speed="config.speed"
           :planned-count="plannedCount ?? stats.ups"
+          selectable
+          :disabled="anyBusy"
+          @select-mode="(m) => (config.mode = m)"
         />
       </div>
 

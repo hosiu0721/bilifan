@@ -130,7 +130,7 @@ describe('M6-2 UI components & useCrossAccount composable', () => {
       hostKind: 'desktop',
       version: '2.0.0',
     });
-    expect(topHtml).toContain('开发者功能');
+    expect(topHtml).toContain('设置');
 
     const webAiHtml = await renderComp(
       WebAiJsonBox,

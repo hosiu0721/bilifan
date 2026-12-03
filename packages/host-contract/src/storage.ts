@@ -51,4 +51,5 @@ export interface StoragePort {
   listStoredAccounts?(): Promise<StoredAccountEntry[]>;
   deleteStoredAccount?(uid: number): Promise<void>;
   getAccountCategories?(uid: number): Promise<CategoryDef[]>;
+  getAccountBundle?(uid: number): Promise<PortableBundle | null>;
 }

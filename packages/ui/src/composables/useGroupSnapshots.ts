@@ -1,7 +1,9 @@
 import { ref } from 'vue';
 import type { GroupSnapshot, UpSummary } from '@bilifan/host-contract';
 import {
+  appendDiagLog,
   captureOnlineGroupSnapshot,
+  formatExportFilename,
   restoreGroupSnapshot,
   sleep,
   validateGroupSnapshot,
@@ -51,6 +53,7 @@ export function useGroupSnapshots(
       await loadHistory();
       return snap;
     } catch (e) {
+      appendDiagLog({ level: 'err', scope: 'snapshot', message: `获取线上分组快照失败: ${(e as Error).message}` });
       notify(`获取线上分组快照失败：${(e as Error).message}`, 'err');
       return null;
     } finally {
@@ -61,9 +64,12 @@ export function useGroupSnapshots(
   async function exportOnlineBackup(localUps: ReadonlyArray<UpSummary> = []): Promise<boolean> {
     const snap = await captureAndSave(localUps);
     if (!snap) return false;
-    const filename = `bilifan-groups-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    const scopeUid = (await host.storage.getActiveAccountScope?.()) ?? 0;
+    const uid = Number(snap.me?.mid) > 0 ? Number(snap.me!.mid) : Number(scopeUid) || 0;
+    const filename = formatExportFilename('bilifan-groups-backup', 'json', { uid });
     const res = await host.platform.saveFile(filename, JSON.stringify(snap, null, 2), 'application/json');
     if (!res.canceled) {
+      appendDiagLog({ level: 'ok', scope: 'snapshot', message: `导出线上分组备份 ${filename}` });
       notify(`已导出线上分组备份：${snap.groups.length} 个分组、${snap.members.length} 位关注`, 'ok');
     }
     return true;
@@ -90,6 +96,13 @@ export function useGroupSnapshots(
           restoreLogs.value = [...restoreLogs.value, line];
         },
       });
+      appendDiagLog({
+        level: res.ok ? 'ok' : 'warn',
+        scope: 'snapshot',
+        message: res.ok
+          ? `分组复原完成: 新建=${res.createdGroups} 移回=${res.moved}`
+          : `分组复原中断: ${res.moved}/${res.total} ${res.error?.message ?? ''}`,
+      });
       notify(
         res.ok
           ? `分组复原完成：新建缺失组 ${res.createdGroups} 个，移回 ${res.moved} 个 UP`
@@ -98,6 +111,7 @@ export function useGroupSnapshots(
       );
       return res.ok;
     } catch (e) {
+      appendDiagLog({ level: 'err', scope: 'snapshot', message: `分组复原失败: ${(e as Error).message}` });
       notify(`分组复原失败：${(e as Error).message}`, 'err');
       return false;
     } finally {

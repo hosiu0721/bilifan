@@ -80,6 +80,122 @@
   font: inherit;
 }
 
+.bf-settings-btn {
+  position: relative;
+}
+.bf-dot-badge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--bf-warn);
+}
+.bf-settings-card {
+  width: min(640px, 100%);
+}
+.bf-settings-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.bf-settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--bf-border);
+}
+.bf-settings-section:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+.bf-settings-section h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.bf-settings-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.bf-settings-subhead {
+  font-size: 12px;
+  color: var(--bf-muted);
+  margin-top: 4px;
+}
+.bf-acct-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.bf-acct-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--bf-border);
+  border-radius: 6px;
+  background: var(--bf-bg);
+}
+.bf-acct-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.bf-close-pref-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+.bf-close-modal-card {
+  width: min(460px, 100%);
+}
+.bf-close-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bf-export-wrap {
+  position: relative;
+}
+.bf-export-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 25;
+  min-width: 240px;
+  padding: 10px 12px;
+  border: 1px solid var(--bf-border);
+  border-radius: var(--bf-radius);
+  background: var(--bf-surface);
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.bf-export-range {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.bf-webai-copy-shards {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
 @media (max-width: 767px) {
   .bf-chip-del {
     width: 24px;

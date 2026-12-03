@@ -3,12 +3,14 @@ import type {
   AccountInfo,
   CategoryDef,
   FollowingsMeta,
+  PortableBundle,
   StoredAccountEntry,
   UndoEntry,
+  UpRecord,
   UpSummary,
   VideoItem,
 } from '@bilifan/host-contract';
-import { normalizeAvatarUrl } from '@bilifan/core';
+import { buildPortableBundlePayload, normalizeAvatarUrl } from '@bilifan/core';
 
 export const ACTIVE_UID_STORAGE_KEY = 'bf_active_uid_v2';
 export const STORED_UIDS_STORAGE_KEY = 'bf_stored_uids_v2';
@@ -303,27 +305,23 @@ export async function clearLegacyIfMatchingUid(baseName: string, targetUid: numb
   }
 }
 
-export async function readDexieAccountCategories(
+async function withReadonlyDexieDb<T>(
   baseName: string,
   activeUid: number,
   activeDb: BilifanDexieDb,
-  targetUid: number
-): Promise<CategoryDef[]> {
+  targetUid: number,
+  fallback: T,
+  reader: (db: BilifanDexieDb) => Promise<T>
+): Promise<T> {
   const uid = normalizeScopeUid(targetUid);
-  if (uid <= 0) return [];
-
-  const toDefs = (rows: Array<CategoryDef & { idx?: number }>): CategoryDef[] =>
-    rows.map(({ name, keywords }) => ({ name, keywords: [...(keywords ?? [])] }));
-
-  if (uid === activeUid) {
-    return toDefs(await activeDb.categories.orderBy('idx').toArray());
-  }
+  if (uid <= 0) return fallback;
+  if (uid === activeUid) return reader(activeDb);
 
   const scopedName = resolveDexieDbName(baseName, uid);
   if (await Dexie.exists(scopedName)) {
     const tmp = new BilifanDexieDb(scopedName);
     try {
-      return toDefs(await tmp.categories.orderBy('idx').toArray());
+      return await reader(tmp);
     } finally {
       tmp.close();
     }
@@ -332,21 +330,75 @@ export async function readDexieAccountCategories(
   if (activeUid === 0) {
     const accRow = await activeDb.meta.get('account');
     const acc = (accRow?.value as AccountInfo | null) ?? null;
-    if (normalizeScopeUid(acc?.mid) === uid) {
-      return toDefs(await activeDb.categories.orderBy('idx').toArray());
-    }
+    if (normalizeScopeUid(acc?.mid) === uid) return reader(activeDb);
   } else if (await Dexie.exists(baseName)) {
     const tmpLegacy = new BilifanDexieDb(baseName);
     try {
       const accRow = await tmpLegacy.meta.get('account');
       const acc = (accRow?.value as AccountInfo | null) ?? null;
-      if (normalizeScopeUid(acc?.mid) === uid) {
-        return toDefs(await tmpLegacy.categories.orderBy('idx').toArray());
-      }
+      if (normalizeScopeUid(acc?.mid) === uid) return await reader(tmpLegacy);
     } finally {
       tmpLegacy.close();
     }
   }
+  return fallback;
+}
 
-  return [];
+export async function readDexieAccountCategories(
+  baseName: string,
+  activeUid: number,
+  activeDb: BilifanDexieDb,
+  targetUid: number
+): Promise<CategoryDef[]> {
+  return withReadonlyDexieDb(baseName, activeUid, activeDb, targetUid, [], async (db) => {
+    const rows = await db.categories.orderBy('idx').toArray();
+    return rows.map(({ name, keywords }) => ({ name, keywords: [...(keywords ?? [])] }));
+  });
+}
+
+export async function readDexieAccountBundle(
+  baseName: string,
+  activeUid: number,
+  activeDb: BilifanDexieDb,
+  targetUid: number
+): Promise<PortableBundle | null> {
+  return withReadonlyDexieDb<PortableBundle | null>(
+    baseName,
+    activeUid,
+    activeDb,
+    targetUid,
+    null,
+    async (db) => {
+      const [accRow, metaRow, allUps, allVideos, catRows, assignRows] = await Promise.all([
+        db.meta.get('account'),
+        db.meta.get('followingsMeta'),
+        db.ups.toArray(),
+        db.upVideos.toArray(),
+        db.categories.orderBy('idx').toArray(),
+        db.assignments.toArray(),
+      ]);
+      const rawAcc = (accRow?.value as AccountInfo | null) ?? null;
+      const account = rawAcc ? { ...rawAcc, face: normalizeAvatarUrl(rawAcc.face) } : null;
+      const meta = (metaRow?.value as FollowingsMeta | null) ?? null;
+      const vMap = new Map(allVideos.map((v) => [Number(v.mid), v.videos]));
+      const upsWithVideos: UpRecord[] = allUps.map((u) => ({
+        ...u,
+        face: normalizeAvatarUrl(u.face),
+        videos: vMap.get(Number(u.mid)) ?? [],
+      }));
+      const categories = catRows.map(({ name, keywords }) => ({ name, keywords: [...(keywords ?? [])] }));
+      const assignments: Record<string, string[]> = {};
+      for (const a of assignRows) {
+        if (a.categories?.length) assignments[a.mid] = a.categories;
+      }
+      return buildPortableBundlePayload({
+        account,
+        meta,
+        upsWithVideos,
+        categories,
+        assignments,
+        source: 'extension-dexie',
+      });
+    }
+  );
 }

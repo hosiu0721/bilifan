@@ -11,6 +11,7 @@ defineProps<{
 const emit = defineEmits<{
   close: [];
   rerun: [];
+  exportLogs: [];
 }>();
 </script>
 
@@ -20,6 +21,7 @@ const emit = defineEmits<{
       <header class="bf-modal-head">
         <h2>链路诊断</h2>
         <div class="bf-actions-inline">
+          <button type="button" class="bf-btn bf-btn-ghost" @click="emit('exportLogs')">导出最近日志</button>
           <button type="button" class="bf-btn bf-btn-ghost" :disabled="loading" @click="emit('rerun')">重测</button>
           <button type="button" class="bf-btn bf-btn-ghost" @click="emit('close')">关闭</button>
         </div>

@@ -115,6 +115,7 @@ pub fn run() {
             db_accounts::db_switch_scope,
             db_accounts::db_list_accounts,
             db_accounts::db_get_account_categories,
+            db_accounts::db_get_account_bundle,
             db_accounts::db_delete_account,
             channel::channel_call,
             channel::channel_reset,

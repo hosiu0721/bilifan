@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
-import type { AccountInfo } from '@bilifan/host-contract';
+import { computed, ref, watch } from 'vue';
+import type { AccountInfo, StoredAccountEntry } from '@bilifan/host-contract';
 import { NO_CREATE_GROUP_NAMES, type CloneSourceFormat, type CrossAccountPlan } from '@bilifan/core';
 import type { CrossAccountLogLine } from '../composables/useCrossAccount.js';
 
@@ -12,6 +12,7 @@ const props = defineProps<{
   otherBusy?: boolean;
   hasWorkbenchResults?: boolean;
   supportsLoginWindow?: boolean;
+  storedAccounts?: StoredAccountEntry[];
   sourceFormat: CloneSourceFormat | null;
   sourceLabel?: string;
   sourceAccount: { mid: number; uname: string } | null;
@@ -39,6 +40,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: [];
   useResults: [];
+  useStoredAccount: [uid: number];
   captureOnline: [];
   pickFile: [];
   clearSource: [];
@@ -56,6 +58,21 @@ const emit = defineEmits<{
 }>();
 
 const expandedGroups = ref<Set<string>>(new Set());
+const pickedStoredUid = ref<number>(0);
+
+watch(
+  () => props.storedAccounts ?? [],
+  (list) => {
+    if (!list.length) {
+      pickedStoredUid.value = 0;
+      return;
+    }
+    if (!list.some((a) => a.mid === pickedStoredUid.value)) {
+      pickedStoredUid.value = list[0]!.mid;
+    }
+  },
+  { immediate: true, deep: true }
+);
 
 const modalLocked = computed(() =>
   Boolean(props.busy || props.loadingDiff || props.capturingSource || props.otherBusy)
@@ -108,6 +125,21 @@ function toggleExpandGroup(category: string): void {
             </button>
             <button type="button" class="bf-btn bf-btn-ghost" :disabled="modalLocked" @click="emit('pickFile')">
               导入源 JSON 文件
+            </button>
+          </div>
+          <div v-if="storedAccounts?.length" class="bf-dev-toolbar">
+            <select v-model.number="pickedStoredUid" aria-label="选择本机已存源账号" :disabled="modalLocked">
+              <option v-for="acc in storedAccounts" :key="acc.mid" :value="acc.mid">
+                {{ acc.uname || `UID ${acc.mid}` }}（UID {{ acc.mid }} · {{ acc.upCount }} UP）
+              </option>
+            </select>
+            <button
+              type="button"
+              class="bf-btn bf-btn-ghost"
+              :disabled="modalLocked || !pickedStoredUid"
+              @click="emit('useStoredAccount', pickedStoredUid)"
+            >
+              从本机账号库载入
             </button>
           </div>
           <div v-if="plan" class="bf-dev-meta-line">

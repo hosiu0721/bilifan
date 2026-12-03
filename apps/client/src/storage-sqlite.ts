@@ -48,6 +48,35 @@ export interface SqliteScopeController {
   listStoredAccounts(): Promise<StoredAccountEntry[]>;
   deleteStoredAccount(uid: number): Promise<void>;
   getAccountCategories?(uid: number): Promise<CategoryDef[]>;
+  getAccountBundle?(uid: number): Promise<PortableBundle | null>;
+}
+
+interface RawAccountBundleResult {
+  account: AccountInfo | null;
+  followingsMeta: FollowingsMeta | null;
+  ups: Array<RawUpRow & { videos_json?: string | null }>;
+  categories: CategoryDef[];
+  assignments: Record<string, string[]>;
+}
+
+export function buildBundleFromRawSqliteRecord(raw: RawAccountBundleResult, source: string): PortableBundle {
+  const acc = raw.account ? { ...raw.account, face: normalizeAvatarUrl(raw.account.face) } : null;
+  const upsWithVideos: UpRecord[] = (raw.ups ?? []).map((r) => ({
+    ...rowToUpSummary(r),
+    videos: safeParseJson<VideoItem[]>(r.videos_json, []),
+  }));
+  const cats = (raw.categories ?? []).map((c) => ({
+    name: String(c.name ?? ''),
+    keywords: Array.isArray(c.keywords) ? c.keywords.map(String) : [],
+  }));
+  return buildPortableBundlePayload({
+    account: acc,
+    meta: raw.followingsMeta ?? null,
+    upsWithVideos,
+    categories: cats,
+    assignments: raw.assignments ?? {},
+    source,
+  });
 }
 
 export function createTauriScopeController(): SqliteScopeController {
@@ -77,6 +106,12 @@ export function createTauriScopeController(): SqliteScopeController {
         name: String(r.name ?? ''),
         keywords: Array.isArray(r.keywords) ? r.keywords.map(String) : [],
       }));
+    },
+    getAccountBundle: async (uid: number) => {
+      const target = Number.isFinite(Number(uid)) && Number(uid) > 0 ? Math.trunc(Number(uid)) : 0;
+      if (target <= 0) return null;
+      const raw = await invoke<RawAccountBundleResult | null>('db_get_account_bundle', { uid: target });
+      return raw ? buildBundleFromRawSqliteRecord(raw, 'tauri-sqlite') : null;
     },
   };
 }
@@ -152,6 +187,10 @@ export function createSqliteStorage(
 
     async getAccountCategories(uid: number): Promise<CategoryDef[]> {
       return (await scopeCtrl.getAccountCategories?.(uid)) ?? [];
+    },
+
+    async getAccountBundle(uid: number): Promise<PortableBundle | null> {
+      return (await scopeCtrl.getAccountBundle?.(uid)) ?? null;
     },
 
     async syncFollowings(meta: FollowingsMeta, list: RawFollowing[]): Promise<void> {

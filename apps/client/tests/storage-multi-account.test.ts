@@ -13,12 +13,14 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import {
+  buildBundleFromRawSqliteRecord,
   createSqliteStorage,
   type SqlDriver,
   type SqliteScopeController,
   type SqlParam,
   type SqlStatement,
 } from '../src/storage-sqlite.js';
+import type { RawUpRow } from '../src/sqlite-schema.js';
 import { bytesToBase64 } from '../src/platform-tauri.js';
 import type { StoredAccountEntry } from '@bilifan/host-contract';
 
@@ -234,6 +236,56 @@ function createMultiFileSqliteHarness(dataDir: string): {
         tmp.close();
       }
     },
+    async getAccountBundle(uid: number) {
+      const target = uid > 0 ? Math.trunc(uid) : 0;
+      if (target <= 0) return null;
+      const readRaw = (conn: DatabaseSync) => {
+        const has = (t: string) =>
+          Boolean(conn.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(t));
+        const metaVal = (k: string) => {
+          if (!has('meta')) return null;
+          const r = conn.prepare('SELECT value_json FROM meta WHERE key=?').get(k) as { value_json?: string } | undefined;
+          return r?.value_json ? JSON.parse(r.value_json) : null;
+        };
+        const vMap = new Map<number, string>();
+        if (has('up_videos')) {
+          for (const v of conn.prepare('SELECT mid, videos_json FROM up_videos').all() as Array<{ mid: number; videos_json: string }>) {
+            vMap.set(Number(v.mid), v.videos_json);
+          }
+        }
+        const ups = has('ups')
+          ? (conn.prepare('SELECT * FROM ups').all() as unknown as RawUpRow[]).map((r) => ({
+              ...r,
+              videos_json: vMap.get(Number(r.mid)) ?? null,
+            }))
+          : [];
+        const categories = has('categories')
+          ? (conn.prepare('SELECT name, keywords_json FROM categories ORDER BY idx ASC').all() as Array<{ name: string; keywords_json: string }>).map(
+              (c) => ({ name: c.name, keywords: JSON.parse(c.keywords_json) as string[] })
+            )
+          : [];
+        const assignments: Record<string, string[]> = {};
+        if (has('assignments')) {
+          for (const a of conn.prepare('SELECT mid, categories_json FROM assignments').all() as Array<{ mid: string; categories_json: string }>) {
+            const cats = JSON.parse(a.categories_json) as string[];
+            if (cats.length) assignments[a.mid] = cats;
+          }
+        }
+        return buildBundleFromRawSqliteRecord(
+          { account: metaVal('account'), followingsMeta: metaVal('followingsMeta'), ups, categories, assignments },
+          'test-sqlite'
+        );
+      };
+      if (target === activeUid && db) return readRaw(db);
+      const p = dbPathFor(target);
+      if (!existsSync(p)) return null;
+      const tmp = new DatabaseSync(p, { readOnly: true });
+      try {
+        return readRaw(tmp);
+      } finally {
+        tmp.close();
+      }
+    },
   };
 
   return {
@@ -292,6 +344,9 @@ describe('M8-1 SQLite multi-account storage scopes & platform helpers', () => {
       expect(entry1001.upCount).toBe(2);
       expect(entry2002.upCount).toBe(1);
       expect(await storage.getAccountCategories!(1001)).toEqual([{ name: '科技', keywords: ['数码'] }]);
+      const bundle1001 = await storage.getAccountBundle!(1001);
+      expect(bundle1001?.ups).toHaveLength(2);
+      expect(bundle1001?.categories).toEqual([{ name: '科技', keywords: ['数码'] }]);
       expect(await storage.getActiveAccountScope!()).toBe(2002);
 
       // 5. 切回 1001 数据完好如初

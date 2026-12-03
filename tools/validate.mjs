@@ -153,10 +153,14 @@ const useCrossSrc = stripComments(read('packages/ui/src/composables/useCrossAcco
 const useGuardSrc = stripComments(read('packages/ui/src/composables/useAccountGuard.ts'));
 const crawlResumeSrc = stripComments(read('packages/ui/src/composables/crawlBatchResume.ts'));
 const classifierHelperSrc = stripComments(read('packages/ui/src/composables/classifierHelpers.ts'));
+const appSettingsSrc = stripComments(read('packages/ui/src/composables/useAppSettings.ts'));
+const wbActionsSrc = stripComments(read('packages/ui/src/composables/useWorkbenchActions.ts'));
+const crossStorageSrc = stripComments(read('packages/ui/src/composables/crossAccountStorage.ts'));
+const webAiHelperSrc = stripComments(read('packages/ui/src/composables/webAiExportHelper.ts'));
 check(
   wbApp.includes('setBusyState') &&
-    wbApp.includes('crossAccount.loadingDiff.value') &&
-    wbApp.includes('crossAccount.capturingSource.value') &&
+    wbApp.includes('wbActions.anyTaskBusy') &&
+    wbApp.includes('wbActions.busyTaskLabel') &&
     !useCrawlerSrc.includes('setBusyState') &&
     !useWritebackSrc.includes('setBusyState') &&
     !useInspectSrc.includes('setBusyState') &&
@@ -165,7 +169,11 @@ check(
     !useCrossSrc.includes('setBusyState') &&
     !useGuardSrc.includes('setBusyState') &&
     !crawlResumeSrc.includes('setBusyState') &&
-    !classifierHelperSrc.includes('setBusyState'),
+    !classifierHelperSrc.includes('setBusyState') &&
+    !appSettingsSrc.includes('setBusyState') &&
+    !wbActionsSrc.includes('setBusyState') &&
+    !crossStorageSrc.includes('setBusyState') &&
+    !webAiHelperSrc.includes('setBusyState'),
   'UI 忙态：仅由 WorkbenchApp.vue 聚合单一处调用 setBusyState（含全量 composables 禁调检查）'
 );
 

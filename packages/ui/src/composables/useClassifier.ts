@@ -4,6 +4,7 @@ import {
   categoriesFromSelection,
   classifyAll,
   extractCandidates,
+  formatExportFilename,
   groupResults,
   MAX_NAME_LEN,
   norm,
@@ -437,14 +438,26 @@ export function useClassifier(
     applyManualOverrides();
   }
 
-  async function exportResultsJson(): Promise<void> {
-    const text = JSON.stringify({ categories: parsedCategories.value, results: results.value }, null, 2);
-    await host.platform.saveFile(`bilifan-results-${new Date().toISOString().slice(0, 10)}.json`, text, 'application/json');
+  async function resolveExportUid(): Promise<number> {
+    const [acc, scopeUid] = await Promise.all([
+      host.storage.getAccount(),
+      host.storage.getActiveAccountScope?.() ?? Promise.resolve(0),
+    ]);
+    return Number(acc?.mid) > 0 ? Number(acc!.mid) : Number(scopeUid) || 0;
   }
 
-  async function exportResultsCsv(): Promise<void> {
-    const csv = buildResultsCsvText(results.value);
-    await host.platform.saveFile(`bilifan-results-${new Date().toISOString().slice(0, 10)}.csv`, csv, 'text/csv;charset=utf-8');
+  async function exportResultsJson(customResults?: ReadonlyArray<ClassifyResult>): Promise<void> {
+    const target = customResults ?? results.value;
+    const uid = await resolveExportUid();
+    const text = JSON.stringify({ categories: parsedCategories.value, results: target }, null, 2);
+    await host.platform.saveFile(formatExportFilename('bilifan-results', 'json', { uid }), text, 'application/json');
+  }
+
+  async function exportResultsCsv(customResults?: ReadonlyArray<ClassifyResult>): Promise<void> {
+    const target = customResults ?? results.value;
+    const uid = await resolveExportUid();
+    const csv = buildResultsCsvText(target);
+    await host.platform.saveFile(formatExportFilename('bilifan-results', 'csv', { uid }), csv, 'text/csv;charset=utf-8');
   }
 
   return {

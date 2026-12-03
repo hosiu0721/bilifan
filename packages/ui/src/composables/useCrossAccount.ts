@@ -4,7 +4,6 @@ import {
   buildCloneSourceFromResults,
   captureOnlineCloneSource,
   clampCloneBatchLimit,
-  cloneCheckpointKey,
   diffCrossAccountPlan,
   NO_CREATE_GROUP_NAMES,
   parseCloneSourceJson,
@@ -16,8 +15,17 @@ import {
   type ParsedCloneSource,
 } from '@bilifan/core';
 import type { HostEnv } from '../context/host.js';
+import {
+  CLONE_STAGED_SOURCE_KEY,
+  loadCloneCheckpoint,
+  readCloneStagedSource,
+  removeCloneCheckpoint,
+  removeCloneStagedSource,
+  saveCloneCheckpoint,
+  saveCloneStagedSource,
+} from './crossAccountStorage.js';
 
-export const CLONE_STAGED_SOURCE_KEY = 'bf_clone_staged_source_v1';
+export { CLONE_STAGED_SOURCE_KEY };
 
 export interface CrossAccountLogLine {
   id: number;
@@ -98,51 +106,10 @@ export function useCrossAccount(
     logs.value = [...logs.value.slice(-149), { id: ++logSeq, time, level, text }];
   }
 
-  function loadCheckpoint(mid: number): Set<number> {
-    if (!mid || typeof localStorage === 'undefined') return new Set();
-    try {
-      const raw = localStorage.getItem(cloneCheckpointKey(mid));
-      if (!raw) return new Set();
-      const arr = JSON.parse(raw) as unknown;
-      if (!Array.isArray(arr)) return new Set();
-      return new Set(arr.map((n) => Math.trunc(Number(n))).filter((n) => Number.isFinite(n) && n > 0));
-    } catch {
-      return new Set();
-    }
-  }
-
-  function saveCheckpoint(mid: number, set: ReadonlySet<number>): void {
-    if (!mid || typeof localStorage === 'undefined') return;
-    try {
-      localStorage.setItem(cloneCheckpointKey(mid), JSON.stringify([...set]));
-    } catch {
-      /* 忽略存储受限环境 */
-    }
-  }
-
-  function saveStagedSource(parsed: ParsedCloneSource, label: string): void {
-    if (typeof localStorage === 'undefined') return;
-    try {
-      localStorage.setItem(
-        CLONE_STAGED_SOURCE_KEY,
-        JSON.stringify({ ...parsed, label })
-      );
-    } catch {
-      /* 忽略存储受限或超限 */
-    }
-  }
-
   function restoreStagedSource(): void {
-    if (typeof localStorage === 'undefined') return;
-    try {
-      const raw = localStorage.getItem(CLONE_STAGED_SOURCE_KEY);
-      if (!raw) return;
-      const saved = JSON.parse(raw) as ParsedCloneSource & { label?: string };
-      if (!saved || !Array.isArray(saved.items) || !saved.items.length) return;
-      applyParsedSource(saved, saved.label || '上次暂存源名单', { persist: false, quiet: true });
-    } catch {
-      /* 忽略损坏暂存 */
-    }
+    const saved = readCloneStagedSource();
+    if (!saved) return;
+    applyParsedSource(saved, saved.label || '上次暂存源名单', { persist: false, quiet: true });
   }
 
   function rebuildPlanFromCache(): void {
@@ -178,7 +145,7 @@ export function useCrossAccount(
     sourceItems.value = parsed.items;
     lastQuotaStopped.value = false;
     rebuildPlanFromCache();
-    if (persist) saveStagedSource(parsed, label);
+    if (persist) saveCloneStagedSource(parsed, label);
     if (!quiet) {
       addLog(`已在内存中就绪源名单「${label}」（${parsed.format}，共 ${parsed.items.length} 位 UP，未写入本地库）`, 'ok');
       notify(`已载入 ${parsed.items.length} 位待对比 UP`, 'ok');
@@ -194,26 +161,14 @@ export function useCrossAccount(
     plan.value = null;
     selectedMids.value = new Set();
     lastQuotaStopped.value = false;
-    if (typeof localStorage !== 'undefined') {
-      try {
-        localStorage.removeItem(CLONE_STAGED_SOURCE_KEY);
-      } catch {
-        /* 忽略 */
-      }
-    }
+    removeCloneStagedSource();
     addLog('已清空跨号迁移暂存源名单');
   }
 
   function clearCheckpoint(): void {
     const mid = targetAccount.value?.mid ?? 0;
     doneSet.value = new Set();
-    if (mid && typeof localStorage !== 'undefined') {
-      try {
-        localStorage.removeItem(cloneCheckpointKey(mid));
-      } catch {
-        /* 忽略 */
-      }
-    }
+    if (mid) removeCloneCheckpoint(mid);
     rebuildPlanFromCache();
     notify('已清空当前目标账号的跨号迁移断点', 'info');
   }
@@ -242,6 +197,27 @@ export function useCrossAccount(
       return true;
     } catch (e) {
       notify((e as Error).message, 'warn');
+      return false;
+    }
+  }
+
+  async function loadFromStoredAccount(uid: number): Promise<boolean> {
+    if (busy.value || loadingDiff.value || capturingSource.value || isOtherBusy()) return false;
+    const target = Math.trunc(Number(uid));
+    if (!target || target <= 0) return false;
+    try {
+      const activeUid = (await host.storage.getActiveAccountScope?.()) ?? 0;
+      const bundle =
+        (await host.storage.getAccountBundle?.(target)) ??
+        (target === activeUid ? await host.storage.exportBundle('stored-account') : null);
+      if (!bundle) {
+        notify('未读取到该账号的本地缓存数据包', 'warn');
+        return false;
+      }
+      const label = `本机账号库：${bundle.account?.uname || target} (${target})`;
+      return loadSourceText(JSON.stringify(bundle), label);
+    } catch (e) {
+      notify(`读取本机账号库失败：${(e as Error).message}`, 'err');
       return false;
     }
   }
@@ -296,7 +272,7 @@ export function useCrossAccount(
       }
       const acc: AccountInfo = { mid: me.mid, uname: me.uname, face: me.face };
       targetAccount.value = acc;
-      doneSet.value = loadCheckpoint(me.mid);
+      doneSet.value = loadCloneCheckpoint(me.mid);
       rebuildPlanFromCache();
       return acc;
     } catch {
@@ -329,7 +305,7 @@ export function useCrossAccount(
         clearDiffCache(false);
       }
       targetAccount.value = { mid: me.mid, uname: me.uname, face: me.face };
-      doneSet.value = loadCheckpoint(me.mid);
+      doneSet.value = loadCloneCheckpoint(me.mid);
 
       addLog(`正在拉取目标账号「${me.uname} (${me.mid})」线上关注与分组…`);
       const collected = await syncFollowingsAdaptive({
@@ -500,7 +476,7 @@ export function useCrossAccount(
           const next = new Set(doneSet.value);
           next.add(mid);
           doneSet.value = next;
-          saveCheckpoint(targetMid, next);
+          saveCloneCheckpoint(targetMid, next);
         },
         onLog: (msg, level) => addLog(msg, level),
       });
@@ -561,6 +537,7 @@ export function useCrossAccount(
     },
     loadSourceText,
     loadFromWorkbenchResults,
+    loadFromStoredAccount,
     pickSourceFile,
     captureOnlineSource,
     clearSource,

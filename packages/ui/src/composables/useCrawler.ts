@@ -1,6 +1,7 @@
 import { computed, reactive, ref } from 'vue';
 import type { AccountInfo, CrawlScope, FetchMode, NormalizedTarget, UpSummary, WorkPlanItem } from '@bilifan/host-contract';
 import {
+  appendDiagLog,
   isRiskCode,
   normalizeAvatarUrl,
   normalizeTarget,
@@ -135,6 +136,9 @@ export function useCrawler(
   function addLog(text: string, level: CrawlLogLine['level'] = 'info'): void {
     const time = new Date().toTimeString().slice(0, 8);
     logs.value = [{ id: ++logSeq, time, level, text }, ...logs.value].slice(0, 120);
+    if (level === 'warn' || level === 'err') {
+      appendDiagLog({ level, scope: 'crawl', message: text });
+    }
   }
 
   const stats = computed(() => {
@@ -394,6 +398,11 @@ export function useCrawler(
     await refreshLocal();
     if (progress.ok + progress.filled > 0) await onDataUpdated?.();
     progress.phase = stopFlag.value ? '已手动停止' : `抓取完成（成功 ${progress.ok + progress.filled}，失败 ${progress.fail}）`;
+    appendDiagLog({
+      level: progress.fail > 0 ? 'warn' : 'ok',
+      scope: 'crawl',
+      message: `${progress.phase}（总数 ${progress.total}）`,
+    });
     notify(progress.phase, progress.fail > 0 ? 'warn' : 'ok');
   }
 

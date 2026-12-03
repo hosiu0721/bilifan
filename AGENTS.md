@@ -44,4 +44,5 @@
 - [docs/decisions-architecture.md](docs/decisions-architecture.md)：D1–D12 架构选型与阶段 M4 定案记录
 - [docs/decisions-m6-upgrade.md](docs/decisions-m6-upgrade.md)：M6 跨端能力与交互升级决策记录
 - [docs/decisions-m7-ux-fixes.md](docs/decisions-m7-ux-fixes.md)：M7 交互修复与稳健性决策记录
+- [docs/decisions-m8-ux-polish.md](docs/decisions-m8-ux-polish.md)：M8 多账号隔离与交互打磨决策记录（D28–D39）
 - [docs/代码审查报告-2026-11-12.md](docs/代码审查报告-2026-11-12.md)：历史审查与回归追踪（只读）

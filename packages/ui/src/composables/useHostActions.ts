@@ -1,6 +1,6 @@
 import { ref, type Ref } from 'vue';
 import type { DiagStep, LegacyStoreInfo, PortableBundle } from '@bilifan/host-contract';
-import { validateBundle } from '@bilifan/core';
+import { appendDiagLog, formatExportFilename, validateBundle } from '@bilifan/core';
 import type { HostEnv } from '../context/host.js';
 
 export interface HostActionDeps {
@@ -39,7 +39,7 @@ export function useHostActions({
     return true;
   }
 
-  async function handleLogin(): Promise<void> {
+  async function handleLogin(opts?: { clearSession?: boolean }): Promise<void> {
     if (!host.platform.login) return;
     if (isBusy()) {
       notify('后台任务正在运行，请先停止后再切换账号', 'warn');
@@ -47,14 +47,16 @@ export function useHostActions({
     }
     loginBusy.value = true;
     try {
-      const res = await host.platform.login();
+      const res = await host.platform.login(opts);
       if (res.loggedIn) {
+        appendDiagLog({ level: 'ok', scope: 'auth', message: `通道登录成功 mid=${res.mid ?? 'unknown'}` });
         await onChannelUpdated();
         notify(res.mid ? `已登录 B 站账号（UID ${res.mid}）` : '已登录 B 站账号', 'ok');
       } else {
         notify('登录窗口已关闭，未检测到新登录态', 'info');
       }
     } catch (e) {
+      appendDiagLog({ level: 'err', scope: 'auth', message: `登录失败: ${(e as Error).message}` });
       notify(`登录失败：${(e as Error).message}`, 'err');
     } finally {
       loginBusy.value = false;
@@ -75,9 +77,11 @@ export function useHostActions({
         return;
       }
       if (await applyBundle(res.bundle, '旧版数据')) {
+        appendDiagLog({ level: 'ok', scope: 'legacy', message: `导入旧版数据成功 (${res.bundle.ups.length} UP)` });
         legacyInfo.value = null;
       }
     } catch (e) {
+      appendDiagLog({ level: 'err', scope: 'legacy', message: `导入旧版数据失败: ${(e as Error).message}` });
       notify(`导入旧版数据失败：${(e as Error).message}`, 'err');
     } finally {
       legacyImporting.value = false;
@@ -91,8 +95,15 @@ export function useHostActions({
     try {
       const r = await host.channel.diag();
       diagSteps.value = r.steps;
+      const failCount = r.steps.filter((s) => !s.ok).length;
+      appendDiagLog({
+        level: failCount ? 'warn' : 'ok',
+        scope: 'diag',
+        message: `链路诊断完成（${r.steps.length - failCount}/${r.steps.length} 正常）`,
+      });
     } catch (e) {
       diagError.value = (e as Error).message;
+      appendDiagLog({ level: 'err', scope: 'diag', message: `链路诊断异常: ${diagError.value}` });
     } finally {
       diagLoading.value = false;
     }
@@ -100,11 +111,19 @@ export function useHostActions({
 
   async function handleExportBundle(): Promise<void> {
     try {
-      const bundle = await host.storage.exportBundle(host.platform.capabilities.host);
-      const filename = `bilifan-data-${new Date().toISOString().slice(0, 10)}.json`;
+      const [bundle, scopeUid] = await Promise.all([
+        host.storage.exportBundle(host.platform.capabilities.host),
+        host.storage.getActiveAccountScope?.() ?? Promise.resolve(0),
+      ]);
+      const uid = Number(bundle.account?.mid) > 0 ? Number(bundle.account!.mid) : Number(scopeUid) || 0;
+      const filename = formatExportFilename('bilifan-data', 'json', { uid });
       const res = await host.platform.saveFile(filename, JSON.stringify(bundle), 'application/json');
-      if (!res.canceled) notify(`已导出 ${bundle.ups.length} 个 UP 的数据包`, 'ok');
+      if (!res.canceled) {
+        appendDiagLog({ level: 'ok', scope: 'export', message: `导出数据包 ${filename} (${bundle.ups.length} UP)` });
+        notify(`已导出 ${bundle.ups.length} 个 UP 的数据包`, 'ok');
+      }
     } catch (e) {
+      appendDiagLog({ level: 'err', scope: 'export', message: `导出数据包失败: ${(e as Error).message}` });
       notify(`导出失败：${(e as Error).message}`, 'err');
     }
   }
@@ -119,6 +138,7 @@ export function useHostActions({
       if (picked.canceled || !picked.text) return;
       await applyBundle(JSON.parse(picked.text), '数据包');
     } catch (e) {
+      appendDiagLog({ level: 'err', scope: 'import', message: `导入数据包失败: ${(e as Error).message}` });
       notify(`导入失败：${(e as Error).message}`, 'err');
     }
   }

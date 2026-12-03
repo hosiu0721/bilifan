@@ -1,7 +1,8 @@
 use crate::db::{ensure_main_window, open_wal_connection, DbState};
 use crate::db_inspect::{
-    file_mtime_ms, inspect_connection, inspect_db_file, read_categories_from_conn,
-    read_categories_from_db_file, CategoryDefRecord,
+    file_mtime_ms, inspect_connection, inspect_db_file, read_bundle_from_conn,
+    read_bundle_from_db_file, read_categories_from_conn, read_categories_from_db_file,
+    AccountRawBundleRecord, CategoryDefRecord,
 };
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -234,6 +235,33 @@ impl DbState {
         Ok(Vec::new())
     }
 
+    pub fn get_account_bundle(&self, uid: u64) -> Result<Option<AccountRawBundleRecord>, String> {
+        if uid == 0 {
+            return Ok(None);
+        }
+        let guard = self.inner.lock().map_err(|_| "数据库锁已损坏".to_string())?;
+        if guard.active_uid == uid {
+            return Ok(guard.conn.as_ref().map(read_bundle_from_conn));
+        }
+
+        let scoped_path = db_file_path(&guard.data_dir, uid);
+        if scoped_path.exists() {
+            return Ok(read_bundle_from_db_file(&scoped_path));
+        }
+
+        let legacy_path = db_file_path(&guard.data_dir, 0);
+        if guard.active_uid == 0 {
+            if let Some(conn) = guard.conn.as_ref() {
+                if inspect_connection(conn).account_mid == Some(uid) {
+                    return Ok(Some(read_bundle_from_conn(conn)));
+                }
+            }
+        } else if inspect_db_file(&legacy_path).and_then(|i| i.account_mid) == Some(uid) {
+            return Ok(read_bundle_from_db_file(&legacy_path));
+        }
+        Ok(None)
+    }
+
     pub fn delete_account(&self, uid: u64) -> Result<(), String> {
         if uid == 0 {
             return Err("非法账号 UID：禁止删除默认库 (uid=0)".to_string());
@@ -309,6 +337,16 @@ pub fn db_get_account_categories(
 ) -> Result<Vec<CategoryDefRecord>, String> {
     ensure_main_window(&webview)?;
     db.get_account_categories(uid)
+}
+
+#[tauri::command]
+pub fn db_get_account_bundle(
+    webview: Webview,
+    db: State<'_, DbState>,
+    uid: u64,
+) -> Result<Option<AccountRawBundleRecord>, String> {
+    ensure_main_window(&webview)?;
+    db.get_account_bundle(uid)
 }
 
 #[tauri::command]
@@ -388,6 +426,9 @@ mod tests {
         assert_eq!(cats_1001.len(), 1);
         assert_eq!(cats_1001[0].name, "游戏");
         assert_eq!(cats_1001[0].keywords, vec!["单机".to_string(), "实况".to_string()]);
+        let bundle_1001 = state.get_account_bundle(1001).expect("read 1001 bundle").expect("some bundle");
+        assert_eq!(bundle_1001.ups.len(), 2);
+        assert_eq!(bundle_1001.categories.len(), 1);
         assert_eq!(state.get_active_scope().unwrap(), 2002);
 
         drop(state);

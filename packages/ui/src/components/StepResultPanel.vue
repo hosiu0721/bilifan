@@ -25,10 +25,20 @@ const emit = defineEmits<{
   batchWriteback: [mids: number[], include: boolean];
   openSpace: [mid: number];
   openVideo: [bvid: string];
-  exportJson: [];
-  exportCsv: [];
+  exportJson: [items?: ClassifyResult[]];
+  exportCsv: [items?: ClassifyResult[]];
   openWriteback: [];
 }>();
+
+const exportMenuOpen = ref(false);
+const exportRange = ref<'all' | 'filtered'>('all');
+
+function triggerExport(kind: 'csv' | 'json'): void {
+  const custom = exportRange.value === 'filtered' ? filtered.value : undefined;
+  if (kind === 'csv') emit('exportCsv', custom);
+  else emit('exportJson', custom);
+  exportMenuOpen.value = false;
+}
 
 const activeGroup = ref('__all__');
 
@@ -158,8 +168,46 @@ const filtered = computed(() => {
             <option value="group">已注销单开一组</option>
             <option value="last">已注销排在最后</option>
           </select>
-          <button type="button" class="bf-btn bf-btn-ghost" @click="emit('exportJson')">导出 JSON</button>
-          <button type="button" class="bf-btn bf-btn-ghost" @click="emit('exportCsv')">导出 CSV</button>
+          <div class="bf-export-wrap">
+            <button
+              type="button"
+              class="bf-btn bf-btn-ghost"
+              :aria-expanded="exportMenuOpen"
+              @click="exportMenuOpen = !exportMenuOpen"
+            >
+              导出结果 ▾
+            </button>
+            <div v-if="exportMenuOpen" class="bf-export-menu" role="menu" aria-label="导出结果选项">
+              <div class="bf-export-range">
+                <label class="bf-check">
+                  <input v-model="exportRange" type="radio" name="bf-res-export-range" value="all" />
+                  全部结果（{{ results.length }}）
+                </label>
+                <label class="bf-check">
+                  <input v-model="exportRange" type="radio" name="bf-res-export-range" value="filtered" />
+                  当前筛选或选中分组（{{ filtered.length }}）
+                </label>
+              </div>
+              <div class="bf-actions-inline">
+                <button
+                  type="button"
+                  class="bf-btn bf-btn-primary bf-btn-xs"
+                  :disabled="(exportRange === 'filtered' ? filtered.length : results.length) === 0"
+                  @click="triggerExport('csv')"
+                >
+                  导出 CSV 表格
+                </button>
+                <button
+                  type="button"
+                  class="bf-btn bf-btn-xs"
+                  :disabled="(exportRange === 'filtered' ? filtered.length : results.length) === 0"
+                  @click="triggerExport('json')"
+                >
+                  导出 JSON 结果
+                </button>
+              </div>
+            </div>
+          </div>
           <button
             type="button"
             class="bf-btn bf-btn-ghost"

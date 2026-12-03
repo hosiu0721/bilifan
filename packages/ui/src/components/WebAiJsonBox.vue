@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import type { CategoryDef, ClassifyResult, UpRecord } from '@bilifan/host-contract';
+import type { CategoryDef, ClassifyResult } from '@bilifan/host-contract';
 import {
-  buildWebAiExportShards,
   buildWebAiPrompt,
   clampWebAiShardSize,
   parseWebAiImportFiles,
@@ -10,6 +9,12 @@ import {
   type WebAiImportInputFile,
 } from '@bilifan/core';
 import { useHost } from '../context/host.js';
+import {
+  buildFallbackUpRecord,
+  buildWebAiShardFiles,
+  exportWebAiShardsViaPlatform,
+  type GeneratedShardItem,
+} from '../composables/webAiExportHelper.js';
 
 const props = defineProps<{
   results: ClassifyResult[];
@@ -31,6 +36,8 @@ const shardSize = ref(80);
 const exporting = ref(false);
 const promptText = ref('');
 const showPromptFallback = ref(false);
+const copyFallbackText = ref('');
+const generatedShards = ref<GeneratedShardItem[]>([]);
 const importedFiles = ref<WebAiImportInputFile[]>([]);
 const pasteText = ref('');
 
@@ -62,60 +69,69 @@ const preview = computed(() => {
   return parseWebAiImportFiles(importedFiles.value, known, allowedNames.value);
 });
 
-function buildFallbackUpRecord(r: ClassifyResult): UpRecord {
-  const vc = r.videoCount ?? 0;
-  return {
-    mid: r.mid,
-    uname: r.uname,
-    face: r.face,
-    sign: '',
-    origTag: 0,
-    special: false,
-    videoCount: vc,
-    status: vc > 0 ? 'ok' : 'empty',
-    fetchedAt: Date.now(),
-    fans: r.fans ?? null,
-    taggedCount: 0,
-    missingTname: false,
-    hasPubdate: false,
-    latestAt: r.latestAt ?? 0,
-    tids: [],
-    videos: [],
-  };
-}
-
-async function handleExportShards(): Promise<void> {
+async function prepareShards(): Promise<{ uid: number; upCount: number; files: GeneratedShardItem[] } | null> {
   if (!scopeTargets.value.length) {
     props.notify('当前导出范围内没有符合条件的 UP', 'warn');
-    return;
+    return null;
   }
   if (!allowedNames.value.length) {
     props.notify('请先设置至少一个有效分类名称', 'warn');
-    return;
+    return null;
   }
-  exporting.value = true;
+  const [stored, acc, scopeUid] = await Promise.all([
+    host.storage.listUpsWithVideos(),
+    host.storage.getAccount(),
+    host.storage.getActiveAccountScope?.() ?? Promise.resolve(0),
+  ]);
+  const uid = Number(acc?.mid) > 0 ? Number(acc!.mid) : Number(scopeUid) || 0;
+  const byMid = new Map(stored.map((u) => [u.mid, u]));
+  const ups = scopeTargets.value.map((r) => byMid.get(r.mid) ?? buildFallbackUpRecord(r));
+  const files = buildWebAiShardFiles({
+    ups,
+    allowedCategories: allowedNames.value,
+    shardSize: shardSize.value,
+    uid,
+  });
+  if (!files.length) {
+    props.notify('没有可导出的 UP 记录', 'warn');
+    return null;
+  }
+  generatedShards.value = files;
+  return { uid, upCount: ups.length, files };
+}
+
+async function handlePreviewShards(): Promise<void> {
+  const built = await prepareShards();
+  if (built) {
+    props.notify(`已生成 ${built.files.length} 个分片，可直接点下方按钮复制到剪贴板`, 'ok');
+  }
+}
+
+async function copyShard(shard: GeneratedShardItem): Promise<void> {
   try {
-    const stored = await host.storage.listUpsWithVideos();
-    const byMid = new Map(stored.map((u) => [u.mid, u]));
-    const ups = scopeTargets.value.map((r) => byMid.get(r.mid) ?? buildFallbackUpRecord(r));
-    const shards = buildWebAiExportShards({
-      ups,
-      allowedCategories: allowedNames.value,
-      shardSize: shardSize.value,
-    });
-    if (!shards.length) {
-      props.notify('没有可导出的 UP 记录', 'warn');
+    if (navigator?.clipboard?.writeText) {
+      await navigator.clipboard.writeText(shard.content);
+      copyFallbackText.value = '';
+      props.notify(`已复制第 ${shard.shardIndex} 片 JSON（共 ${shard.totalShards} 片）`, 'ok');
       return;
     }
-    const day = new Date().toISOString().slice(0, 10);
-    for (const shard of shards) {
-      const name =
-        shards.length === 1
-          ? `bilifan-web-ai-${day}.json`
-          : `bilifan-web-ai-${day}-part${shard.shardIndex}of${shard.totalShards}.json`;
-      await host.platform.saveFile(name, JSON.stringify(shard, null, 2), 'application/json');
+  } catch {
+    /* 降级展示文本框 */
+  }
+  copyFallbackText.value = shard.content;
+  props.notify(`浏览器限制自动剪贴板，请在下方文本框全选复制第 ${shard.shardIndex} 片`, 'info');
+}
+
+async function handleExportShards(): Promise<void> {
+  exporting.value = true;
+  try {
+    const built = await prepareShards();
+    if (!built) return;
+    const { uid, upCount, files } = built;
+    const res = await exportWebAiShardsViaPlatform(host, files, uid);
+    if (!res.canceled) {
+      props.notify(`已导出 ${upCount} 位 UP（共 ${files.length} 个 JSON 分片）`, 'ok');
     }
-    props.notify(`已导出 ${ups.length} 位 UP（共 ${shards.length} 个 JSON 分片）`, 'ok');
   } catch (e) {
     props.notify(`导出分片失败：${(e as Error).message}`, 'err');
   } finally {
@@ -240,6 +256,14 @@ function handleAdopt(): void {
         >
           {{ exporting ? '正在打包…' : '导出待分类 JSON（分片下载）' }}
         </button>
+        <button
+          type="button"
+          class="bf-btn bf-btn-ghost"
+          :disabled="exporting || !scopeTargets.length"
+          @click="handlePreviewShards"
+        >
+          生成分片预览（免存直复）
+        </button>
         <button type="button" class="bf-btn bf-btn-ghost" @click="handleCopyPrompt">
           一键复制大模型 Prompt
         </button>
@@ -251,6 +275,24 @@ function handleAdopt(): void {
         <button v-if="importedFiles.length" type="button" class="bf-btn bf-btn-ghost" @click="clearImported">
           清空已选 ({{ importedFiles.length }})
         </button>
+      </div>
+
+      <div v-if="generatedShards.length" class="bf-webai-copy-shards" role="region" aria-label="分片快捷复制">
+        <span class="bf-muted">分片快捷复制：</span>
+        <button
+          v-for="s in generatedShards"
+          :key="s.shardIndex"
+          type="button"
+          class="bf-btn bf-btn-xs"
+          @click="copyShard(s)"
+        >
+          复制第 {{ s.shardIndex }} 片
+        </button>
+      </div>
+
+      <div v-if="copyFallbackText" class="bf-webai-fallback">
+        <div class="bf-muted">请手动全选复制分片内容：</div>
+        <textarea :value="copyFallbackText" readonly rows="4" class="bf-webai-textarea"></textarea>
       </div>
 
       <div v-if="showPromptFallback" class="bf-webai-fallback">

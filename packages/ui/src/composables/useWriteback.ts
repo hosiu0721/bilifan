@@ -1,6 +1,6 @@
 import { computed, ref } from 'vue';
 import type { BiliRelationTag, ClassifyGroup, ClassifyResult, UndoEntry, UpSummary, WritePlan, WritePlanRow } from '@bilifan/host-contract';
-import { isSpecialUp, UNCLASSIFIED, buildWritePlan, countUndoable, finalize, pruneUndoLog, runUndo, runWriteback, sleep } from '@bilifan/core';
+import { appendDiagLog, isSpecialUp, UNCLASSIFIED, buildWritePlan, countUndoable, finalize, pruneUndoLog, runUndo, runWriteback, sleep } from '@bilifan/core';
 import type { HostEnv } from '../context/host.js';
 
 export interface DrawerMemberItem {
@@ -267,13 +267,16 @@ export function useWriteback(
       }
       await refreshUndoCount();
       if (res.ok) {
+        appendDiagLog({ level: 'ok', scope: 'writeback', message: `写回完成，共移动 ${res.moved} 个 UP` });
         notify(`写回完成，共移动 ${res.moved} 个 UP`, 'ok');
       } else {
         confirmed.value = false;
+        appendDiagLog({ level: 'err', scope: 'writeback', message: `写回中断(${res.moved}): ${res.error?.message ?? ''}` });
         notify(`写回中断（已移动 ${res.moved} 个）：${res.error?.message ?? ''}`, 'err');
       }
     } catch (e) {
       confirmed.value = false;
+      appendDiagLog({ level: 'err', scope: 'writeback', message: `写回异常: ${(e as Error).message}` });
       notify(`写回异常：${(e as Error).message}`, 'err');
     } finally {
       busy.value = null;
@@ -329,8 +332,14 @@ export function useWriteback(
         logLines.value = [...logLines.value, '· 撤销期间存储中的撤销记录已被其他操作更新，跳过裁剪'];
       }
       await refreshUndoCount();
+      appendDiagLog({
+        level: res.ok ? 'ok' : 'warn',
+        scope: 'undo',
+        message: res.ok ? `撤销完成: 移回 ${res.restored} 个 UP` : `撤销中断: ${res.restored}/${res.total}`,
+      });
       notify(res.ok ? `撤销完成：已移回 ${res.restored} 个 UP` : `撤销中断：已移回 ${res.restored}/${res.total}`, res.ok ? 'ok' : 'warn');
     } catch (e) {
+      appendDiagLog({ level: 'err', scope: 'undo', message: `撤销失败: ${(e as Error).message}` });
       notify(`撤销失败：${(e as Error).message}`, 'err');
     } finally {
       busy.value = null;

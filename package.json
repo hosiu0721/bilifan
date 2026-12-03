@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "prepare": "git config core.hooksPath .githooks || true",
+    "prepare": "node tools/check-file-size.mjs --install-hook",
     "typecheck": "pnpm -r run typecheck",
     "test": "pnpm --filter @bilifan/core test && pnpm --filter @bilifan/ui test && pnpm --filter @bilifan/client test && node tools/validate.mjs",
     "build:core": "pnpm --filter @bilifan/core build",

@@ -82,8 +82,24 @@ export function findOversizedFiles(files, { rootDir = process.cwd(), staged = fa
   return oversized;
 }
 
+function installHookSilently(cwd = process.cwd()) {
+  try {
+    if (!existsSync(join(cwd, '.git'))) return;
+    execFileSync('git', ['config', 'core.hooksPath', '.githooks'], {
+      cwd,
+      stdio: 'ignore',
+    });
+  } catch {
+    // 非 Git 仓库或未安装 git 时静默跳过，避免中断包管理器 prepare
+  }
+}
+
 const isCliEntry = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isCliEntry) {
+  if (process.argv.includes('--install-hook')) {
+    installHookSilently();
+    process.exit(0);
+  }
   const staged = getStagedFiles();
   const oversized = findOversizedFiles(staged, { staged: true });
   if (oversized.length > 0) {

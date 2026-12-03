@@ -53,6 +53,7 @@ object BiliSafHelper {
 
     fun createSaveDocumentIntent(filename: String): Intent {
         val mime = when {
+            filename.endsWith(".zip", ignoreCase = true) -> "application/zip"
             filename.endsWith(".csv", ignoreCase = true) -> "text/csv"
             filename.endsWith(".json", ignoreCase = true) -> "application/json"
             else -> "text/plain"
@@ -73,8 +74,12 @@ object BiliSafHelper {
     }
 
     fun writeTextToUri(activity: Activity, uri: Uri, content: String) {
+        writeBytesToUri(activity, uri, content.toByteArray(StandardCharsets.UTF_8))
+    }
+
+    fun writeBytesToUri(activity: Activity, uri: Uri, bytes: ByteArray) {
         activity.contentResolver.openOutputStream(uri)?.use { out ->
-            out.write(content.toByteArray(StandardCharsets.UTF_8))
+            out.write(bytes)
             out.flush()
         } ?: throw IllegalStateException("无法打开目标文件输出流")
     }

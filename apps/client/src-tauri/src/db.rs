@@ -1,13 +1,20 @@
+use crate::db_accounts::{db_file_path, read_active_scope};
 use rusqlite::types::Value as SqlVal;
 use rusqlite::{params_from_iter, Connection, TransactionBehavior};
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::{State, Webview};
 
+pub(crate) struct DbInner {
+    pub(crate) data_dir: PathBuf,
+    pub(crate) active_uid: u64,
+    pub(crate) conn: Option<Connection>,
+}
+
 pub struct DbState {
-    conn: Mutex<Connection>,
+    pub(crate) inner: Mutex<DbInner>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -49,27 +56,53 @@ fn sql_to_json(v: rusqlite::types::ValueRef<'_>) -> Value {
     }
 }
 
+pub(crate) fn open_wal_connection(path: &Path) -> Result<Connection, String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建数据库目录失败: {e}"))?;
+    }
+    let conn = Connection::open(path).map_err(|e| format!("打开 SQLite 失败: {e}"))?;
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA busy_timeout = 5000;",
+    )
+    .map_err(|e| format!("初始化 SQLite WAL 失败: {e}"))?;
+    Ok(conn)
+}
+
 impl DbState {
-    pub fn open(path: &Path) -> Result<Self, String> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("创建数据库目录失败: {e}"))?;
-        }
-        let conn = Connection::open(path).map_err(|e| format!("打开 SQLite 失败: {e}"))?;
-        conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
-             PRAGMA busy_timeout = 5000;",
-        )
-        .map_err(|e| format!("初始化 SQLite WAL 失败: {e}"))?;
+    pub fn open(base_db_path: &Path) -> Result<Self, String> {
+        let data_dir = base_db_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        std::fs::create_dir_all(&data_dir).map_err(|e| format!("创建数据库目录失败: {e}"))?;
+
+        let active_uid = read_active_scope(&data_dir);
+        let initial_path = if active_uid > 0 {
+            db_file_path(&data_dir, active_uid)
+        } else {
+            base_db_path.to_path_buf()
+        };
+        let conn = open_wal_connection(&initial_path)?;
         Ok(Self {
-            conn: Mutex::new(conn),
+            inner: Mutex::new(DbInner {
+                data_dir,
+                active_uid,
+                conn: Some(conn),
+            }),
         })
     }
 
     pub fn select(&self, sql: &str, params: &[Value]) -> Result<Vec<Value>, String> {
-        let conn = self.conn.lock().map_err(|_| "数据库锁已损坏".to_string())?;
-        let mut stmt = conn.prepare(sql).map_err(|e| format!("SQL 预处理失败: {e}"))?;
+        let guard = self.inner.lock().map_err(|_| "数据库锁已损坏".to_string())?;
+        let conn = guard
+            .conn
+            .as_ref()
+            .ok_or_else(|| "数据库连接未就绪".to_string())?;
+        let mut stmt = conn
+            .prepare(sql)
+            .map_err(|e| format!("SQL 预处理失败: {e}"))?;
         // M3-4：基于 sqlite3_stmt_readonly 强校验，拦截写型 PRAGMA / INSERT RETURNING / DELETE 等一切写操作
         if !stmt.readonly() {
             return Err("sql_select 仅允许只读语句".to_string());
@@ -102,7 +135,11 @@ impl DbState {
         if statements.is_empty() {
             return Ok(());
         }
-        let mut conn = self.conn.lock().map_err(|_| "数据库锁已损坏".to_string())?;
+        let mut guard = self.inner.lock().map_err(|_| "数据库锁已损坏".to_string())?;
+        let conn = guard
+            .conn
+            .as_mut()
+            .ok_or_else(|| "数据库连接未就绪".to_string())?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| format!("开启 Immediate 事务失败: {e}"))?;
@@ -117,8 +154,10 @@ impl DbState {
 
     #[allow(dead_code)]
     pub fn checkpoint(&self) {
-        if let Ok(conn) = self.conn.lock() {
-            let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+        if let Ok(guard) = self.inner.lock() {
+            if let Some(conn) = guard.conn.as_ref() {
+                let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+            }
         }
     }
 }
@@ -219,7 +258,6 @@ mod tests {
         assert!(state.select("PRAGMA user_version = 9", &[]).is_err());
         assert!(state.select("PRAGMA journal_mode = DELETE", &[]).is_err());
 
-        // 纯只读 SELECT（含表值 pragma_* 只读函数）正常放行
         let mode = state
             .select("SELECT journal_mode FROM pragma_journal_mode", &[])
             .expect("readonly pragma_journal_mode");

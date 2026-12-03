@@ -7,6 +7,7 @@ import type {
   PortableBundle,
   RawFollowing,
   SaveUpVideosPayload,
+  StoredAccountEntry,
   TidStat,
   UndoEntry,
   UpRecord,
@@ -45,4 +46,8 @@ export interface StoragePort {
   exportBundle(source: string): Promise<PortableBundle>;
   importBundle(bundle: PortableBundle, mode: 'merge' | 'replace'): Promise<MergeStats>;
   clearAll(): Promise<void>;
+  getActiveAccountScope?(): Promise<number>;
+  switchAccountScope?(uid: number): Promise<void>;
+  listStoredAccounts?(): Promise<StoredAccountEntry[]>;
+  deleteStoredAccount?(uid: number): Promise<void>;
 }

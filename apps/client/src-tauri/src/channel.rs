@@ -10,7 +10,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::webview::PageLoadEvent;
-use tauri::{AppHandle, Manager, State, Webview, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, Manager, State, Webview, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent,
+};
 use tokio::sync::oneshot;
 use url::Url;
 use uuid::Uuid;
@@ -319,35 +322,90 @@ pub async fn channel_close(
     Ok(())
 }
 
+fn clear_bilibili_cookies(win: &WebviewWindow) {
+    let is_bili_domain = |domain: &str| {
+        let d = domain.trim_start_matches('.').to_ascii_lowercase();
+        d == "bilibili.com"
+            || d.ends_with(".bilibili.com")
+            || d == "biligame.com"
+            || d.ends_with(".biligame.com")
+    };
+
+    if let Ok(all_cookies) = win.cookies() {
+        for c in all_cookies {
+            if c.domain().map(is_bili_domain).unwrap_or(false) {
+                let _ = win.delete_cookie(c);
+            }
+        }
+    }
+
+    for raw in [
+        "https://www.bilibili.com/",
+        "https://passport.bilibili.com/",
+        "https://space.bilibili.com/",
+        "https://api.bilibili.com/",
+    ] {
+        if let Ok(u) = Url::parse(raw) {
+            if let Ok(cookies) = win.cookies_for_url(u) {
+                for c in cookies {
+                    let _ = win.delete_cookie(c);
+                }
+            }
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn open_bili_login(
     webview: Webview,
     app: AppHandle,
     state: State<'_, ChannelState>,
+    clear_session: Option<bool>,
 ) -> Result<LoginResult, String> {
     ensure_main_window(&webview)?;
+    let clear = clear_session.unwrap_or(false);
+
     if let Some(existing) = app.get_webview_window(LOGIN_LABEL) {
-        let _ = existing.unminimize();
-        let _ = existing.show();
-        let _ = existing.set_focus();
-        return Ok(LoginResult {
-            logged_in: false,
-            mid: None,
-        });
+        if !clear {
+            let _ = existing.unminimize();
+            let _ = existing.show();
+            let _ = existing.set_focus();
+            return Ok(LoginResult {
+                logged_in: false,
+                mid: None,
+            });
+        }
+        let _ = existing.destroy();
+        tokio::time::sleep(Duration::from_millis(80)).await;
     }
 
-    // M3-5：优先从已有通道读取基准 mid，避免建窗 0ms Cookie 尚未加载时误判成 0
-    let pre_mid = app
-        .get_webview_window(CHANNEL_LABEL)
-        .and_then(|ch| read_dede_user_id(&ch))
-        .unwrap_or(0);
+    if clear {
+        let _life = state.lifecycle_lock.lock().await;
+        destroy_channel_window_locked(&app, &state);
+    }
+
+    // M3-5 / M8 #6：clear_session 时强制基准为 0，否则优先从已有通道读取基准 mid
+    let pre_mid = if clear {
+        0
+    } else {
+        app.get_webview_window(CHANNEL_LABEL)
+            .and_then(|ch| read_dede_user_id(&ch))
+            .unwrap_or(0)
+    };
 
     let page_loaded = Arc::new(AtomicBool::new(false));
     let loaded_flag = page_loaded.clone();
+    let login_closed = Arc::new(AtomicBool::new(false));
 
     let login_url =
         Url::parse("https://passport.bilibili.com/login").map_err(|e| e.to_string())?;
-    let win = WebviewWindowBuilder::new(&app, LOGIN_LABEL, WebviewUrl::External(login_url))
+    let boot_url = if clear {
+        Url::parse("https://passport.bilibili.com/robots.txt").map_err(|e| e.to_string())?
+    } else {
+        login_url.clone()
+    };
+
+    let win = WebviewWindowBuilder::new(&app, LOGIN_LABEL, WebviewUrl::External(boot_url))
         .title("登录 B 站账号（登录成功后自动关闭）")
         .inner_size(1020.0, 740.0)
         .center()
@@ -360,20 +418,67 @@ pub async fn open_bili_login(
         .build()
         .map_err(|e| format!("打开登录窗口失败: {e}"))?;
 
+    // M8 #7：监听登录窗关闭/销毁事件，第一时间置位停止轮询，严禁向销毁中的 WebView2 查询 Cookie
+    let closed_for_evt = login_closed.clone();
+    win.on_window_event(move |event| {
+        if matches!(
+            event,
+            WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
+        ) {
+            closed_for_evt.store(true, Ordering::SeqCst);
+        }
+    });
+
+    if clear && !login_closed.load(Ordering::SeqCst) {
+        // 等待极简同源引导页完成初始化后擦除 B 站域 Cookie 与 passport 会话缓存，再正式打开登录页（不触碰主窗口 localStorage）
+        for _ in 0..10 {
+            if login_closed.load(Ordering::SeqCst) || page_loaded.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if !login_closed.load(Ordering::SeqCst) {
+            clear_bilibili_cookies(&win);
+            let _ = win.eval("try { localStorage.clear(); sessionStorage.clear(); } catch {}");
+            page_loaded.store(false, Ordering::SeqCst);
+            let _ = win.navigate(login_url);
+        }
+    }
+
     // 等待登录页首次加载稳定（上限 3s）再采样基准 initial_mid
     for _ in 0..15 {
-        if page_loaded.load(Ordering::SeqCst) || app.get_webview_window(LOGIN_LABEL).is_none() {
+        if login_closed.load(Ordering::SeqCst)
+            || page_loaded.load(Ordering::SeqCst)
+            || app.get_webview_window(LOGIN_LABEL).is_none()
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
 
-    let initial_mid = if pre_mid > 0 {
+    if login_closed.load(Ordering::SeqCst) {
+        return Ok(LoginResult {
+            logged_in: false,
+            mid: None,
+        });
+    }
+
+    let initial_mid = if clear {
+        0
+    } else if pre_mid > 0 {
         pre_mid
-    } else {
+    } else if !login_closed.load(Ordering::SeqCst) {
         app.get_webview_window(LOGIN_LABEL)
-            .and_then(|w| read_dede_user_id(&w))
-            .unwrap_or_else(|| read_dede_user_id(&win).unwrap_or(0))
+            .and_then(|w| {
+                if login_closed.load(Ordering::SeqCst) {
+                    None
+                } else {
+                    read_dede_user_id(&w)
+                }
+            })
+            .unwrap_or(0)
+    } else {
+        0
     };
 
     let mut current_mid = initial_mid;
@@ -382,16 +487,26 @@ pub async fn open_bili_login(
 
     // 轮询登录态变化，最长 5 分钟；窗口被用户关闭即结束
     for _ in 0..600 {
+        if login_closed.load(Ordering::SeqCst) {
+            break;
+        }
         tokio::time::sleep(Duration::from_millis(500)).await;
+        if login_closed.load(Ordering::SeqCst) {
+            break;
+        }
         let Some(cur_win) = app.get_webview_window(LOGIN_LABEL) else {
             break;
         };
+        if login_closed.load(Ordering::SeqCst) {
+            break;
+        }
         current_mid = read_dede_user_id(&cur_win).unwrap_or(0);
         if initial_mid > 0 && current_mid == 0 {
             saw_logout = true;
         }
         if evaluate_login_transition(initial_mid, current_mid, saw_logout) {
             logged_in = true;
+            login_closed.store(true, Ordering::SeqCst);
             let _ = cur_win.close();
             break;
         }

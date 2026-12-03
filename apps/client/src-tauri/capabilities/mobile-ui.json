@@ -8,15 +8,22 @@
     "core:default",
     "allow-sql-select",
     "allow-sql-batch",
+    "allow-db-get-active-scope",
+    "allow-db-switch-scope",
+    "allow-db-list-accounts",
+    "allow-db-delete-account",
     "allow-channel-call",
     "allow-channel-reset",
     "allow-channel-switch",
     "allow-channel-close",
     "allow-open-bili-login",
     "allow-set-busy-state",
+    "allow-set-close-preference",
+    "allow-perform-close-action",
     "allow-set-keep-awake",
     "allow-open-external-url",
     "allow-save-text-file",
+    "allow-save-binary-file",
     "allow-open-json-file"
   ]
 }

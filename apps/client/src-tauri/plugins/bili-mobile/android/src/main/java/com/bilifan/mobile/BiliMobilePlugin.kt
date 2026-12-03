@@ -2,6 +2,7 @@ package com.bilifan.mobile
 
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.util.Base64
 import androidx.activity.result.ActivityResult
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
@@ -31,6 +32,11 @@ class DispatchOnceArgs {
 }
 
 @InvokeArg
+class OpenLoginArgs {
+    var clearSession: Boolean = false
+}
+
+@InvokeArg
 class KeepAwakeArgs {
     var enabled: Boolean = false
 }
@@ -39,6 +45,12 @@ class KeepAwakeArgs {
 class SaveTextFileArgs {
     var filename: String = "bilifan-export.json"
     var content: String = ""
+}
+
+@InvokeArg
+class SaveBinaryFileArgs {
+    var filename: String = "bilifan-export.zip"
+    var dataBase64: String = ""
 }
 
 @InvokeArg
@@ -51,6 +63,7 @@ class BiliMobilePlugin(private val activity: Activity) : Plugin(activity) {
     private val worker = Executors.newCachedThreadPool()
     private val channel = BiliChannelWebView(activity)
     private val pendingSaveContent = AtomicReference<String?>(null)
+    private val pendingSaveBytes = AtomicReference<ByteArray?>(null)
     private val filePickerBusy = AtomicBoolean(false)
 
     @Command
@@ -104,15 +117,23 @@ class BiliMobilePlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun openLogin(invoke: Invoke) {
-        // M4-2：不在此处异步触发 channel.close()，统一交由 Rust channel_android.rs 在 lifecycle_lock 下同步关闭
-        BiliLoginDialog.show(activity) { outcome ->
-            val ret = JSObject()
-                .put("loggedIn", outcome.loggedIn)
-                .put("shouldResetChannel", outcome.shouldResetChannel)
-            if (outcome.mid != null) {
-                ret.put("mid", outcome.mid)
+        val args = invoke.parseArgs(OpenLoginArgs::class.java)
+        worker.execute {
+            if (args.clearSession) {
+                try {
+                    channel.close()
+                } catch (_: Throwable) {
+                }
             }
-            invoke.resolve(ret)
+            BiliLoginDialog.show(activity, args.clearSession) { outcome ->
+                val ret = JSObject()
+                    .put("loggedIn", outcome.loggedIn)
+                    .put("shouldResetChannel", outcome.shouldResetChannel)
+                if (outcome.mid != null) {
+                    ret.put("mid", outcome.mid)
+                }
+                invoke.resolve(ret)
+            }
         }
     }
 
@@ -177,6 +198,53 @@ class BiliMobilePlugin(private val activity: Activity) : Plugin(activity) {
                 invoke.resolve(JSObject().put("canceled", false).put("path", uri.toString()))
             } catch (t: Throwable) {
                 invoke.reject(t.message ?: "写入文件失败")
+            }
+        }
+    }
+
+    @Command
+    fun saveBinaryFile(invoke: Invoke) {
+        val args = invoke.parseArgs(SaveBinaryFileArgs::class.java)
+        val decoded = try {
+            Base64.decode(args.dataBase64, Base64.DEFAULT)
+        } catch (t: Throwable) {
+            invoke.reject("二进制数据 Base64 解码失败: ${t.message}")
+            return
+        }
+        if (!filePickerBusy.compareAndSet(false, true)) {
+            invoke.reject("已有文件选择器正在运行，请先完成当前操作")
+            return
+        }
+        pendingSaveBytes.set(decoded)
+        val intent = BiliSafHelper.createSaveDocumentIntent(args.filename)
+        try {
+            startActivityForResult(invoke, intent, "onSaveBinaryResult")
+        } catch (_: ActivityNotFoundException) {
+            pendingSaveBytes.set(null)
+            filePickerBusy.set(false)
+            invoke.reject("当前系统未提供文件保存选择器")
+        } catch (t: Throwable) {
+            pendingSaveBytes.set(null)
+            filePickerBusy.set(false)
+            invoke.reject(t.message ?: "打开系统文件保存选择器失败")
+        }
+    }
+
+    @ActivityCallback
+    fun onSaveBinaryResult(invoke: Invoke, result: ActivityResult) {
+        val bytes = pendingSaveBytes.getAndSet(null)
+        filePickerBusy.set(false)
+        val uri = if (result.resultCode == Activity.RESULT_OK) result.data?.data else null
+        if (uri == null || bytes == null) {
+            invoke.resolve(JSObject().put("canceled", true))
+            return
+        }
+        worker.execute {
+            try {
+                BiliSafHelper.writeBytesToUri(activity, uri, bytes)
+                invoke.resolve(JSObject().put("canceled", false).put("path", uri.toString()))
+            } catch (t: Throwable) {
+                invoke.reject(t.message ?: "写入二进制文件失败")
             }
         }
     }

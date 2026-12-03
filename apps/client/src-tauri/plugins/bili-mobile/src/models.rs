@@ -24,6 +24,12 @@ pub struct MobileEnvelopeResponse {
     pub payload: Value,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MobileLoginPayload {
+    pub clear_session: bool,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MobileLoginResponse {
@@ -43,6 +49,13 @@ pub struct MobileKeepAwakePayload {
 pub struct MobileSaveFilePayload {
     pub filename: String,
     pub content: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MobileSaveBinaryPayload {
+    pub filename: String,
+    pub data_base64: String,
 }
 
 #[derive(Debug, Deserialize)]

@@ -282,3 +282,20 @@ export interface GroupSnapshot {
   groups: BiliRelationTag[];
   members: GroupSnapshotMember[];
 }
+
+export interface StoredAccountEntry {
+  mid: number;
+  uname: string;
+  face: string;
+  upCount: number;
+  updatedAt: number;
+}
+
+export type ClosePreference = 'ask' | 'minimize' | 'quit';
+
+export interface CloseRequestPayload {
+  busy: boolean;
+  busyLabel: string;
+  hasTray: boolean;
+  closePref: ClosePreference;
+}

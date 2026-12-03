@@ -6,6 +6,7 @@ mod channel;
 
 mod channel_policy;
 mod db;
+mod db_accounts;
 mod legacy;
 mod platform;
 
@@ -14,7 +15,7 @@ mod tray;
 #[cfg(target_os = "android")]
 mod tray {
     use crate::db::ensure_main_window;
-    use tauri::Webview;
+    use tauri::{AppHandle, Webview};
 
     #[derive(Default)]
     pub struct TrayRuntime;
@@ -26,6 +27,25 @@ mod tray {
         _label: Option<String>,
     ) -> Result<(), String> {
         ensure_main_window(&webview)?;
+        Ok(())
+    }
+
+    #[tauri::command]
+    pub fn set_close_preference(webview: Webview, _pref: String) -> Result<(), String> {
+        ensure_main_window(&webview)?;
+        Ok(())
+    }
+
+    #[tauri::command]
+    pub fn perform_close_action(
+        webview: Webview,
+        app: AppHandle,
+        action: String,
+    ) -> Result<(), String> {
+        ensure_main_window(&webview)?;
+        if action.trim() == "quit" {
+            app.exit(0);
+        }
         Ok(())
     }
 }
@@ -90,6 +110,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             db::sql_select,
             db::sql_batch,
+            db_accounts::db_get_active_scope,
+            db_accounts::db_switch_scope,
+            db_accounts::db_list_accounts,
+            db_accounts::db_delete_account,
             channel::channel_call,
             channel::channel_reset,
             channel::channel_switch,
@@ -97,9 +121,13 @@ pub fn run() {
             channel::bf_channel_reply,
             channel::open_bili_login,
             tray::set_busy_state,
+            tray::set_close_preference,
+            tray::perform_close_action,
             platform::set_keep_awake,
             platform::open_external_url,
             platform::save_text_file,
+            platform::save_binary_file,
+            platform::save_batch_files,
             platform::open_json_file,
             legacy::detect_legacy_store,
             legacy::load_legacy_bundle,

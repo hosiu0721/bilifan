@@ -170,10 +170,17 @@ pub async fn open_bili_login(
     webview: Webview,
     app: AppHandle,
     state: State<'_, ChannelState>,
+    clear_session: Option<bool>,
 ) -> Result<LoginResult, String> {
     ensure_main_window(&webview)?;
+    let clear = clear_session.unwrap_or(false);
+    if clear {
+        let _life = state.lifecycle_lock.lock().await;
+        let _ = close_mobile_channel_locked(&app).await;
+    }
+
     let app_clone = app.clone();
-    let res = tauri::async_runtime::spawn_blocking(move || app_clone.bili_mobile().open_login())
+    let res = tauri::async_runtime::spawn_blocking(move || app_clone.bili_mobile().open_login(clear))
         .await
         .map_err(|e| format!("登录任务中断: {e}"))??;
 

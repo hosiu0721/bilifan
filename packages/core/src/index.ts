@@ -20,4 +20,6 @@ export * from './llm-assist.js';
 export * from './web-llm-json.js';
 export * from './cross-account-source.js';
 export * from './cross-account.js';
+export * from './export-utils.js';
+export * from './diag-logger.js';
 export * from './inpage-runtime.js';

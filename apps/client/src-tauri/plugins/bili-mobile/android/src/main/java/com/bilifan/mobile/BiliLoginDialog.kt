@@ -20,7 +20,7 @@ data class MobileLoginOutcome(
 
 /**
  * 扫码/账号登录模态 Dialog：
- * 与隐藏通道共享 CookieManager，完整对齐 M3-5 五种边界状态并在变更后立即 flush() 落盘。
+ * 与隐藏通道共享 CookieManager，支持 clearSession 切号清会话并以 initialMid = 0L 重新认证。
  */
 object BiliLoginDialog {
     private val openFlag = AtomicBoolean(false)
@@ -31,7 +31,11 @@ object BiliLoginDialog {
         return currentMid != initialMid || sawLogout
     }
 
-    fun show(activity: Activity, onComplete: (MobileLoginOutcome) -> Unit) {
+    fun show(
+        activity: Activity,
+        clearSession: Boolean = false,
+        onComplete: (MobileLoginOutcome) -> Unit
+    ) {
         if (!openFlag.compareAndSet(false, true)) {
             onComplete(MobileLoginOutcome(loggedIn = false, mid = null, shouldResetChannel = false))
             return
@@ -42,7 +46,11 @@ object BiliLoginDialog {
             try {
                 val cm = CookieManager.getInstance()
                 cm.setAcceptCookie(true)
-                val initialMid = readDedeUserId()
+                if (clearSession) {
+                    cm.removeAllCookies(null)
+                    cm.flush()
+                }
+                val initialMid = if (clearSession) 0L else readDedeUserId()
                 var currentMid = initialMid
                 var sawLogout = false
                 var finished = false
@@ -117,7 +125,6 @@ object BiliLoginDialog {
                 dialog.setCancelable(true)
                 dialog.setOnDismissListener {
                     if (!finished) {
-                        // M4-4：关窗时实时复读一次最新 Cookie，消除 500ms 轮询间隙关窗导致的误判
                         val latestMid = readDedeUserId()
                         currentMid = latestMid
                         if (initialMid > 0L && latestMid == 0L) {
@@ -133,7 +140,7 @@ object BiliLoginDialog {
                                 )
                             )
                         } else {
-                            val shouldReset = sawLogout && latestMid == 0L
+                            val shouldReset = clearSession || (sawLogout && latestMid == 0L)
                             if (shouldReset) cm.flush()
                             finishOnce(
                                 MobileLoginOutcome(
@@ -151,7 +158,7 @@ object BiliLoginDialog {
                 handler.postDelayed(pollRunnable, 1000L)
             } catch (_: Throwable) {
                 openFlag.set(false)
-                onComplete(MobileLoginOutcome(loggedIn = false, mid = null, shouldResetChannel = false))
+                onComplete(MobileLoginOutcome(loggedIn = false, mid = null, shouldResetChannel = clearSession))
             }
         }
     }

@@ -1,4 +1,4 @@
-import Dexie, { type Table } from 'dexie';
+import Dexie from 'dexie';
 import type {
   AccountInfo,
   CategoryDef,
@@ -9,6 +9,7 @@ import type {
   RawFollowing,
   SaveUpVideosPayload,
   StoragePort,
+  StoredAccountEntry,
   TidStat,
   UndoEntry,
   UpRecord,
@@ -27,46 +28,25 @@ import {
   shouldSkipEmptyVideoOverwrite,
   summarizeVideos,
 } from '@bilifan/core';
+import {
+  addStoredUidToLocal,
+  BilifanDexieDb,
+  clearLegacyIfMatchingUid,
+  collectDexieStoredAccounts,
+  maybeMigrateLegacyDexieDb,
+  normalizeScopeUid,
+  readActiveUidFromLocal,
+  readStoredUidsFromLocal,
+  removeStoredUidFromLocal,
+  resolveDexieDbName,
+  writeActiveUidToLocal,
+  type AssignmentRow,
+  type UpVideosRow,
+} from './dexie-accounts.js';
 
-interface MetaRow {
-  key: string;
-  value: unknown;
-}
-
-interface UpVideosRow {
-  mid: number;
-  videos: VideoItem[];
-  updatedAt: number;
-}
-
-interface AssignmentRow {
-  mid: string;
-  categories: string[];
-}
-
-class BilifanDexieDb extends Dexie {
-  meta!: Table<MetaRow, string>;
-  ups!: Table<UpSummary, number>;
-  upVideos!: Table<UpVideosRow, number>;
-  categories!: Table<CategoryDef & { idx?: number }, number>;
-  assignments!: Table<AssignmentRow, string>;
-  undoLogs!: Table<UndoEntry & { idx?: number }, number>;
-
-  constructor(name = 'bilifan-v2') {
-    super(name);
-    this.version(1).stores({
-      meta: 'key',
-      ups: 'mid, status, fetchedAt, removed',
-      upVideos: 'mid, updatedAt',
-      categories: '++idx, name',
-      assignments: 'mid',
-      undoLogs: '++idx, fid',
-    });
-  }
-}
-
-export function createDexieStorage(dbName = 'bilifan-v2'): StoragePort {
-  const db = new BilifanDexieDb(dbName);
+export function createDexieStorage(baseName = 'bilifan-v2'): StoragePort {
+  let activeUid = baseName === 'bilifan-v2' ? readActiveUidFromLocal() : 0;
+  let db = new BilifanDexieDb(resolveDexieDbName(baseName, activeUid));
 
   const getMeta = async <T>(key: string): Promise<T | null> => {
     const row = await db.meta.get(key);
@@ -82,9 +62,68 @@ export function createDexieStorage(dbName = 'bilifan-v2'): StoragePort {
       const acc = await getMeta<AccountInfo>('account');
       return acc ? { ...acc, face: normalizeAvatarUrl(acc.face) } : null;
     },
-    setAccount: (acc) =>
-      setMeta('account', acc ? { ...acc, face: normalizeAvatarUrl(acc.face) } : null),
+    setAccount: async (acc) => {
+      const normalized = acc ? { ...acc, face: normalizeAvatarUrl(acc.face) } : null;
+      await setMeta('account', normalized);
+      if (normalized && normalizeScopeUid(normalized.mid) > 0 && activeUid > 0) {
+        addStoredUidToLocal(activeUid);
+      }
+    },
     getFollowingsMeta: () => getMeta<FollowingsMeta>('followingsMeta'),
+
+    async getActiveAccountScope(): Promise<number> {
+      return activeUid;
+    },
+
+    async switchAccountScope(uid: number): Promise<void> {
+      const nextUid = normalizeScopeUid(uid);
+      if (nextUid === activeUid) {
+        writeActiveUidToLocal(nextUid);
+        if (nextUid > 0) addStoredUidToLocal(nextUid);
+        return;
+      }
+
+      const existingUids = readStoredUidsFromLocal().filter((u) => u !== nextUid);
+      db.close();
+      const nextDb = new BilifanDexieDb(resolveDexieDbName(baseName, nextUid));
+      if (nextUid > 0) {
+        await maybeMigrateLegacyDexieDb(baseName, nextUid, nextDb, existingUids.length > 0);
+      }
+      db = nextDb;
+      activeUid = nextUid;
+      writeActiveUidToLocal(nextUid);
+      if (nextUid > 0) {
+        addStoredUidToLocal(nextUid);
+      }
+    },
+
+    async listStoredAccounts(): Promise<StoredAccountEntry[]> {
+      return collectDexieStoredAccounts(baseName, activeUid, db);
+    },
+
+    async deleteStoredAccount(uid: number): Promise<void> {
+      const targetUid = normalizeScopeUid(uid);
+      if (targetUid <= 0) {
+        throw new Error('非法账号 UID：禁止删除默认库 (uid=0)');
+      }
+      const remaining = removeStoredUidFromLocal(targetUid);
+      const targetDbName = resolveDexieDbName(baseName, targetUid);
+
+      if (activeUid === targetUid) {
+        const nextUid = remaining[0] ?? 0;
+        db.close();
+        await Dexie.delete(targetDbName);
+        await clearLegacyIfMatchingUid(baseName, targetUid);
+        db = new BilifanDexieDb(resolveDexieDbName(baseName, nextUid));
+        activeUid = nextUid;
+        writeActiveUidToLocal(nextUid);
+      } else {
+        await Dexie.delete(targetDbName);
+        if (activeUid !== 0) {
+          await clearLegacyIfMatchingUid(baseName, targetUid);
+        }
+      }
+    },
 
     async syncFollowings(meta: FollowingsMeta, list: RawFollowing[]): Promise<void> {
       const seen = new Set<number>();
@@ -292,42 +331,43 @@ export function createDexieStorage(dbName = 'bilifan-v2'): StoragePort {
           if (mode === 'replace') {
             await Promise.all([db.ups.clear(), db.upVideos.clear(), db.undoLogs.clear()]);
           }
-        if (data.followings) {
-          await db.meta.put({
-            key: 'followingsMeta',
-            value: {
-              total: data.followings.total ?? 0,
-              pages: data.followings.pages ?? 0,
-              ts: data.followings.ts ?? Date.now(),
-              ...(data.followings.truncated ? { truncated: true } : {}),
-              ...(data.followings.warning ? { warning: data.followings.warning } : {}),
-            },
-          });
-        }
-        const upsToPut: UpSummary[] = [];
-        const vidsToPut: UpVideosRow[] = [];
-        for (const rec of Object.values(data.ups)) {
-          const videos = Array.isArray(rec.videos) ? (rec.videos as VideoItem[]) : [];
-          const sum = summarizeVideos(videos);
-          const { videos: _drop, ...rest } = rec;
-          upsToPut.push({ ...(rest as unknown as UpSummary), ...sum });
-          vidsToPut.push({ mid: Number(rec.mid), videos, updatedAt: Date.now() });
-        }
-        if (upsToPut.length) await db.ups.bulkPut(upsToPut);
-        if (vidsToPut.length) await db.upVideos.bulkPut(vidsToPut);
+          if (data.followings) {
+            await db.meta.put({
+              key: 'followingsMeta',
+              value: {
+                total: data.followings.total ?? 0,
+                pages: data.followings.pages ?? 0,
+                ts: data.followings.ts ?? Date.now(),
+                ...(data.followings.truncated ? { truncated: true } : {}),
+                ...(data.followings.warning ? { warning: data.followings.warning } : {}),
+              },
+            });
+          }
+          const upsToPut: UpSummary[] = [];
+          const vidsToPut: UpVideosRow[] = [];
+          for (const rec of Object.values(data.ups)) {
+            const videos = Array.isArray(rec.videos) ? (rec.videos as VideoItem[]) : [];
+            const sum = summarizeVideos(videos);
+            const { videos: _drop, ...rest } = rec;
+            upsToPut.push({ ...(rest as unknown as UpSummary), ...sum });
+            vidsToPut.push({ mid: Number(rec.mid), videos, updatedAt: Date.now() });
+          }
+          if (upsToPut.length) await db.ups.bulkPut(upsToPut);
+          if (vidsToPut.length) await db.upVideos.bulkPut(vidsToPut);
 
-        await db.categories.clear();
-        if (data.categories.length) {
-          await db.categories.bulkAdd(data.categories.map((c) => ({ name: c.name, keywords: [...c.keywords] })));
-        }
+          await db.categories.clear();
+          if (data.categories.length) {
+            await db.categories.bulkAdd(data.categories.map((c) => ({ name: c.name, keywords: [...c.keywords] })));
+          }
 
-        await db.assignments.clear();
-        const assignRows: AssignmentRow[] = Object.entries(data.assignments).map(([mid, v]) => ({
-          mid,
-          categories: Array.isArray(v) ? v : [v],
-        }));
-        if (assignRows.length) await db.assignments.bulkPut(assignRows);
-      });
+          await db.assignments.clear();
+          const assignRows: AssignmentRow[] = Object.entries(data.assignments).map(([mid, v]) => ({
+            mid,
+            categories: Array.isArray(v) ? v : [v],
+          }));
+          if (assignRows.length) await db.assignments.bulkPut(assignRows);
+        }
+      );
 
       return stats;
     },

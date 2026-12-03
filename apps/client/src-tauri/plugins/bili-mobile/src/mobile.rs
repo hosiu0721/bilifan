@@ -48,9 +48,9 @@ impl<R: Runtime> BiliMobile<R> {
             .map_err(|e| format!("关闭 Android 通道失败: {e}"))
     }
 
-    pub fn open_login(&self) -> Result<MobileLoginResponse, String> {
+    pub fn open_login(&self, clear_session: bool) -> Result<MobileLoginResponse, String> {
         self.0
-            .run_mobile_plugin("openLogin", json!({}))
+            .run_mobile_plugin("openLogin", MobileLoginPayload { clear_session })
             .map_err(|e| format!("打开 Android 登录窗口失败: {e}"))
     }
 
@@ -69,6 +69,22 @@ impl<R: Runtime> BiliMobile<R> {
         self.0
             .run_mobile_plugin("saveTextFile", MobileSaveFilePayload { filename, content })
             .map_err(|e| format!("保存文件失败: {e}"))
+    }
+
+    pub fn save_binary_file(
+        &self,
+        filename: String,
+        data_base64: String,
+    ) -> Result<MobileSaveFileResponse, String> {
+        self.0
+            .run_mobile_plugin(
+                "saveBinaryFile",
+                MobileSaveBinaryPayload {
+                    filename,
+                    data_base64,
+                },
+            )
+            .map_err(|e| format!("保存二进制文件失败: {e}"))
     }
 
     pub fn open_json_file(&self) -> Result<MobileOpenJsonResponse, String> {

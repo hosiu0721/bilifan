@@ -1,5 +1,16 @@
 import type { PlatformPort } from '@bilifan/host-contract';
 
+function triggerDownloadBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export function createExtensionPlatform(): PlatformPort {
   const version =
     typeof chrome !== 'undefined' && chrome.runtime?.getManifest ? chrome.runtime.getManifest().version : '2.0.0';
@@ -10,6 +21,7 @@ export function createExtensionPlatform(): PlatformPort {
       supportsTray: false,
       supportsKeepAwake: false,
       supportsLoginWindow: false,
+      supportsBatchFolderSave: false,
     },
     version,
 
@@ -22,15 +34,18 @@ export function createExtensionPlatform(): PlatformPort {
     },
 
     async saveFile(filename: string, content: string, mime = 'application/json'): Promise<{ canceled?: boolean }> {
-      const blob = new Blob([content], { type: mime });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      triggerDownloadBlob(new Blob([content], { type: mime }), filename);
+      return { canceled: false };
+    },
+
+    async saveBinaryFile(
+      filename: string,
+      bytes: Uint8Array,
+      mime = filename.toLowerCase().endsWith('.zip') ? 'application/zip' : 'application/octet-stream'
+    ): Promise<{ canceled?: boolean }> {
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      triggerDownloadBlob(new Blob([copy], { type: mime }), filename);
       return { canceled: false };
     },
 

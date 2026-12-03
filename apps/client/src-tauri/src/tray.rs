@@ -1,12 +1,13 @@
 use crate::channel::close_aux_windows;
 use crate::db::{ensure_main_window, DbState};
 use rfd::{AsyncMessageDialog, MessageButtons, MessageDialogResult, MessageLevel};
+use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, State, Webview, WebviewWindow, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, Webview, WebviewWindow, WindowEvent};
 
 const TRAY_ICON_BYTES: &[u8] = include_bytes!("../icons/32x32.png");
 
@@ -16,8 +17,44 @@ struct BusySnapshot {
     label: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloseRequestPayload {
+    pub busy: bool,
+    pub busy_label: String,
+    pub has_tray: bool,
+    pub close_pref: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseRouteDecision {
+    HideToTray,
+    QuitImmediately,
+    EmitToFrontend,
+}
+
+pub fn normalize_close_pref(raw: &str) -> &'static str {
+    match raw.trim() {
+        "minimize" => "minimize",
+        "quit" => "quit",
+        _ => "ask",
+    }
+}
+
+pub fn decide_close_route(pref: &str, busy: bool, has_tray: bool) -> CloseRouteDecision {
+    let norm = normalize_close_pref(pref);
+    if has_tray && norm == "minimize" {
+        return CloseRouteDecision::HideToTray;
+    }
+    if !busy && norm == "quit" {
+        return CloseRouteDecision::QuitImmediately;
+    }
+    CloseRouteDecision::EmitToFrontend
+}
+
 pub struct TrayRuntime {
     busy: Mutex<BusySnapshot>,
+    close_pref: Mutex<String>,
     quitting: AtomicBool,
     tray_available: AtomicBool,
     dialog_open: Arc<AtomicBool>,
@@ -27,6 +64,7 @@ impl Default for TrayRuntime {
     fn default() -> Self {
         Self {
             busy: Mutex::new(BusySnapshot::default()),
+            close_pref: Mutex::new("ask".to_string()),
             quitting: AtomicBool::new(false),
             tray_available: AtomicBool::new(false),
             dialog_open: Arc::new(AtomicBool::new(false)),
@@ -50,6 +88,13 @@ impl TrayRuntime {
             .unwrap_or((false, String::new()))
     }
 
+    pub fn get_close_pref(&self) -> String {
+        self.close_pref
+            .lock()
+            .map(|g| normalize_close_pref(&g).to_string())
+            .unwrap_or_else(|_| "ask".to_string())
+    }
+
     pub fn is_quitting(&self) -> bool {
         self.quitting.load(Ordering::SeqCst)
     }
@@ -58,7 +103,7 @@ impl TrayRuntime {
         self.tray_available.load(Ordering::SeqCst)
     }
 
-    /// 尝试获取弹窗防重入锁（M3-6）：已存在弹窗时返回 None，避免多次连点叠加多个确认框
+    /// 尝试获取托盘菜单弹窗防重入锁（M3-6）
     fn try_acquire_dialog(&self) -> Option<DialogGuard> {
         self.dialog_open
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -196,85 +241,30 @@ pub fn handle_main_window_event(win: &WebviewWindow, event: &WindowEvent) {
     }
 
     api.prevent_close();
-    let Some(guard) = rt.try_acquire_dialog() else {
-        return;
-    };
-    let (busy, label) = rt.snapshot();
+    let (busy, busy_label) = rt.snapshot();
     let has_tray = rt.is_tray_available();
-    let win_clone = win.clone();
+    let close_pref = rt.get_close_pref();
 
-    tauri::async_runtime::spawn(async move {
-        let _dialog_guard = guard;
-        if has_tray {
-            let desc = if busy {
-                format!(
-                    "当前「{}」，最小化到系统托盘可在后台继续执行且随时恢复。",
-                    if label.is_empty() {
-                        "有任务运行中"
-                    } else {
-                        &label
-                    }
-                )
-            } else {
-                "最小化到系统托盘后可随时从右下角图标重新打开，或选择彻底退出。".to_string()
+    match decide_close_route(&close_pref, busy, has_tray) {
+        CloseRouteDecision::HideToTray => {
+            let _ = win.hide();
+        }
+        CloseRouteDecision::QuitImmediately => {
+            quit_app(&app);
+        }
+        CloseRouteDecision::EmitToFrontend => {
+            show_main_window(&app);
+            let payload = CloseRequestPayload {
+                busy,
+                busy_label,
+                has_tray,
+                close_pref,
             };
-            let res = AsyncMessageDialog::new()
-                .set_level(if busy {
-                    MessageLevel::Warning
-                } else {
-                    MessageLevel::Info
-                })
-                .set_title("关闭主窗口")
-                .set_description(&desc)
-                .set_buttons(MessageButtons::YesNoCancelCustom(
-                    "最小化到托盘".into(),
-                    "彻底退出".into(),
-                    "取消".into(),
-                ))
-                .show()
-                .await;
-            match res {
-                MessageDialogResult::Yes => {
-                    let _ = win_clone.hide();
-                }
-                MessageDialogResult::No => quit_app(&app),
-                MessageDialogResult::Custom(ref s) if s == "最小化到托盘" => {
-                    let _ = win_clone.hide();
-                }
-                MessageDialogResult::Custom(ref s) if s == "彻底退出" => quit_app(&app),
-                _ => {}
-            }
-        } else {
-            // 无托盘降级：不提供隐藏选项，防止产生无法唤醒的幽灵进程
-            let desc = if busy {
-                format!(
-                    "系统托盘不可用。当前「{}」，确定要彻底退出吗？",
-                    if label.is_empty() {
-                        "有任务运行中"
-                    } else {
-                        &label
-                    }
-                )
-            } else {
-                "系统托盘不可用，关闭窗口将彻底退出程序。确定退出吗？".to_string()
-            };
-            let res = AsyncMessageDialog::new()
-                .set_level(MessageLevel::Warning)
-                .set_title("退出确认")
-                .set_description(&desc)
-                .set_buttons(MessageButtons::OkCancelCustom(
-                    "彻底退出".into(),
-                    "继续使用".into(),
-                ))
-                .show()
-                .await;
-            let should_quit = matches!(res, MessageDialogResult::Ok)
-                || matches!(res, MessageDialogResult::Custom(ref s) if s == "彻底退出");
-            if should_quit {
+            if win.emit("bf://close-requested", payload).is_err() {
                 quit_app(&app);
             }
         }
-    });
+    }
 }
 
 #[tauri::command]
@@ -296,6 +286,46 @@ pub fn set_busy_state(
     Ok(())
 }
 
+#[tauri::command]
+pub fn set_close_preference(
+    webview: Webview,
+    rt: State<'_, TrayRuntime>,
+    pref: String,
+) -> Result<(), String> {
+    ensure_main_window(&webview)?;
+    let norm = normalize_close_pref(&pref);
+    if let Ok(mut guard) = rt.close_pref.lock() {
+        *guard = norm.to_string();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn perform_close_action(
+    webview: Webview,
+    app: AppHandle,
+    rt: State<'_, TrayRuntime>,
+    action: String,
+) -> Result<(), String> {
+    ensure_main_window(&webview)?;
+    match action.trim() {
+        "minimize" => {
+            if !rt.is_tray_available() {
+                return Err("当前系统托盘不可用，无法最小化到托盘".to_string());
+            }
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.hide();
+            }
+            Ok(())
+        }
+        "quit" => {
+            quit_app(&app);
+            Ok(())
+        }
+        other => Err(format!("不支持的关闭动作: {other}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,10 +335,51 @@ mod tests {
         let rt = TrayRuntime::default();
         let g1 = rt.try_acquire_dialog();
         assert!(g1.is_some());
-        // 弹窗打开期间禁止重入叠窗
         assert!(rt.try_acquire_dialog().is_none());
         drop(g1);
-        // 弹窗关闭后自动复位，可再次打开
         assert!(rt.try_acquire_dialog().is_some());
+    }
+
+    #[test]
+    fn close_preference_normalization_and_routing() {
+        assert_eq!(normalize_close_pref("minimize"), "minimize");
+        assert_eq!(normalize_close_pref("quit"), "quit");
+        assert_eq!(normalize_close_pref("ask"), "ask");
+        assert_eq!(normalize_close_pref("invalid_value"), "ask");
+
+        // minimize + 有托盘 → 直接隐藏（无论忙闲）
+        assert_eq!(
+            decide_close_route("minimize", false, true),
+            CloseRouteDecision::HideToTray
+        );
+        assert_eq!(
+            decide_close_route("minimize", true, true),
+            CloseRouteDecision::HideToTray
+        );
+        // minimize + 无托盘 → 必须前端弹窗确认，防幽灵进程
+        assert_eq!(
+            decide_close_route("minimize", false, false),
+            CloseRouteDecision::EmitToFrontend
+        );
+
+        // quit + 空闲 → 直接退出；quit + 忙态 → 强制交由前端模态框二次确认
+        assert_eq!(
+            decide_close_route("quit", false, true),
+            CloseRouteDecision::QuitImmediately
+        );
+        assert_eq!(
+            decide_close_route("quit", false, false),
+            CloseRouteDecision::QuitImmediately
+        );
+        assert_eq!(
+            decide_close_route("quit", true, true),
+            CloseRouteDecision::EmitToFrontend
+        );
+
+        // ask → 始终交由前端模态框展示
+        assert_eq!(
+            decide_close_route("ask", false, true),
+            CloseRouteDecision::EmitToFrontend
+        );
     }
 }

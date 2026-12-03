@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core';
 import type {
   AccountInfo,
   CategoryDef,
@@ -8,6 +9,7 @@ import type {
   RawFollowing,
   SaveUpVideosPayload,
   StoragePort,
+  StoredAccountEntry,
   TidStat,
   UndoEntry,
   UpRecord,
@@ -40,7 +42,39 @@ import { buildImportStatements } from './sqlite-mappers.js';
 
 export { createTauriSqlDriver, type SqlDriver, type SqlParam, type SqlStatement };
 
-export function createSqliteStorage(driver: SqlDriver): StoragePort {
+export interface SqliteScopeController {
+  getActiveAccountScope(): Promise<number>;
+  switchAccountScope(uid: number): Promise<void>;
+  listStoredAccounts(): Promise<StoredAccountEntry[]>;
+  deleteStoredAccount(uid: number): Promise<void>;
+}
+
+export function createTauriScopeController(): SqliteScopeController {
+  return {
+    getActiveAccountScope: () => invoke<number>('db_get_active_scope'),
+    switchAccountScope: (uid: number) =>
+      invoke<void>('db_switch_scope', {
+        uid: Number.isFinite(Number(uid)) && Number(uid) > 0 ? Math.trunc(Number(uid)) : 0,
+      }),
+    listStoredAccounts: async () => {
+      const list = await invoke<StoredAccountEntry[]>('db_list_accounts');
+      return (Array.isArray(list) ? list : []).map((item) => ({
+        mid: Number(item.mid) || 0,
+        uname: item.uname ?? '',
+        face: normalizeAvatarUrl(item.face ?? ''),
+        upCount: Number(item.upCount) || 0,
+        updatedAt: Number(item.updatedAt) || 0,
+      }));
+    },
+    deleteStoredAccount: (uid: number) =>
+      invoke<void>('db_delete_account', { uid: Math.trunc(Number(uid)) }),
+  };
+}
+
+export function createSqliteStorage(
+  driver: SqlDriver,
+  scopeCtrl: SqliteScopeController = createTauriScopeController()
+): StoragePort {
   let schemaPromise: Promise<void> | null = null;
 
   const ensureReady = (): Promise<void> => {
@@ -87,6 +121,24 @@ export function createSqliteStorage(driver: SqlDriver): StoragePort {
     setAccount: (acc) =>
       setMeta('account', acc ? { ...acc, face: normalizeAvatarUrl(acc.face) } : null),
     getFollowingsMeta: () => getMeta<FollowingsMeta>('followingsMeta'),
+
+    async getActiveAccountScope(): Promise<number> {
+      return scopeCtrl.getActiveAccountScope();
+    },
+
+    async switchAccountScope(uid: number): Promise<void> {
+      await scopeCtrl.switchAccountScope(uid);
+      schemaPromise = null;
+    },
+
+    async listStoredAccounts(): Promise<StoredAccountEntry[]> {
+      return scopeCtrl.listStoredAccounts();
+    },
+
+    async deleteStoredAccount(uid: number): Promise<void> {
+      await scopeCtrl.deleteStoredAccount(uid);
+      schemaPromise = null;
+    },
 
     async syncFollowings(meta: FollowingsMeta, list: RawFollowing[]): Promise<void> {
       await ensureReady();

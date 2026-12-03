@@ -217,6 +217,14 @@ describe('M8-2 features (D33-D36 & D30 cross-account category copy)', () => {
     expect(chipMgrHtml).toContain('合并同类分类');
     expect(chipMgrHtml).toContain('清空全部分类');
     expect(chipMgrHtml).toContain('aria-label="删除分类 FPS"');
+
+    // D1 回归：大小写改名合并（FPS + 剧情游戏 -> fps）时原有 'FPS' 手动归属必须迁移为 ['fps'] 且零告警
+    expect(await classifier.mergeExistingCategories(['FPS', '剧情游戏'], 'fps')).toBe(true);
+    expect(classifier.parsedCategories.value.map((c) => c.name)).toEqual(['fps', '音乐']);
+    expect(getAssignmentsState()['101']).toEqual(['fps']);
+    expect(getAssignmentsState()['102']).toEqual(['fps']);
+    expect(getAssignmentsState()['103']).toEqual(['音乐']);
+    expect(classifier.staleNotice.value.count).toBe(0);
   });
 
   it('D36 + D30: supports chip single delete, two-mode clear all (including explicit 未分类), and copying categories from other local accounts', async () => {

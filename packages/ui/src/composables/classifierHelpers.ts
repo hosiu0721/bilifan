@@ -126,17 +126,19 @@ export function mergeCategoryDefs(opts: {
   const insertIdx = existingTargetIdx >= 0 ? existingTargetIdx : firstSourceIdx;
 
   const collected: string[] = [];
+  const migratedSet = new Set<string>();
   if (existingTargetIdx >= 0) {
     const tCat = opts.categories[existingTargetIdx]!;
     collected.push(tCat.name, ...(tCat.keywords ?? []));
+    if (tCat.name !== target) migratedSet.add(tCat.name);
   }
-  const migratedFrom: string[] = [];
   for (const cat of opts.categories) {
     const ck = norm(cat.name);
     if (!sourceNorms.has(ck)) continue;
     collected.push(cat.name, ...(cat.keywords ?? []));
-    if (ck !== targetNorm) migratedFrom.push(cat.name);
+    if (cat.name !== target) migratedSet.add(cat.name);
   }
+  const migratedFrom = [...migratedSet];
   collected.push(target);
   const keywords = dedupeKeywords(collected);
 
@@ -159,13 +161,16 @@ export function migrateAssignmentsOnMerge(
   migratedFrom: ReadonlyArray<string>,
   targetName: string
 ): { nextAssignments: Record<string, string[]>; changedMids: number[] } {
+  const fromExact = new Set(migratedFrom.filter(Boolean));
   const fromNorms = new Set(migratedFrom.map(norm).filter(Boolean));
+  const isMigratedName = (c: string): boolean =>
+    c !== '未分类' && c !== targetName && (fromExact.has(c) || fromNorms.has(norm(c)));
   const nextAssignments: Record<string, string[]> = {};
   const changedMids: number[] = [];
 
   for (const [midStr, rawCats] of Object.entries(assignments)) {
     const list = Array.isArray(rawCats) ? rawCats : [];
-    const needsMigration = list.some((c) => c !== '未分类' && fromNorms.has(norm(c)));
+    const needsMigration = list.some(isMigratedName);
     if (!needsMigration) {
       if (list.length) nextAssignments[midStr] = [...list];
       continue;
@@ -173,7 +178,7 @@ export function migrateAssignmentsOnMerge(
     const mapped: string[] = [];
     const seen = new Set<string>();
     for (const c of list) {
-      const nextName = c !== '未分类' && fromNorms.has(norm(c)) ? targetName : c;
+      const nextName = isMigratedName(c) ? targetName : c;
       const key = nextName === '未分类' ? '未分类' : norm(nextName);
       if (!nextName || !key || seen.has(key)) continue;
       seen.add(key);

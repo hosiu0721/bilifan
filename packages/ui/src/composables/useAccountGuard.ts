@@ -1,5 +1,6 @@
 import { computed, ref, type Ref } from 'vue';
 import type { AccountInfo, BiliRelationTag, UpSummary } from '@bilifan/host-contract';
+import { isSpecialUp } from '@bilifan/core';
 import type { OrigGroupOption } from '../components/StepCategoryPanel.vue';
 import type { HostEnv } from '../context/host.js';
 
@@ -93,7 +94,7 @@ export function useAccountGuard(
     for (const u of ups.value) {
       const tag = Number(u.origTag) || 0;
       counts.set(tag, (counts.get(tag) ?? 0) + 1);
-      if (u.special || tag === -10) specialCnt += 1;
+      if (isSpecialUp(u)) specialCnt += 1;
     }
     const nameMap = new Map(existingGroups.value.map((g) => [Number(g.tagid), g.name]));
     const opts: OrigGroupOption[] = [{ tagid: 0, label: '默认分组 (0)', count: counts.get(0) ?? 0 }];

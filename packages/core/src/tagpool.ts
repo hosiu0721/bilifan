@@ -35,7 +35,7 @@ export interface CandidateResult {
   stats: { ups: number; videos: number };
 }
 
-export function buildTaxonomy(): CategoryDef[] {
+function buildTaxonomy(): CategoryDef[] {
   return PRESETS.map((p) => ({ name: p.name, keywords: p.keywords }));
 }
 

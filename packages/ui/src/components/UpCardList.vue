@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, inject, ref, watch } from 'vue';
 import type { CategoryDef, ClassifyResult, TidStat, UpSummary, VideoItem } from '@bilifan/host-contract';
-import { HOST_KEY } from '../context/host.js';
+import { isSpecialUp } from '@bilifan/core';
+import { formatCountWan, HOST_KEY } from '../context/host.js';
 import { useExpandedVideos } from '../composables/useExpandedVideos.js';
 import UpIdentity from './UpIdentity.vue';
 import UpVideoTable from './UpVideoTable.vue';
@@ -40,7 +41,7 @@ const upMap = computed(() => {
 const specialSet = computed(() => {
   const s = new Set<number>();
   for (const u of props.ups ?? []) {
-    if (u.special || u.origTag === -10) s.add(u.mid);
+    if (isSpecialUp(u)) s.add(u.mid);
   }
   return s;
 });
@@ -107,11 +108,6 @@ watch(
   }
 );
 
-function fmtFans(n: number | null | undefined): string {
-  if (n == null) return '-';
-  if (n >= 10000) return `${(n / 10000).toFixed(1)}万`;
-  return String(n);
-}
 </script>
 
 <template>
@@ -147,7 +143,7 @@ function fmtFans(n: number | null | undefined): string {
         </div>
 
         <div class="bf-up-foot">
-          <span class="bf-muted bf-num">视频 {{ item.videoCount ?? 0 }} · 粉丝 {{ fmtFans(item.fans) }}</span>
+          <span class="bf-muted bf-num">视频 {{ item.videoCount ?? 0 }} · 粉丝 {{ formatCountWan(item.fans) }}</span>
           <div class="bf-actions-inline">
             <label class="bf-wb-check">
               <input

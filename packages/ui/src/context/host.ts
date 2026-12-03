@@ -1,6 +1,5 @@
 import { inject, provide, type InjectionKey } from 'vue';
 import type { ChannelPort, PlatformPort, StoragePort } from '@bilifan/host-contract';
-import { canReplay } from '@bilifan/core';
 
 export interface HostEnv {
   channel: ChannelPort;
@@ -22,23 +21,12 @@ export function useHost(): HostEnv {
   return env;
 }
 
-/**
- * 带 canReplay 守卫的通道调用包装：
- * 仅对允许重放的只读命令支持可选重试；createGroup / setGroup 任何情况下绝不自动重放。
- */
-export async function invokeChannelGuarded<T>(
-  cmd: string,
-  fn: () => Promise<T>,
-  onRecover?: () => Promise<void>
-): Promise<T> {
-  try {
-    return await fn();
-  } catch (e) {
-    const code = (e as { code?: number } | undefined)?.code;
-    if (!onRecover || !canReplay(cmd, code)) throw e;
-    await onRecover();
-    return fn();
-  }
+/** 万级计数格式化（粉丝数 / 播放量通用） */
+export function formatCountWan(n: number | null | undefined, emptyText = '-'): string {
+  if (n == null || !Number.isFinite(Number(n))) return emptyText;
+  const num = Number(n);
+  if (num >= 10000) return `${(num / 10000).toFixed(1)}万`;
+  return String(num);
 }
 
 /** CSV 单元格安全转义（防 Excel/WPS 公式注入，兼容双端） */

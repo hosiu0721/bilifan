@@ -1,6 +1,6 @@
 import type { UndoEntry } from '@bilifan/host-contract';
 import { chunk } from './plan.js';
-import { isRiskCode } from './retry-policy.js';
+import { callOnce, isRiskCode } from './retry-policy.js';
 
 /**
  * writeback-flow.ts — 写回与撤销单次执行状态机（严禁自动重放）
@@ -10,9 +10,6 @@ export const DEFAULTS = {
   delayMs: 1500,
   createDelayMs: 800,
 } as const;
-
-/** 显式一次性调用：让「写命令绝不重放」成为结构保证 */
-const callOnce = <T>(fn: () => Promise<T>): Promise<T> => fn();
 
 export interface WritebackRowInput {
   category: string;
@@ -31,8 +28,6 @@ export interface RunWritebackDeps {
   chunkFn?: <T>(arr: readonly T[], size?: number) => T[][];
   delayMs?: number;
   createDelayMs?: number;
-  /** @deprecated 写命令一律不重放，该参数不参与决策 */
-  retry?: number;
 }
 
 export interface RunWritebackResult {

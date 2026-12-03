@@ -1,99 +1,13 @@
 import type {
-  AccountInfo,
   CategoryDef,
   FollowingsMeta,
   MergeStats,
   PortableBundle,
-  SaveUpVideosPayload,
-  UpRecord,
   UpSummary,
   VideoItem,
 } from '@bilifan/host-contract';
-import {
-  buildBundle,
-  mergeBundle,
-  normalizeAvatarUrl,
-  serializeOrigTag,
-} from '@bilifan/core';
-import { summarizeVideos, UPSERT_UP_SQL, upSummaryToParams, type SqlStatement } from './sqlite-schema.js';
-
-export function buildNextUpSummaryForSave(
-  id: number,
-  cur: UpSummary | null,
-  payload: SaveUpVideosPayload,
-  now: number
-): UpSummary {
-  const videos = payload.videos ?? [];
-  const sum = summarizeVideos(videos);
-  const base: UpSummary = cur ?? {
-    mid: id,
-    uname: '',
-    face: '',
-    sign: '',
-    origTag: 0,
-    special: false,
-    status: 'ok',
-    videoCount: 0,
-    taggedCount: 0,
-    missingTname: false,
-    hasPubdate: false,
-    latestAt: 0,
-    fetchedAt: 0,
-  };
-  const clearErr = videos.length > 0 || payload.emptyKind === 'no-upload';
-  return {
-    ...base,
-    ...sum,
-    fetchedAt: now,
-    status: videos.length ? 'ok' : payload.emptyKind === 'no-upload' ? 'empty' : base.status,
-    emptyKind: videos.length ? null : (payload.emptyKind ?? base.emptyKind ?? null),
-    error: clearErr ? null : (base.error ?? null),
-    errorCode: clearErr ? null : (base.errorCode ?? null),
-    fans: payload.fans != null ? payload.fans : (base.fans ?? null),
-    tids: payload.tids?.length ? payload.tids : base.tids,
-    tidsAt: payload.tids?.length ? now : base.tidsAt,
-    fetchedMode: payload.mode ?? base.fetchedMode,
-    fetchedTagLimit: payload.tagLimit ?? base.fetchedTagLimit,
-    fetchedWithTname: payload.withTname ?? base.fetchedWithTname,
-  };
-}
-
-export function buildPortableBundlePayload(args: {
-  account: AccountInfo | null;
-  meta: FollowingsMeta | null;
-  upsWithVideos: UpRecord[];
-  categories: CategoryDef[];
-  assignments: Record<string, string[]>;
-  source: string;
-}): PortableBundle {
-  const { account, meta, upsWithVideos, categories, assignments, source } = args;
-  const followings = {
-    total: meta?.total ?? upsWithVideos.length,
-    pages: meta?.pages ?? 0,
-    ts: meta?.ts ?? Date.now(),
-    ...(meta?.truncated ? { truncated: true } : {}),
-    ...(meta?.warning ? { warning: meta.warning } : {}),
-    list: upsWithVideos
-      .filter((u) => !u.removed)
-      .map((u) => ({
-        mid: u.mid,
-        uname: u.uname,
-        face: normalizeAvatarUrl(u.face),
-        sign: u.sign,
-        mtime: 0,
-        tag: serializeOrigTag(u.origTag, u.special),
-        ...(u.special ? { special: 1 } : {}),
-      })),
-  };
-  return buildBundle({
-    account,
-    followings,
-    ups: upsWithVideos as unknown as Array<Record<string, unknown>>,
-    categories,
-    assignments,
-    source,
-  });
-}
+import { mergeBundle, summarizeVideos } from '@bilifan/core';
+import { UPSERT_UP_SQL, upSummaryToParams, type SqlStatement } from './sqlite-schema.js';
 
 export function buildImportStatements(
   current: {

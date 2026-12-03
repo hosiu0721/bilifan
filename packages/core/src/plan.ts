@@ -1,4 +1,5 @@
 import type { BiliRelationTag, WritePlan, WritePlanRow } from '@bilifan/host-contract';
+import { isSpecialUp } from './portable.js';
 
 /**
  * plan.ts — 写回分组计划（唯一出处）
@@ -114,7 +115,7 @@ export function buildActions(
 ): PlannedAction[] {
   const actions: PlannedAction[] = [];
   const special = excludeSpecial
-    ? new Set((ups ?? []).filter((u) => u.special || u.origTag === -10).map((u) => u.mid))
+    ? new Set((ups ?? []).filter((u) => isSpecialUp(u)).map((u) => u.mid))
     : new Set<number>();
 
   for (const row of plan.rows) {

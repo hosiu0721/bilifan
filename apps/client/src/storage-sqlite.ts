@@ -15,9 +15,14 @@ import type {
   VideoItem,
 } from '@bilifan/host-contract';
 import {
+  applyFailUpState,
+  buildNextUpSummaryForSave,
+  buildPortableBundlePayload,
+  MAX_GROUP_SNAPSHOTS,
   mergeFollowingSummary,
   normalizeAvatarUrl,
   pruneInvalidAssignments,
+  shouldSkipEmptyVideoOverwrite,
 } from '@bilifan/core';
 import {
   createTauriSqlDriver,
@@ -31,11 +36,7 @@ import {
   type SqlParam,
   type SqlStatement,
 } from './sqlite-schema.js';
-import {
-  buildImportStatements,
-  buildNextUpSummaryForSave,
-  buildPortableBundlePayload,
-} from './sqlite-mappers.js';
+import { buildImportStatements } from './sqlite-mappers.js';
 
 export { createTauriSqlDriver, type SqlDriver, type SqlParam, type SqlStatement };
 
@@ -165,8 +166,8 @@ export function createSqliteStorage(driver: SqlDriver): StoragePort {
       const now = payload.fetchedAt ?? Date.now();
       const cur = await getUpRow(id);
 
-      // V2-1：空视频覆盖保护（非明确 no-upload 时绝不把已有视频清空）
-      if (!videos.length && (cur?.videoCount ?? 0) > 0 && payload.emptyKind !== 'no-upload') {
+      // 空视频覆盖保护：非明确 no-upload 时绝不把已有视频清空
+      if (shouldSkipEmptyVideoOverwrite(videos, cur, payload.emptyKind)) {
         return;
       }
 
@@ -206,12 +207,11 @@ export function createSqliteStorage(driver: SqlDriver): StoragePort {
     async failUp(mid: number, message: string, code?: number): Promise<void> {
       const cur = await getUpRow(Number(mid));
       if (!cur) return;
-      const nextStatus = cur.videoCount > 0 ? cur.status : 'fail';
-      const nextEmptyKind = cur.videoCount > 0 ? (cur.emptyKind ?? null) : 'blocked';
+      const next = applyFailUpState(cur, message, code);
       await driver.batch([
         {
           sql: 'UPDATE ups SET status = ?, empty_kind = ?, error = ?, error_code = ? WHERE mid = ?',
-          params: [nextStatus, nextEmptyKind, message, code ?? null, Number(mid)],
+          params: [next.status, next.emptyKind ?? null, next.error ?? null, next.errorCode ?? null, Number(mid)],
         },
       ]);
     },
@@ -302,7 +302,7 @@ export function createSqliteStorage(driver: SqlDriver): StoragePort {
 
     async saveGroupSnapshot(snap: GroupSnapshot): Promise<void> {
       const prev = await this.getGroupSnapshots();
-      const next = [snap, ...prev].slice(0, 10);
+      const next = [snap, ...prev].slice(0, MAX_GROUP_SNAPSHOTS);
       await setMeta('groupSnapshots', next);
     },
 

@@ -5,6 +5,7 @@ import {
   classifyAll,
   extractCandidates,
   groupResults,
+  isSpecialUp,
   MAX_NAME_LEN,
   normalizeAvatarUrl,
   parseCategories,
@@ -22,7 +23,7 @@ export interface RunClassifyOptions {
   selectedMids?: ReadonlySet<number>;
 }
 
-export function formatCategoriesText(cats: ReadonlyArray<CategoryDef>): string {
+function formatCategoriesText(cats: ReadonlyArray<CategoryDef>): string {
   return cats
     .map((c) => {
       const kws = (c.keywords ?? []).filter(Boolean);
@@ -115,7 +116,7 @@ export function useClassifier(
         notify('B 站账号下没有自定义分组', 'warn');
         return;
       }
-      // V2-5③：保留原始分组名不静默截断，与 P2-19 保持一致
+      // 保留原始分组名不静默截断，以免用户自建分组失真
       const incoming: CategoryDef[] = raw.map((g) => ({ name: g.name, keywords: [g.name] }));
       const existing = parsedCategories.value;
       const merged =
@@ -219,7 +220,7 @@ export function useClassifier(
     } else if (classifyScope.value === 'orig-group') {
       const tag = Number(scopeOrigTag.value);
       targetUps = upsWithVideos.filter((u) =>
-        tag === -10 ? Boolean(u.special || u.origTag === -10) : Number(u.origTag) === tag
+        tag === -10 ? isSpecialUp(u) : Number(u.origTag) === tag
       );
       if (!targetUps.length) {
         notify('所选原 B 站分组下没有 UP 数据', 'warn');

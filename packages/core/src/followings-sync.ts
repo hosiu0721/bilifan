@@ -17,7 +17,7 @@ function hasNonEmptyTag(tag: RawFollowing['tag']): boolean {
   return tag != null && Number(tag) !== 0;
 }
 
-export function mergeRawFollowingItem(prev: RawFollowing | undefined, next: RawFollowing): RawFollowing {
+function mergeRawFollowingItem(prev: RawFollowing | undefined, next: RawFollowing): RawFollowing {
   const face = normalizeAvatarUrl(next.face) || (prev ? normalizeAvatarUrl(prev.face) : '');
   const special =
     Number(next.special) === 1 ||

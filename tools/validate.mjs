@@ -12,10 +12,11 @@
  *  7. 扩展/客户端元信息合法，且受管 v2 源码文件全部 <= 20,000 B（5,000 token）。
  */
 
-import { readFileSync, existsSync, statSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { join, dirname, basename, extname } from 'node:path';
+import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { MAX_BYTES, findOversizedFiles } from './check-file-size.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 let ok = 0;
@@ -237,33 +238,71 @@ check(
   'packages/core/dist/inpage-bundle.iife.js 页面通道构建产物存在'
 );
 
-const tracked = execFileSync('git', ['ls-files', '-c', '-o', '--exclude-standard'], { cwd: ROOT, encoding: 'utf8' })
+const tracked = execFileSync('git', ['ls-files', '-c'], { cwd: ROOT, encoding: 'utf8' })
   .split(/\r?\n/)
   .filter(Boolean);
-const managedRe = /^(?:packages|apps|\.github)\//;
-const skipBase = new Set(['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'Cargo.lock', 'CHANGELOG.md']);
-const skipExt = new Set([
-  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.icns', '.svg',
-  '.woff', '.woff2', '.ttf', '.eot', '.pdf', '.zip', '.exe', '.dll', '.asar', '.jar', '.apk', '.aab',
-]);
-const skipPat = [
-  /^legacy\//,
-  /(?:^|\/)node_modules\//,
-  /^(?:packages|apps)\/[^/]+\/(?:dist|\.output|\.wxt)\//,
-  /^apps\/client\/src-tauri\/(?:target|gen)\//,
-];
-const oversized = [];
-for (const rel of tracked) {
-  if (!managedRe.test(rel)) continue;
-  if (skipBase.has(basename(rel))) continue;
-  if (skipExt.has(extname(rel).toLowerCase())) continue;
-  if (skipPat.some((r) => r.test(rel))) continue;
-  const full = join(ROOT, rel);
-  if (!existsSync(full)) continue;
-  const bytes = statSync(full).size;
-  if (Math.ceil(bytes / 4) > 5000) oversized.push(`${rel} (${bytes} B)`);
+const oversized = findOversizedFiles(tracked, { rootDir: ROOT }).map(
+  (item) => `${item.file} (${item.bytes} B)`
+);
+check(
+  oversized.length === 0,
+  oversized.length === 0
+    ? `所有受管文件 <= ${MAX_BYTES.toLocaleString('en-US')} B`
+    : `存在超限文件：${oversized.join(', ')}`
+);
+
+/* ---------------- 7. UI 样式层序与账号写入唯一出处护栏 ---------------- */
+const responsiveCss = stripComments(read('packages/ui/src/styles/responsive.css'));
+const importMatches = [...responsiveCss.matchAll(/@import\b[^;]*;/g)];
+const firstBlockIdx = responsiveCss.indexOf('{');
+const importsAtTop =
+  importMatches.length === 0 ||
+  (firstBlockIdx >= 0 && importMatches.every((m) => (m.index ?? 0) < firstBlockIdx));
+const mediaToken = '@media (max-width: 767px)';
+const mediaIdx = responsiveCss.lastIndexOf(mediaToken);
+let mediaAtEnd = false;
+if (mediaIdx >= 0) {
+  const openIdx = responsiveCss.indexOf('{', mediaIdx);
+  if (openIdx >= 0) {
+    let depth = 0;
+    let closeIdx = -1;
+    for (let i = openIdx; i < responsiveCss.length; i++) {
+      if (responsiveCss[i] === '{') depth++;
+      else if (responsiveCss[i] === '}') {
+        depth--;
+        if (depth === 0) {
+          closeIdx = i;
+          break;
+        }
+      }
+    }
+    mediaAtEnd = closeIdx >= 0 && responsiveCss.slice(closeIdx + 1).trim() === '';
+  }
 }
-check(oversized.length === 0, oversized.length === 0 ? '所有受管 v2 源码文件 <= 20,000 B' : `存在超限文件：${oversized.join(', ')}`);
+check(
+  importsAtTop && mediaAtEnd,
+  'responsive.css：所有 @import 位于文件顶部且 @media (max-width: 767px) 位于文件末尾'
+);
+
+const setAccountWhitelist = new Set([
+  'packages/ui/src/composables/useAccountGuard.ts',
+  'packages/ui/src/composables/useCrawler.ts',
+]);
+const setAccountViolations = tracked.filter((rel) => {
+  const norm = rel.replace(/\\/g, '/');
+  if (!/^(?:packages|apps)\/.*\.(?:ts|tsx|js|mjs|vue)$/.test(norm)) return false;
+  if (/(?:^|\/)tests\//.test(norm) || /\.test\.[^/]+$/.test(norm)) return false;
+  if (/(?:^|\/)(?:dist|\.output|\.wxt|node_modules)\//.test(norm)) return false;
+  if (!existsSync(join(ROOT, norm))) return false;
+  const code = stripComments(read(norm));
+  return /\bstorage\.setAccount\s*\(/.test(code) && !setAccountWhitelist.has(norm);
+});
+check(
+  setAccountViolations.length === 0,
+  setAccountViolations.length === 0
+    ? 'storage.setAccount 仅出现在 useAccountGuard.ts 与 useCrawler.ts 白名单中'
+    : `存在白名单外的 storage.setAccount 调用：${setAccountViolations.join(', ')}`
+);
 
 console.log(`\n结果：${ok} 通过 / ${fail} 失败`);
 process.exit(fail ? 1 : 0);

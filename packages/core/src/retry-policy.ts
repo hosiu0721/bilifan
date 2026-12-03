@@ -8,8 +8,11 @@
 /** 会改账号的写命令：任何情况下都不重放 */
 export const WRITE_COMMANDS: ReadonlySet<string> = new Set(['createGroup', 'setGroup', 'followUser']);
 
+/** 显式一次性调用：让「写命令绝不重放」成为结构保证 */
+export const callOnce = <T>(fn: () => Promise<T>): Promise<T> => fn();
+
 /** 风控类错误码：-352 校验 / -412 IP 限流 / -799 请求过频 */
-export const RISK_CODES: ReadonlySet<number> = new Set([-352, -412, -799]);
+const RISK_CODES: ReadonlySet<number> = new Set([-352, -412, -799]);
 
 export function isRiskCode(code: unknown): boolean {
   return RISK_CODES.has(Number(code));

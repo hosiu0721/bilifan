@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, inject, ref, watch } from 'vue';
 import type { UpSummary, VideoItem } from '@bilifan/host-contract';
-import { HOST_KEY } from '../context/host.js';
+import { isSpecialUp } from '@bilifan/core';
+import { formatCountWan, HOST_KEY } from '../context/host.js';
 import type { CrawlConfig } from '../composables/useCrawler.js';
 import type { InspectFilter } from '../composables/useInspectActions.js';
 import { useExpandedVideos } from '../composables/useExpandedVideos.js';
@@ -95,12 +96,6 @@ const filterTabs = computed<Array<{ id: InspectFilter; label: string; count: num
   { id: 'no-fans', label: '缺粉丝数', count: props.counts.noFans },
   { id: 'special', label: '特别关注', count: props.counts.special },
 ]);
-
-function fmtFans(n: number | null | undefined): string {
-  if (n == null) return '-';
-  if (n >= 10000) return `${(n / 10000).toFixed(1)}万`;
-  return String(n);
-}
 
 function statusLabel(u: UpSummary): { text: string; cls: string } {
   if (u.videoCount > 0) return { text: `已有 ${u.videoCount} 视频`, cls: 'is-ok' };
@@ -246,7 +241,7 @@ function statusLabel(u: UpSummary): { text: string; cls: string } {
               :mid="up.mid"
               :uname="up.uname"
               :face="up.face"
-              :special="Boolean(up.special || up.origTag === -10)"
+              :special="isSpecialUp(up)"
               size="sm"
               @open-space="emit('openSpace', $event)"
             />
@@ -254,7 +249,7 @@ function statusLabel(u: UpSummary): { text: string; cls: string } {
 
           <div class="bf-inspect-row-stats">
             <span class="bf-badge" :class="statusLabel(up).cls">{{ statusLabel(up).text }}</span>
-            <span class="bf-muted bf-num">粉丝 {{ fmtFans(up.fans) }}</span>
+            <span class="bf-muted bf-num">粉丝 {{ formatCountWan(up.fans) }}</span>
             <span v-for="t in (up.tids ?? []).slice(0, 3)" :key="t.tid || t.name" class="bf-tag">
               {{ t.name }}
             </span>

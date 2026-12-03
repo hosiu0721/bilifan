@@ -5,7 +5,6 @@ import type {
   FetchMode,
   TidStat,
   UpSummary,
-  VideoItem,
 } from '@bilifan/host-contract';
 
 export type SqlParam = string | number | null;
@@ -146,16 +145,6 @@ export function safeParseJson<T>(raw: string | null | undefined, fallback: T): T
   } catch {
     return fallback;
   }
-}
-
-export function summarizeVideos(videos: VideoItem[]) {
-  return {
-    videoCount: videos.length,
-    taggedCount: videos.filter((v) => Array.isArray(v.tags) && v.tags.length > 0).length,
-    missingTname: videos.some((v) => !v.tname),
-    hasPubdate: videos.some((v) => Boolean(v.pubdate)),
-    latestAt: videos.reduce((m, v) => Math.max(m, Number(v.pubdate) || 0), 0),
-  };
 }
 
 export function rowToUpSummary(r: RawUpRow): UpSummary {

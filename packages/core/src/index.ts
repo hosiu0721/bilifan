@@ -11,6 +11,7 @@ export * from './workplan.js';
 export * from './classify.js';
 export * from './tagpool.js';
 export * from './portable.js';
+export * from './storage-rules.js';
 export * from './writeback-flow.js';
 export * from './group-snapshot.js';
 export * from './fill-up.js';

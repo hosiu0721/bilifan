@@ -70,14 +70,3 @@ export const STOPWORDS: ReadonlySet<string> = new Set([
   '直播', '直播回放', '录播', '横屏', '竖屏', '中文字幕', '字幕', '双语',
   '第一', '第二', '第三', '上', '下', '全集', '持续更新', '更新',
 ]);
-
-export const TITLE_HINTS: ReadonlyArray<{ hint: string; cat: string }> = [
-  { hint: '攻略', cat: '游戏' },
-  { hint: '实况', cat: '游戏' },
-  { hint: '开局', cat: '游戏' },
-  { hint: '测评', cat: '数码' },
-  { hint: '开箱', cat: '数码' },
-  { hint: '翻唱', cat: '翻唱' },
-  { hint: '探店', cat: '探店' },
-  { hint: 'vlog', cat: 'vlog' },
-];

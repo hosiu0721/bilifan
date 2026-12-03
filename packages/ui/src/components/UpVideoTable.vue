@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import type { CategoryScore, TidStat, VideoItem } from '@bilifan/host-contract';
+import { formatCountWan } from '../context/host.js';
 
 const props = defineProps<{
   videos: VideoItem[];
@@ -34,12 +35,6 @@ const matchedMap = computed(() => {
 });
 
 const globalHitTags = computed(() => new Set(props.topScore?.matchedTags ?? []));
-
-function fmtPlay(play: number): string {
-  const n = Number(play) || 0;
-  if (n >= 10000) return `${(n / 10000).toFixed(1)}万`;
-  return String(n);
-}
 
 function fmtDate(pubdate: number): string {
   const sec = Number(pubdate) || 0;
@@ -102,7 +97,7 @@ function isTitleHit(bvid: string): boolean {
               {{ v.title || v.bvid }}
             </button>
             <div class="bf-vtable-meta bf-num">
-              <span>播放 {{ fmtPlay(v.play) }}</span>
+              <span>播放 {{ formatCountWan(Number(v.play) || 0) }}</span>
               <span>{{ fmtDate(v.pubdate) }}</span>
               <span class="bf-badge" :class="v.source === 'recent' ? 'is-manual' : ''">
                 {{ v.source === 'recent' ? '最新' : '热门' }}

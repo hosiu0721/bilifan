@@ -1,14 +1,14 @@
 import { computed, reactive, ref } from 'vue';
 import type { UpSummary } from '@bilifan/host-contract';
-import { isRiskCode, sleep, TAG_LIMIT_BY_MODE } from '@bilifan/core';
+import { isRiskCode, isSpecialUp, sleep, TAG_LIMIT_BY_MODE } from '@bilifan/core';
 import type { HostEnv } from '../context/host.js';
 import { SPEED_GAP, batchRestMs, jitterMs, type CrawlConfig, type useCrawler } from './useCrawler.js';
 
 export type InspectFilter = 'all' | 'videos' | 'no-upload' | 'fail' | 'pending' | 'no-fans' | 'special';
 
-export const RISK_COOLDOWN_MS = 25000;
+const RISK_COOLDOWN_MS = 25000;
 
-export function estimateUpRequests(
+function estimateUpRequests(
   count: number,
   config: Pick<CrawlConfig, 'mode' | 'withInfo' | 'withTname' | 'recentN' | 'hotN'>
 ): number {
@@ -74,7 +74,7 @@ export function useInspectActions(
       fail: list.filter((u) => u.status === 'fail').length,
       pending: list.filter(isPending).length,
       noFans: list.filter((u) => u.fans == null).length,
-      special: list.filter((u) => Boolean(u.special || u.origTag === -10)).length,
+      special: list.filter((u) => isSpecialUp(u)).length,
     };
   });
 
@@ -86,7 +86,7 @@ export function useInspectActions(
       if (filter.value === 'fail' && u.status !== 'fail') return false;
       if (filter.value === 'pending' && !isPending(u)) return false;
       if (filter.value === 'no-fans' && u.fans != null) return false;
-      if (filter.value === 'special' && !(u.special || u.origTag === -10)) return false;
+      if (filter.value === 'special' && !isSpecialUp(u)) return false;
       if (!kw) return true;
       return (
         u.uname.toLowerCase().includes(kw) ||

@@ -20,7 +20,7 @@ tools/
 .github/workflows/
   release.yml       四端自动验证与打包流水线（Extension + Win/macOS/Linux + Android APK）
 legacy/             已冻结归档的 v1 旧版（原生扩展 + Electron 桌面版，保留对照与老数据参考）
-docs/               架构决策记录、技术选型评估、接手说明与历史评审记录
+docs/               架构决策记录、接手说明与历史评审记录
 ```
 
 ---

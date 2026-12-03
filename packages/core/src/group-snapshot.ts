@@ -7,19 +7,17 @@ import type {
   UpSummary,
 } from '@bilifan/host-contract';
 import { chunk } from './plan.js';
-import { isRiskCode } from './retry-policy.js';
+import { callOnce, isRiskCode } from './retry-policy.js';
 
 /**
- * group-snapshot.ts — B 站线上分组快照抓取、校验与零删组复原（D21）
+ * group-snapshot.ts — B 站线上分组快照抓取、校验与零删组复原
  *
  * 铁律：
- * 1. 复原操作绝不调用任何删组接口（Q8=A），仅同名重建缺失原组并移回成员；
+ * 1. 复原操作绝不调用任何删组接口，仅同名重建缺失原组并移回成员；
  * 2. 写命令（createGroup / setGroup）严格单次 callOnce 执行，绝不自动重放。
  */
 
 export const GROUP_SNAPSHOT_SCHEMA = 'bilifan-group-snapshot/1' as const;
-
-const callOnce = <T>(fn: () => Promise<T>): Promise<T> => fn();
 
 export function validateGroupSnapshot(
   raw: unknown

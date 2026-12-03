@@ -12,7 +12,7 @@ import {
   type ParsedCloneSource,
 } from './cross-account-source.js';
 import { chunk } from './plan.js';
-import { isRiskCode } from './retry-policy.js';
+import { callOnce, isRiskCode } from './retry-policy.js';
 
 export {
   buildCloneSourceFromResults,
@@ -37,15 +37,12 @@ export {
  *   4. syncSpecial 默认严格为 false，仅人工勾选时同步特别关注（-10）。
  */
 
-export const DEFAULT_CLONE_BATCH_LIMIT = 50;
-export const MIN_CLONE_BATCH_LIMIT = 1;
-export const MAX_CLONE_BATCH_LIMIT = 100;
-export const CLONE_DELAY_MIN_MS = 1800;
-export const CLONE_DELAY_MAX_MS = 3200;
-export const CLONE_CHECKPOINT_PREFIX = 'bf_clone_done_';
-
-/** 显式一次性调用：保证写命令绝不自动重放 */
-const callOnce = <T>(fn: () => Promise<T>): Promise<T> => fn();
+const DEFAULT_CLONE_BATCH_LIMIT = 50;
+const MIN_CLONE_BATCH_LIMIT = 1;
+const MAX_CLONE_BATCH_LIMIT = 100;
+const CLONE_DELAY_MIN_MS = 1800;
+const CLONE_DELAY_MAX_MS = 3200;
+const CLONE_CHECKPOINT_PREFIX = 'bf_clone_done_';
 
 const STOP_FOLLOW_CODES = new Set([22009, -101, -111, -352, -412, -799]);
 

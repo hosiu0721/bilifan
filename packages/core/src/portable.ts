@@ -18,6 +18,13 @@ export const SCHEMA = 'bilifan/1' as const;
 
 const num = (v: unknown): number => (Number.isFinite(Number(v)) ? Number(v) : 0);
 
+/** 统一特别关注判定：顶层 special 为真或 origTag 为 -10 */
+export function isSpecialUp(
+  u: { special?: boolean | number | null; origTag?: number | null } | null | undefined
+): boolean {
+  return Boolean(u && (u.special || Number(u.origTag) === -10));
+}
+
 /**
  * 头像地址安全归一化（D15）：
  * - 将 http:// 与 // 协议升级为 https://，消除桌面 CSP img-src 拦截明文 http://i0.hdslb.com；
@@ -384,19 +391,4 @@ export function mergeBundle(
       : curFol;
 
   return { data: { ups: curUps, followings, categories, assignments: finalAssignments }, stats };
-}
-
-export function summarizeBundle(bundle: Partial<PortableBundle> = {}) {
-  const ups = Array.isArray(bundle.ups) ? bundle.ups : [];
-  const videos = ups.reduce((n, u) => n + (Array.isArray(u.videos) ? u.videos.length : 0), 0);
-  return {
-    ups: ups.length,
-    withVideos: ups.filter((u) => Array.isArray(u.videos) && u.videos.length > 0).length,
-    videos,
-    categories: Array.isArray(bundle.categories) ? bundle.categories.length : 0,
-    assignments: Object.keys(bundle.assignments ?? {}).length,
-    followings: bundle.followings?.total ?? bundle.followings?.list?.length ?? 0,
-    exportedAt: bundle.exportedAt ?? '',
-    source: bundle.source ?? 'unknown',
-  };
 }

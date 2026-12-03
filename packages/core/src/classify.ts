@@ -6,10 +6,10 @@ import { resolveVideoTname } from './tid-map.js';
  */
 
 export const W = { tag: 3.0, tname: 1.8, title: 1.5 } as const;
-export const VIDEO_HIT_CAP = 4.5;
-export const CONF_DIVISOR = 4.5;
-export const CONF_SMOOTH = 2;
-export const TID_BONUS = 0.12;
+const VIDEO_HIT_CAP = 4.5;
+const CONF_DIVISOR = 4.5;
+const CONF_SMOOTH = 2;
+const TID_BONUS = 0.12;
 
 /** 归一化：小写、全角转半角、去空白与标点 */
 export function norm(s: unknown): string {
@@ -69,7 +69,7 @@ export function buildVideoWeights(videos: ReadonlyArray<Pick<VideoItem, 'play' |
   });
 }
 
-export function containsTerm(text: unknown, term: unknown): boolean {
+function containsTerm(text: unknown, term: unknown): boolean {
   const nt = norm(text);
   const nk = norm(term);
   if (!nk || !nt) return false;

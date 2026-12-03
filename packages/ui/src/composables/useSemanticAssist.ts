@@ -27,7 +27,7 @@ function getLocalStorageSafe(): Storage | null {
   }
 }
 
-export function loadByokConfig(): ByokConfig {
+function loadByokConfig(): ByokConfig {
   const fallback: ByokConfig = { endpoint: '', apiKey: '', model: 'gpt-4o-mini' };
   const ls = getLocalStorageSafe();
   if (!ls) return fallback;
@@ -62,7 +62,7 @@ export function saveByokConfig(cfg: ByokConfig): void {
   }
 }
 
-export function clearByokConfig(): void {
+function clearByokConfig(): void {
   const ls = getLocalStorageSafe();
   if (!ls) return;
   try {

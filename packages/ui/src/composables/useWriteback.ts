@@ -1,6 +1,6 @@
 import { computed, ref } from 'vue';
 import type { BiliRelationTag, ClassifyGroup, ClassifyResult, UndoEntry, UpSummary, WritePlan, WritePlanRow } from '@bilifan/host-contract';
-import { UNCLASSIFIED, buildWritePlan, countUndoable, finalize, pruneUndoLog, runUndo, runWriteback, sleep } from '@bilifan/core';
+import { isSpecialUp, UNCLASSIFIED, buildWritePlan, countUndoable, finalize, pruneUndoLog, runUndo, runWriteback, sleep } from '@bilifan/core';
 import type { HostEnv } from '../context/host.js';
 
 export interface DrawerMemberItem {
@@ -114,7 +114,7 @@ export function useWriteback(
       existingGroups.value = existing;
       const primaryOf = new Map(results.map((r) => [Number(r.mid), r.primary ?? '未分类']));
       const nameMap = new Map(results.map((r) => [Number(r.mid), r.uname || String(r.mid)]));
-      const specSet = new Set(ups.filter((u) => u.special || u.origTag === -10).map((u) => u.mid));
+      const specSet = new Set(ups.filter((u) => isSpecialUp(u)).map((u) => u.mid));
       specialMids.value = specSet;
 
       const basePlan = buildWritePlan(groups, existing, null, { primaryOf });
@@ -260,7 +260,7 @@ export function useWriteback(
           logLines.value = [...logLines.value, msg];
         },
       });
-      // V2-2①：仅在本轮确实移动了 UP（res.undo.length > 0）时覆盖撤销记录，首步失败不清空历史记录
+      // 仅在本轮确实移动了 UP（res.undo.length > 0）时覆盖撤销记录，首步失败不清空历史记录
       if (res.undo.length > 0) {
         undoRev += 1;
         await host.storage.setUndoLog(res.undo.slice(-5000));
@@ -296,7 +296,7 @@ export function useWriteback(
       notify('没有可自动撤销的普通分组记录（特别关注需手动处理）', 'info');
       return;
     }
-    // V2-2③：撤销会向 B 站发真实 setGroup，必须二次确认防误触
+    // 撤销会向 B 站发真实 setGroup，必须二次确认防误触
     const specialTip =
       counts.special > 0
         ? `\n\n注意：另有 ${counts.special} 个「特别关注（-10）」不会自动恢复，需手动处理。`
@@ -318,7 +318,7 @@ export function useWriteback(
           logLines.value = [...logLines.value, msg];
         },
       });
-      // V2-2②：落盘前重新读取存储并核对修订号，防止撤销期间被新写回/导入替换后误裁剪（N-8）
+      // 落盘前重新读取存储并核对修订号，防止撤销期间被新写回/导入替换后误裁剪
       const latest = await host.storage.getUndoLog();
       const unchanged = revBefore === undoRev && isSameUndoLog(latest, entries);
       const remaining = pruneUndoLog(unchanged ? entries : latest, entries, res.consumed);

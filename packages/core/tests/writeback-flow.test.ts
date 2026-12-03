@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { runWriteback, runUndo, countUndoable, pruneUndoLog, DEFAULTS } from '../src/index.js';
+import {
+  runWriteback,
+  runUndo,
+  countUndoable,
+  pruneUndoLog,
+  DEFAULTS,
+  type RunWritebackDeps,
+} from '../src/index.js';
 
 function harness({ failOnBatch = -1, failCreate = false }: { failOnBatch?: number; failCreate?: boolean } = {}) {
   const calls: Array<['create', string] | ['move', number, number[]]> = [];
@@ -58,7 +65,10 @@ describe('writeback-flow (no-replay invariant & undo lifecycle)', () => {
 
   it('never replays createGroup or setGroup on failure, even if retry option is passed', async () => {
     const hCreate = harness({ failCreate: true });
-    const rc = await runWriteback([{ category: '新组', target: 'new', fids: [1, 2] }], { ...hCreate.deps, retry: 3 });
+    const rc = await runWriteback(
+      [{ category: '新组', target: 'new', fids: [1, 2] }],
+      { ...hCreate.deps, retry: 3 } as RunWritebackDeps
+    );
     expect(rc.ok).toBe(false);
     expect(rc.error?.stage).toBe('create');
     expect(hCreate.calls.filter((c) => c[0] === 'create')).toHaveLength(1);
@@ -71,7 +81,7 @@ describe('writeback-flow (no-replay invariant & undo lifecycle)', () => {
         { category: '游戏', target: 111, fids: [1, 2] },
         { category: '音乐', target: 222, fids: [3, 4] },
       ],
-      { ...hMove.deps, retry: 3 }
+      { ...hMove.deps, retry: 3 } as RunWritebackDeps
     );
     expect(rm.ok).toBe(false);
     expect(rm.completedRows).toBe(1);

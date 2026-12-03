@@ -85,7 +85,7 @@ export function useCrawler(
   const logs = ref<CrawlLogLine[]>([]);
   let logSeq = 0;
 
-  /** 可立即取消的等待（V2-7①）：点停止时通过 AbortController 毫秒级退出 */
+  /** 可立即取消的等待：点停止时通过 AbortController 毫秒级退出 */
   async function waitAbortable(ms: number): Promise<boolean> {
     if (ms <= 0) return !stopFlag.value;
     if (stopFlag.value || runAbort?.signal.aborted) return false;
@@ -225,7 +225,7 @@ export function useCrawler(
     return false;
   }
 
-  /** V2-5①：并发互斥 + 重置 stopFlag，避免连点重入或被上次停止标志秒断 */
+  /** 并发互斥 + 重置 stopFlag，避免连点重入或被上次停止标志秒断 */
   async function syncFollowings(force = false): Promise<boolean> {
     if (hasBusyTask()) return false;
     syncing.value = true;

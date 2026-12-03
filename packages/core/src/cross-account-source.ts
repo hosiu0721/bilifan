@@ -9,7 +9,7 @@ import type {
 } from '@bilifan/host-contract';
 import { classifyUp } from './classify.js';
 import { syncFollowingsAdaptive } from './followings-sync.js';
-import { normalizeUp, parseOrigTag } from './portable.js';
+import { isSpecialUp, normalizeUp, parseOrigTag } from './portable.js';
 
 /**
  * cross-account-source.ts — D27 跨号迁移三源统一解析与纯在线抓取（S1 / S2 / S3）
@@ -84,7 +84,7 @@ export function buildCloneSourceFromResults(
   const specialSet = new Set<number>();
   for (const u of ups) {
     const mid = Math.trunc(Number(u?.mid));
-    if (mid > 0 && (u.special || Number(u.origTag) === -10)) specialSet.add(mid);
+    if (mid > 0 && isSpecialUp(u)) specialSet.add(mid);
   }
   const seen = new Set<number>();
   const items: CloneSourceItem[] = [];
@@ -135,7 +135,7 @@ export function buildCloneSourceFromSnapshot(snapshot: GroupSnapshot): ParsedClo
       mid,
       uname: String(m.uname ?? `UID_${mid}`),
       category: origTag > 0 ? (tagMap.get(origTag) ?? DEFAULT_GROUP_NAME) : DEFAULT_GROUP_NAME,
-      special: Boolean(m.special || origTag === -10),
+      special: isSpecialUp({ special: m.special, origTag }),
     });
   }
   if (!items.length) throw new Error('分组快照中未找到有效 UP 成员');

@@ -16,12 +16,16 @@ import type {
   VideoItem,
 } from '@bilifan/host-contract';
 import {
-  buildBundle,
+  applyFailUpState,
+  buildNextUpSummaryForSave,
+  buildPortableBundlePayload,
+  MAX_GROUP_SNAPSHOTS,
   mergeBundle,
   mergeFollowingSummary,
   normalizeAvatarUrl,
   pruneInvalidAssignments,
-  serializeOrigTag,
+  shouldSkipEmptyVideoOverwrite,
+  summarizeVideos,
 } from '@bilifan/core';
 
 interface MetaRow {
@@ -59,16 +63,6 @@ class BilifanDexieDb extends Dexie {
       undoLogs: '++idx, fid',
     });
   }
-}
-
-function summarizeVideos(videos: VideoItem[]) {
-  return {
-    videoCount: videos.length,
-    taggedCount: videos.filter((v) => Array.isArray(v.tags) && v.tags.length > 0).length,
-    missingTname: videos.some((v) => !v.tname),
-    hasPubdate: videos.some((v) => Boolean(v.pubdate)),
-    latestAt: videos.reduce((m, v) => Math.max(m, Number(v.pubdate) || 0), 0),
-  };
 }
 
 export function createDexieStorage(dbName = 'bilifan-v2'): StoragePort {
@@ -159,45 +153,14 @@ export function createDexieStorage(dbName = 'bilifan-v2'): StoragePort {
     async saveUpVideos(mid: number, payload: SaveUpVideosPayload): Promise<void> {
       const id = Number(mid);
       const videos = payload.videos ?? [];
-      const sum = summarizeVideos(videos);
       const now = payload.fetchedAt ?? Date.now();
       await db.transaction('rw', db.ups, db.upVideos, async () => {
         const cur = await db.ups.get(id);
-        // V2-1：空视频覆盖保护（非明确 no-upload 时绝不把已有视频清空）
-        if (!videos.length && (cur?.videoCount ?? 0) > 0 && payload.emptyKind !== 'no-upload') {
+        // 空视频覆盖保护：非明确 no-upload 时绝不把已有视频清空
+        if (shouldSkipEmptyVideoOverwrite(videos, cur ?? null, payload.emptyKind)) {
           return;
         }
-        const base: UpSummary = cur ?? {
-          mid: id,
-          uname: '',
-          face: '',
-          sign: '',
-          origTag: 0,
-          special: false,
-          status: 'ok',
-          videoCount: 0,
-          taggedCount: 0,
-          missingTname: false,
-          hasPubdate: false,
-          latestAt: 0,
-          fetchedAt: 0,
-        };
-        const clearErr = videos.length > 0 || payload.emptyKind === 'no-upload';
-        const next: UpSummary = {
-          ...base,
-          ...sum,
-          fetchedAt: now,
-          status: videos.length ? 'ok' : payload.emptyKind === 'no-upload' ? 'empty' : base.status,
-          emptyKind: videos.length ? null : (payload.emptyKind ?? base.emptyKind ?? null),
-          error: clearErr ? null : (base.error ?? null),
-          errorCode: clearErr ? null : (base.errorCode ?? null),
-          fans: payload.fans != null ? payload.fans : (base.fans ?? null),
-          tids: payload.tids?.length ? payload.tids : base.tids,
-          tidsAt: payload.tids?.length ? now : base.tidsAt,
-          fetchedMode: payload.mode ?? base.fetchedMode,
-          fetchedTagLimit: payload.tagLimit ?? base.fetchedTagLimit,
-          fetchedWithTname: payload.withTname ?? base.fetchedWithTname,
-        };
+        const next = buildNextUpSummaryForSave(id, cur ?? null, payload, now);
         await db.ups.put(next);
         await db.upVideos.put({ mid: id, videos, updatedAt: now });
       });
@@ -219,13 +182,7 @@ export function createDexieStorage(dbName = 'bilifan-v2'): StoragePort {
     async failUp(mid: number, message: string, code?: number): Promise<void> {
       const cur = await db.ups.get(Number(mid));
       if (!cur) return;
-      await db.ups.put({
-        ...cur,
-        status: cur.videoCount > 0 ? cur.status : 'fail',
-        emptyKind: cur.videoCount > 0 ? cur.emptyKind : 'blocked',
-        error: message,
-        errorCode: code ?? null,
-      });
+      await db.ups.put(applyFailUpState(cur, message, code));
     },
 
     async getCategories(): Promise<CategoryDef[]> {
@@ -289,7 +246,7 @@ export function createDexieStorage(dbName = 'bilifan-v2'): StoragePort {
 
     async saveGroupSnapshot(snap: GroupSnapshot): Promise<void> {
       const prev = await this.getGroupSnapshots();
-      await setMeta('groupSnapshots', [snap, ...prev].slice(0, 10));
+      await setMeta('groupSnapshots', [snap, ...prev].slice(0, MAX_GROUP_SNAPSHOTS));
     },
 
     async exportBundle(source: string): Promise<PortableBundle> {
@@ -300,29 +257,10 @@ export function createDexieStorage(dbName = 'bilifan-v2'): StoragePort {
         this.getCategories(),
         this.getAssignments(),
       ]);
-      const followings = {
-        total: meta?.total ?? upsWithVideos.length,
-        pages: meta?.pages ?? 0,
-        ts: meta?.ts ?? Date.now(),
-        ...(meta?.truncated ? { truncated: true } : {}),
-        ...(meta?.warning ? { warning: meta.warning } : {}),
-        list: upsWithVideos
-          .filter((u) => !u.removed)
-          .map((u) => ({
-            mid: u.mid,
-            uname: u.uname,
-            face: normalizeAvatarUrl(u.face),
-            sign: u.sign,
-            mtime: 0,
-            // 统一使用 serializeOrigTag，同时保留普通分组与 -10 特别关注
-            tag: serializeOrigTag(u.origTag, u.special),
-            ...(u.special ? { special: 1 } : {}),
-          })),
-      };
-      return buildBundle({
+      return buildPortableBundlePayload({
         account,
-        followings,
-        ups: upsWithVideos as unknown as Array<Record<string, unknown>>,
+        meta,
+        upsWithVideos,
         categories,
         assignments,
         source,

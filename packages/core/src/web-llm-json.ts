@@ -11,9 +11,9 @@ import { chunk, UNCLASSIFIED } from './plan.js';
  */
 
 export const WEB_AI_SCHEMA = 'bilifan-web-ai/1' as const;
-export const DEFAULT_WEB_AI_SHARD_SIZE = 80;
-export const MIN_WEB_AI_SHARD_SIZE = 40;
-export const MAX_WEB_AI_SHARD_SIZE = 120;
+const DEFAULT_WEB_AI_SHARD_SIZE = 80;
+const MIN_WEB_AI_SHARD_SIZE = 40;
+const MAX_WEB_AI_SHARD_SIZE = 120;
 
 export interface WebAiExportItem {
   mid: number;

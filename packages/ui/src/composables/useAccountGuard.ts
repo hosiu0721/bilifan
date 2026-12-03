@@ -1,5 +1,5 @@
 import { computed, ref, type Ref } from 'vue';
-import type { AccountInfo, BiliRelationTag, UpSummary } from '@bilifan/host-contract';
+import type { AccountInfo, BiliRelationTag, StoredAccountEntry, UpSummary } from '@bilifan/host-contract';
 import { isSpecialUp } from '@bilifan/core';
 import type { OrigGroupOption } from '../components/StepCategoryPanel.vue';
 import type { HostEnv } from '../context/host.js';
@@ -55,10 +55,35 @@ export function useAccountGuard(
   existingGroups: Ref<BiliRelationTag[]>
 ) {
   const storedAccount = ref<AccountInfo | null>(null);
+  const otherStoredAccounts = ref<StoredAccountEntry[]>([]);
+
+  async function refreshStoredAccountsList(): Promise<StoredAccountEntry[]> {
+    if (!host.storage.listStoredAccounts) {
+      otherStoredAccounts.value = [];
+      return [];
+    }
+    try {
+      const [all, activeScope] = await Promise.all([
+        host.storage.listStoredAccounts(),
+        host.storage.getActiveAccountScope?.() ?? Promise.resolve(0),
+      ]);
+      const selfMid =
+        Number(activeScope) > 0
+          ? Math.trunc(Number(activeScope))
+          : Number(storedAccount.value?.mid) || Number(currentAccount.value?.mid) || 0;
+      const filtered = all.filter((a) => Number(a.mid) > 0 && Number(a.mid) !== selfMid);
+      otherStoredAccounts.value = filtered;
+      return filtered;
+    } catch {
+      otherStoredAccounts.value = [];
+      return [];
+    }
+  }
 
   async function refreshStoredAccount(): Promise<AccountInfo | null> {
     const acc = await host.storage.getAccount();
     storedAccount.value = acc;
+    await refreshStoredAccountsList();
     return acc;
   }
 
@@ -67,6 +92,7 @@ export function useAccountGuard(
     if (next) {
       await host.storage.setAccount(next);
     }
+    await refreshStoredAccountsList();
   }
 
   const accountMismatch = computed(() =>
@@ -109,9 +135,11 @@ export function useAccountGuard(
 
   return {
     storedAccount,
+    otherStoredAccounts,
     accountMismatch,
     origGroupOptions,
     refreshStoredAccount,
+    refreshStoredAccountsList,
     updateStoredAccount,
     confirmAccountAction,
   };

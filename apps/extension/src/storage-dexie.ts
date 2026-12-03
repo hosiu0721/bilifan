@@ -36,6 +36,7 @@ import {
   maybeMigrateLegacyDexieDb,
   normalizeScopeUid,
   readActiveUidFromLocal,
+  readDexieAccountCategories,
   readStoredUidsFromLocal,
   removeStoredUidFromLocal,
   resolveDexieDbName,
@@ -99,6 +100,10 @@ export function createDexieStorage(baseName = 'bilifan-v2'): StoragePort {
 
     async listStoredAccounts(): Promise<StoredAccountEntry[]> {
       return collectDexieStoredAccounts(baseName, activeUid, db);
+    },
+
+    async getAccountCategories(uid: number): Promise<CategoryDef[]> {
+      return readDexieAccountCategories(baseName, activeUid, db, uid);
     },
 
     async deleteStoredAccount(uid: number): Promise<void> {

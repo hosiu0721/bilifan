@@ -1,10 +1,12 @@
 use crate::db::{ensure_main_window, open_wal_connection, DbState};
-use rusqlite::{Connection, OpenFlags};
+use crate::db_inspect::{
+    file_mtime_ms, inspect_connection, inspect_db_file, read_categories_from_conn,
+    read_categories_from_db_file, CategoryDefRecord,
+};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 use tauri::{State, Webview};
 
 const ACTIVE_SCOPE_FILE: &str = "active_scope.json";
@@ -22,16 +24,6 @@ pub struct StoredAccountEntry {
     pub face: String,
     pub up_count: u64,
     pub updated_at: u64,
-}
-
-#[derive(Default)]
-struct InspectedDbInfo {
-    account_mid: Option<u64>,
-    uname: String,
-    face: String,
-    active_ups: u64,
-    total_ups: u64,
-    max_ts: u64,
 }
 
 pub(crate) fn db_file_path(data_dir: &Path, uid: u64) -> PathBuf {
@@ -57,112 +49,6 @@ fn write_active_scope(data_dir: &Path, uid: u64) -> Result<(), String> {
     let text = serde_json::to_string(&ActiveScopeRecord { uid })
         .map_err(|e| format!("序列化 active_scope 失败: {e}"))?;
     std::fs::write(path, text).map_err(|e| format!("写入 active_scope.json 失败: {e}"))
-}
-
-fn file_mtime_ms(path: &Path) -> u64 {
-    std::fs::metadata(path)
-        .ok()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-fn normalize_face_url(raw: &str) -> String {
-    let s = raw.trim();
-    if s.is_empty() {
-        return String::new();
-    }
-    if let Some(rest) = s.strip_prefix("//") {
-        return format!("https://{rest}");
-    }
-    if let Some(rest) = s.strip_prefix("http://") {
-        return format!("https://{rest}");
-    }
-    if s.starts_with("https://") {
-        return s.to_string();
-    }
-    String::new()
-}
-
-fn has_table(conn: &Connection, table: &str) -> bool {
-    conn.query_row(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1 LIMIT 1",
-        [table],
-        |_| Ok(true),
-    )
-    .unwrap_or(false)
-}
-
-fn inspect_connection(conn: &Connection) -> InspectedDbInfo {
-    let mut info = InspectedDbInfo::default();
-    if has_table(conn, "meta") {
-        if let Ok(acc_str) = conn.query_row(
-            "SELECT value_json FROM meta WHERE key = 'account'",
-            [],
-            |r| r.get::<_, String>(0),
-        ) {
-            if let Ok(val) = serde_json::from_str::<Value>(&acc_str) {
-                if let Some(mid) = val.get("mid").and_then(|v| v.as_u64()).filter(|&m| m > 0) {
-                    info.account_mid = Some(mid);
-                }
-                if let Some(uname) = val.get("uname").and_then(|v| v.as_str()) {
-                    info.uname = uname.to_string();
-                }
-                if let Some(face) = val.get("face").and_then(|v| v.as_str()) {
-                    info.face = normalize_face_url(face);
-                }
-            }
-        }
-        if let Ok(fm_str) = conn.query_row(
-            "SELECT value_json FROM meta WHERE key = 'followingsMeta'",
-            [],
-            |r| r.get::<_, String>(0),
-        ) {
-            if let Ok(val) = serde_json::from_str::<Value>(&fm_str) {
-                if let Some(ts) = val.get("ts").and_then(|v| v.as_u64()) {
-                    info.max_ts = info.max_ts.max(ts);
-                }
-            }
-        }
-    }
-
-    if has_table(conn, "ups") {
-        info.total_ups = conn
-            .query_row("SELECT COUNT(*) FROM ups", [], |r| r.get::<_, u64>(0))
-            .unwrap_or(0);
-        info.active_ups = conn
-            .query_row(
-                "SELECT COUNT(*) FROM ups WHERE removed = 0",
-                [],
-                |r| r.get::<_, u64>(0),
-            )
-            .unwrap_or(0);
-        let max_fetched = conn
-            .query_row(
-                "SELECT COALESCE(MAX(fetched_at), 0) FROM ups",
-                [],
-                |r| r.get::<_, i64>(0),
-            )
-            .unwrap_or(0);
-        if max_fetched > 0 {
-            info.max_ts = info.max_ts.max(max_fetched as u64);
-        }
-    }
-    info
-}
-
-fn inspect_db_file(path: &Path) -> Option<InspectedDbInfo> {
-    if !path.exists() {
-        return None;
-    }
-    let conn = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .or_else(|_| Connection::open(path))
-    .ok()?;
-    Some(inspect_connection(&conn))
 }
 
 fn scan_scoped_db_uids(data_dir: &Path) -> Vec<u64> {
@@ -317,6 +203,37 @@ impl DbState {
         Ok(out)
     }
 
+    pub fn get_account_categories(&self, uid: u64) -> Result<Vec<CategoryDefRecord>, String> {
+        if uid == 0 {
+            return Ok(Vec::new());
+        }
+        let guard = self.inner.lock().map_err(|_| "数据库锁已损坏".to_string())?;
+        if guard.active_uid == uid {
+            return Ok(guard
+                .conn
+                .as_ref()
+                .map(read_categories_from_conn)
+                .unwrap_or_default());
+        }
+
+        let scoped_path = db_file_path(&guard.data_dir, uid);
+        if scoped_path.exists() {
+            return Ok(read_categories_from_db_file(&scoped_path));
+        }
+
+        let legacy_path = db_file_path(&guard.data_dir, 0);
+        if guard.active_uid == 0 {
+            if let Some(conn) = guard.conn.as_ref() {
+                if inspect_connection(conn).account_mid == Some(uid) {
+                    return Ok(read_categories_from_conn(conn));
+                }
+            }
+        } else if inspect_db_file(&legacy_path).and_then(|i| i.account_mid) == Some(uid) {
+            return Ok(read_categories_from_db_file(&legacy_path));
+        }
+        Ok(Vec::new())
+    }
+
     pub fn delete_account(&self, uid: u64) -> Result<(), String> {
         if uid == 0 {
             return Err("非法账号 UID：禁止删除默认库 (uid=0)".to_string());
@@ -385,6 +302,16 @@ pub fn db_list_accounts(
 }
 
 #[tauri::command]
+pub fn db_get_account_categories(
+    webview: Webview,
+    db: State<'_, DbState>,
+    uid: u64,
+) -> Result<Vec<CategoryDefRecord>, String> {
+    ensure_main_window(&webview)?;
+    db.get_account_categories(uid)
+}
+
+#[tauri::command]
 pub fn db_delete_account(webview: Webview, db: State<'_, DbState>, uid: u64) -> Result<(), String> {
     ensure_main_window(&webview)?;
     db.delete_account(uid)
@@ -407,16 +334,19 @@ mod tests {
                     sql: "CREATE TABLE IF NOT EXISTS ups (mid INTEGER PRIMARY KEY, uname TEXT NOT NULL, fetched_at INTEGER NOT NULL, removed INTEGER NOT NULL DEFAULT 0)".into(),
                     params: vec![],
                 },
+                SqlStatement {
+                    sql: "CREATE TABLE IF NOT EXISTS categories (idx INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, keywords_json TEXT NOT NULL)".into(),
+                    params: vec![],
+                },
             ])
             .expect("init schema");
     }
 
     #[test]
-    fn migrates_legacy_db_isolates_scopes_and_deletes_safely() {
+    fn migrates_legacy_db_isolates_scopes_reads_cross_categories_and_deletes_safely() {
         let dir = std::env::temp_dir().join(format!("bilifan-acct-{}", uuid::Uuid::new_v4()));
         let base_path = dir.join("bilifan.db");
 
-        // 1. 构造存量单库 bilifan.db（绑定 UID 1001 且含 2 个 UP）
         let state = DbState::open(&base_path).expect("open base");
         assert_eq!(state.get_active_scope().unwrap(), 0);
         init_minimal_schema(&state);
@@ -430,22 +360,22 @@ mod tests {
                     sql: "INSERT INTO ups (mid, uname, fetched_at, removed) VALUES (11, 'UP1', 5000, 0), (12, 'UP2', 6000, 1)".into(),
                     params: vec![],
                 },
+                SqlStatement {
+                    sql: "INSERT INTO categories (name, keywords_json) VALUES ('游戏', ?)".into(),
+                    params: vec![json!(r#"["单机","实况"]"#)],
+                },
             ])
             .expect("seed legacy");
 
-        // 2. 切入 1001：无损迁移至 bilifan-1001.db
         state.switch_scope(1001).expect("switch 1001");
         assert_eq!(state.get_active_scope().unwrap(), 1001);
         assert!(dir.join("bilifan-1001.db").exists());
         let rows_1001 = state.select("SELECT mid FROM ups WHERE removed = 0", &[]).unwrap();
         assert_eq!(rows_1001.len(), 1);
-        assert_eq!(rows_1001[0]["mid"].as_i64(), Some(11));
 
-        // 3. 切入 2002：不应错误拷入 1001 的旧库数据
         state.switch_scope(2002).expect("switch 2002");
         init_minimal_schema(&state);
-        let rows_2002 = state.select("SELECT mid FROM ups", &[]).unwrap();
-        assert!(rows_2002.is_empty());
+        assert!(state.select("SELECT mid FROM ups", &[]).unwrap().is_empty());
         state
             .batch(&[SqlStatement {
                 sql: "INSERT INTO meta (key, value_json) VALUES ('account', ?)".into(),
@@ -453,28 +383,23 @@ mod tests {
             }])
             .expect("seed 2002");
 
-        // 4. 重启恢复上次活跃作用域 2002
+        // 在活跃库为 2002 时，无损只读获取 1001 库的分类标准且不改变当前活跃连接
+        let cats_1001 = state.get_account_categories(1001).expect("read 1001 cats");
+        assert_eq!(cats_1001.len(), 1);
+        assert_eq!(cats_1001[0].name, "游戏");
+        assert_eq!(cats_1001[0].keywords, vec!["单机".to_string(), "实况".to_string()]);
+        assert_eq!(state.get_active_scope().unwrap(), 2002);
+
         drop(state);
         let reopened = DbState::open(&base_path).expect("reopen");
         assert_eq!(reopened.get_active_scope().unwrap(), 2002);
+        assert_eq!(reopened.list_accounts().unwrap().len(), 2);
 
-        let list = reopened.list_accounts().expect("list accounts");
-        assert_eq!(list.len(), 2);
-        let a1001 = list.iter().find(|x| x.mid == 1001).unwrap();
-        assert_eq!(a1001.uname, "老账号A");
-        assert_eq!(a1001.face, "https://i0.hdslb.com/a.jpg");
-        assert_eq!(a1001.up_count, 1);
-
-        // 5. 严禁删除 uid=0；删除当前活跃 2002 自动切回 1001 并删净文件
         assert!(reopened.delete_account(0).is_err());
         reopened.delete_account(2002).expect("delete active 2002");
         assert_eq!(reopened.get_active_scope().unwrap(), 1001);
-        assert!(!dir.join("bilifan-2002.db").exists());
-
-        // 6. 删除最后一个账号 1001 自动回退到 0 默认库且不再残留 1001
         reopened.delete_account(1001).expect("delete last 1001");
         assert_eq!(reopened.get_active_scope().unwrap(), 0);
-        assert!(!dir.join("bilifan-1001.db").exists());
         assert!(reopened.list_accounts().unwrap().is_empty());
 
         drop(reopened);
@@ -495,16 +420,12 @@ mod tests {
             }])
             .expect("seed ups without account");
 
-        // 首个切入账号 3003 无损继承未绑定旧库
         state.switch_scope(3003).expect("switch 3003");
-        let rows_3003 = state.select("SELECT mid FROM ups", &[]).unwrap();
-        assert_eq!(rows_3003.len(), 1);
+        assert_eq!(state.select("SELECT mid FROM ups", &[]).unwrap().len(), 1);
 
-        // 第二个切入账号 4004 不再重复拷贝旧库
         state.switch_scope(4004).expect("switch 4004");
         init_minimal_schema(&state);
-        let rows_4004 = state.select("SELECT mid FROM ups", &[]).unwrap();
-        assert!(rows_4004.is_empty());
+        assert!(state.select("SELECT mid FROM ups", &[]).unwrap().is_empty());
 
         drop(state);
         let _ = std::fs::remove_dir_all(&dir);

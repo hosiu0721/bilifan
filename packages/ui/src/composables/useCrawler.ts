@@ -1,5 +1,5 @@
 import { computed, reactive, ref } from 'vue';
-import type { AccountInfo, CrawlScope, FetchMode, UpSummary } from '@bilifan/host-contract';
+import type { AccountInfo, CrawlScope, FetchMode, NormalizedTarget, UpSummary, WorkPlanItem } from '@bilifan/host-contract';
 import {
   isRiskCode,
   normalizeAvatarUrl,
@@ -10,6 +10,16 @@ import {
   TAG_LIMIT_BY_MODE,
 } from '@bilifan/core';
 import type { HostEnv } from '../context/host.js';
+import {
+  buildResumeWorkItems,
+  clearCrawlResume,
+  filterValidResumeBatch,
+  markMidDoneInResume,
+  readCrawlResume,
+  resolveCrawlResumeKey,
+  writeCrawlResume,
+  type CrawlResumeBatch,
+} from './crawlBatchResume.js';
 
 export interface CrawlLogLine {
   id: number;
@@ -84,6 +94,31 @@ export function useCrawler(
   const tidsProgress = reactive({ done: 0, total: 0, ok: 0, fail: 0 });
   const logs = ref<CrawlLogLine[]>([]);
   let logSeq = 0;
+  const activeScopeUid = ref(0);
+  const storedAccountMid = ref(0);
+  const resumeBatch = ref<CrawlResumeBatch | null>(null);
+  const resumeCount = computed(() => resumeBatch.value?.remainingMids.length ?? 0);
+
+  function currentResumeKey(): string {
+    return resolveCrawlResumeKey(activeScopeUid.value, storedAccountMid.value || account.value?.mid);
+  }
+
+  function syncResumeState(): void {
+    const key = currentResumeKey();
+    const raw = readCrawlResume(key);
+    const valid = filterValidResumeBatch(raw, ups.value);
+    if (raw && !valid) clearCrawlResume(key);
+    resumeBatch.value = valid;
+  }
+
+  function discardCrawlResume(silent = false): void {
+    clearCrawlResume(currentResumeKey());
+    if (activeScopeUid.value === 0 && account.value?.mid) {
+      clearCrawlResume(resolveCrawlResumeKey(0, 0));
+    }
+    resumeBatch.value = null;
+    if (!silent) notify('已放弃未完成的抓取续传批次', 'info');
+  }
 
   /** 可立即取消的等待：点停止时通过 AbortController 毫秒级退出 */
   async function waitAbortable(ms: number): Promise<boolean> {
@@ -125,17 +160,21 @@ export function useCrawler(
   });
 
   async function refreshLocal(): Promise<void> {
-    const [acc, meta, list] = await Promise.all([
+    const [acc, meta, list, scopeUid] = await Promise.all([
       host.storage.getAccount(),
       host.storage.getFollowingsMeta(),
       host.storage.listUps(),
+      host.storage.getActiveAccountScope?.() ?? Promise.resolve(0),
     ]);
+    activeScopeUid.value = Number(scopeUid) > 0 ? Math.trunc(Number(scopeUid)) : 0;
+    storedAccountMid.value = Number(acc?.mid) > 0 ? Math.trunc(Number(acc?.mid)) : 0;
     account.value = acc ? { ...acc, face: normalizeAvatarUrl(acc.face) } : null;
     followingsTotal.value = meta?.total ?? list.length;
     followingsTs.value = meta?.ts ?? 0;
     followingsTruncated.value = Boolean(meta?.truncated);
     followingsWarning.value = meta?.warning ?? '';
     ups.value = list;
+    syncResumeState();
   }
 
   async function checkChannel(): Promise<boolean> {
@@ -149,7 +188,9 @@ export function useCrawler(
         const stored = await host.storage.getAccount();
         if (!stored?.mid || ups.value.length === 0 || Number(stored.mid) === Number(info.mid)) {
           await host.storage.setAccount(info);
+          storedAccountMid.value = Number(info.mid) > 0 ? Math.trunc(Number(info.mid)) : 0;
           await onStoredAccountChanged?.();
+          syncResumeState();
         }
         channelText.value = me.csrf ? '通道就绪' : '通道就绪（缺 CSRF）';
       } else {
@@ -239,6 +280,123 @@ export function useCrawler(
     }
   }
 
+  function buildTarget(): NormalizedTarget {
+    return normalizeTarget({
+      mode: config.mode,
+      recentN: config.recentN,
+      hotN: config.hotN,
+      withTname: config.withTname,
+      withInfo: config.withInfo,
+    });
+  }
+
+  async function runCrawlBatch(
+    items: Array<{ up: UpSummary; plan: WorkPlanItem }>,
+    target: NormalizedTarget,
+    resumeKey: string,
+    skippedCount: number
+  ): Promise<void> {
+    const speedCfg = SPEED_GAP[config.speed];
+    await host.channel.config({ interval: speedCfg.interval, concurrency: speedCfg.concurrency });
+    let activeMode: FetchMode = config.mode;
+    Object.assign(progress, {
+      done: 0,
+      total: items.length,
+      ok: 0,
+      filled: 0,
+      fail: 0,
+      skipped: skippedCount,
+      phase: items.length ? `计划抓取 ${items.length} 个 UP` : '全部已达标',
+    });
+
+    let failStreak = 0;
+    for (const { up, plan } of items) {
+      if (stopFlag.value) break;
+      progress.phase = `处理 ${up.uname || up.mid}（${progress.done + 1}/${progress.total}）`;
+      let breakAfterMark = false;
+      try {
+        if (plan.action === 'fill') {
+          const videos = await host.storage.getVideos(up.mid);
+          const res = await host.channel.fillUp({
+            up: { ...up, videos },
+            plan,
+            target: { ...target, mode: activeMode, tagLimit: TAG_LIMIT_BY_MODE[activeMode] },
+          });
+          await host.storage.saveUpVideos(up.mid, {
+            videos: res.videos,
+            emptyKind: up.emptyKind ?? null,
+            tids: res.tids,
+            fans: res.fans,
+            mode: activeMode,
+            tagLimit: TAG_LIMIT_BY_MODE[activeMode],
+            withTname: target.withTname,
+          });
+          progress.filled += 1;
+          failStreak = 0;
+          addLog(`补抓 ${up.uname}：+${res.filled.tags} 标签 / +${res.filled.list} 热门`, 'ok');
+        } else {
+          const res = await host.channel.upVideos({
+            mid: up.mid,
+            mode: activeMode,
+            recentN: target.recentN,
+            hotN: target.hotN,
+            tagLimit: TAG_LIMIT_BY_MODE[activeMode],
+            withTname: target.withTname,
+            withFans: config.withInfo,
+          });
+          await host.storage.saveUpVideos(up.mid, {
+            videos: res.videos,
+            emptyKind: res.emptyKind ?? null,
+            tids: res.tids,
+            fans: res.fans,
+            mode: activeMode,
+            tagLimit: TAG_LIMIT_BY_MODE[activeMode],
+            withTname: target.withTname,
+          });
+          progress.ok += 1;
+          failStreak = 0;
+          addLog(`抓取 ${up.uname}：${res.videos.length} 个视频`, 'ok');
+        }
+      } catch (e) {
+        const err = e as { code?: number; message?: string };
+        progress.fail += 1;
+        failStreak += 1;
+        await host.storage.failUp(up.mid, err?.message ?? String(e), err?.code);
+        addLog(`失败 ${up.uname}：${err?.message ?? String(e)}`, 'err');
+
+        if (isRiskCode(err?.code)) {
+          if (activeMode !== 'lite') {
+            activeMode = 'lite';
+            addLog('触发风控，自动降级为省流模式并冷却 8 秒', 'warn');
+          }
+          if (!(await waitAbortable(8000))) breakAfterMark = true;
+        } else if (failStreak >= 5) {
+          addLog('连续失败 5 次，自动暂停抓取，避免持续触发风控', 'warn');
+          breakAfterMark = true;
+        }
+      }
+
+      resumeBatch.value = markMidDoneInResume(resumeKey, up.mid);
+      progress.done += 1;
+      if (breakAfterMark) break;
+
+      if (progress.done % 5 === 0) await refreshLocal();
+      if (!stopFlag.value && items.length > 30 && progress.done % 25 === 0 && progress.done < items.length) {
+        const rest = batchRestMs();
+        progress.phase = `已处理 ${progress.done} 个 UP，短歇 ${(rest / 1000).toFixed(1)}s 防风控…`;
+        addLog(progress.phase, 'info');
+        if (!(await waitAbortable(rest))) break;
+      } else if (!stopFlag.value && speedCfg.gapMs > 0) {
+        if (!(await waitAbortable(jitterMs(speedCfg.gapMs, 0.3)))) break;
+      }
+    }
+
+    await refreshLocal();
+    if (progress.ok + progress.filled > 0) await onDataUpdated?.();
+    progress.phase = stopFlag.value ? '已手动停止' : `抓取完成（成功 ${progress.ok + progress.filled}，失败 ${progress.fail}）`;
+    notify(progress.phase, progress.fail > 0 ? 'warn' : 'ok');
+  }
+
   async function startCrawl(): Promise<void> {
     if (hasBusyTask()) return;
     stopFlag.value = false;
@@ -254,116 +412,73 @@ export function useCrawler(
         if (!loggedIn) return;
       }
 
-      const speedCfg = SPEED_GAP[config.speed];
-      await host.channel.config({ interval: speedCfg.interval, concurrency: speedCfg.concurrency });
-
-      let activeMode: FetchMode = config.mode;
-      const target = normalizeTarget({
-        mode: activeMode,
-        recentN: config.recentN,
-        hotN: config.hotN,
-        withTname: config.withTname,
-        withInfo: config.withInfo,
-      });
+      const target = buildTarget();
       const ttl = config.scope === 'all' ? -1 : config.ttlHours;
       const planned = planAll(ups.value, target, { ttlHours: ttl, limit: config.limit, scope: config.scope });
 
-      Object.assign(progress, {
-        done: 0,
-        total: planned.items.length,
-        ok: 0,
-        filled: 0,
-        fail: 0,
-        skipped: planned.stats.skip,
-        phase: planned.items.length ? `计划抓取 ${planned.items.length} 个 UP` : '全部已达标',
-      });
       addLog(planned.stats.summary);
       if (!planned.items.length) {
+        Object.assign(progress, {
+          done: 0,
+          total: 0,
+          ok: 0,
+          filled: 0,
+          fail: 0,
+          skipped: planned.stats.skip,
+          phase: '全部已达标',
+        });
         notify('当前范围内没有需要抓取的 UP', 'info');
         return;
       }
 
-      let failStreak = 0;
-      for (const { up, plan } of planned.items) {
-        if (stopFlag.value) break;
-        progress.phase = `处理 ${up.uname || up.mid}（${progress.done + 1}/${progress.total}）`;
-        try {
-          if (plan.action === 'fill') {
-            const videos = await host.storage.getVideos(up.mid);
-            const res = await host.channel.fillUp({
-              up: { ...up, videos },
-              plan,
-              target: { ...target, mode: activeMode, tagLimit: TAG_LIMIT_BY_MODE[activeMode] },
-            });
-            await host.storage.saveUpVideos(up.mid, {
-              videos: res.videos,
-              emptyKind: up.emptyKind ?? null,
-              tids: res.tids,
-              fans: res.fans,
-              mode: activeMode,
-              tagLimit: TAG_LIMIT_BY_MODE[activeMode],
-              withTname: target.withTname,
-            });
-            progress.filled += 1;
-            failStreak = 0;
-            addLog(`补抓 ${up.uname}：+${res.filled.tags} 标签 / +${res.filled.list} 热门`, 'ok');
-          } else {
-            const res = await host.channel.upVideos({
-              mid: up.mid,
-              mode: activeMode,
-              recentN: target.recentN,
-              hotN: target.hotN,
-              tagLimit: TAG_LIMIT_BY_MODE[activeMode],
-              withTname: target.withTname,
-              withFans: config.withInfo,
-            });
-            await host.storage.saveUpVideos(up.mid, {
-              videos: res.videos,
-              emptyKind: res.emptyKind ?? null,
-              tids: res.tids,
-              fans: res.fans,
-              mode: activeMode,
-              tagLimit: TAG_LIMIT_BY_MODE[activeMode],
-              withTname: target.withTname,
-            });
-            progress.ok += 1;
-            failStreak = 0;
-            addLog(`抓取 ${up.uname}：${res.videos.length} 个视频`, 'ok');
-          }
-        } catch (e) {
-          const err = e as { code?: number; message?: string };
-          progress.fail += 1;
-          failStreak += 1;
-          await host.storage.failUp(up.mid, err?.message ?? String(e), err?.code);
-          addLog(`失败 ${up.uname}：${err?.message ?? String(e)}`, 'err');
+      const resumeKey = currentResumeKey();
+      resumeBatch.value = writeCrawlResume(resumeKey, {
+        remainingMids: planned.items.map((i) => i.up.mid),
+        totalPlanned: planned.items.length,
+        updatedAt: Date.now(),
+      });
+      await runCrawlBatch(planned.items, target, resumeKey, planned.stats.skip);
+    } finally {
+      running.value = false;
+      darkOverlay.value = false;
+      runAbort = null;
+      await host.platform.setKeepAwake?.(false);
+    }
+  }
 
-          if (isRiskCode(err?.code)) {
-            if (activeMode !== 'lite') {
-              activeMode = 'lite';
-              addLog('触发风控，自动降级为省流模式并冷却 8 秒', 'warn');
-            }
-            if (!(await waitAbortable(8000))) break;
-          } else if (failStreak >= 5) {
-            addLog('连续失败 5 次，自动暂停抓取，避免持续触发风控', 'warn');
-            break;
-          }
-        }
-        progress.done += 1;
-        if (progress.done % 5 === 0) await refreshLocal();
-        if (!stopFlag.value && planned.items.length > 30 && progress.done % 25 === 0 && progress.done < planned.items.length) {
-          const rest = batchRestMs();
-          progress.phase = `已处理 ${progress.done} 个 UP，短歇 ${(rest / 1000).toFixed(1)}s 防风控…`;
-          addLog(progress.phase, 'info');
-          if (!(await waitAbortable(rest))) break;
-        } else if (!stopFlag.value && speedCfg.gapMs > 0) {
-          if (!(await waitAbortable(jitterMs(speedCfg.gapMs, 0.3)))) break;
-        }
+  async function resumeCrawl(): Promise<void> {
+    if (hasBusyTask()) return;
+    syncResumeState();
+    const batch = resumeBatch.value;
+    if (!batch?.remainingMids.length) {
+      notify('当前没有可继续的未完成抓取批次', 'info');
+      return;
+    }
+
+    stopFlag.value = false;
+    running.value = true;
+    runAbort = new AbortController();
+    await host.platform.setKeepAwake?.(true);
+    try {
+      const loggedIn = await checkChannel();
+      if (!loggedIn) return;
+
+      const target = buildTarget();
+      const items = buildResumeWorkItems(batch.remainingMids, ups.value, target, config.scope, config.ttlHours);
+      if (!items.length) {
+        discardCrawlResume(true);
+        notify('挂起批次中的 UP 已不存在，已清除续抓记录', 'info');
+        return;
       }
 
-      await refreshLocal();
-      if (progress.ok + progress.filled > 0) await onDataUpdated?.();
-      progress.phase = stopFlag.value ? '已手动停止' : `抓取完成（成功 ${progress.ok + progress.filled}，失败 ${progress.fail}）`;
-      notify(progress.phase, progress.fail > 0 ? 'warn' : 'ok');
+      const resumeKey = currentResumeKey();
+      resumeBatch.value = writeCrawlResume(resumeKey, {
+        remainingMids: items.map((i) => i.up.mid),
+        totalPlanned: batch.totalPlanned,
+        updatedAt: Date.now(),
+      });
+      addLog(`继续上次抓取：剩余 ${items.length} 个 UP（原计划 ${batch.totalPlanned} 个）`);
+      await runCrawlBatch(items, target, resumeKey, 0);
     } finally {
       running.value = false;
       darkOverlay.value = false;
@@ -449,10 +564,14 @@ export function useCrawler(
     logs,
     stats,
     planPreview,
+    resumeBatch,
+    resumeCount,
     refreshLocal,
     checkChannel,
     syncFollowings,
     startCrawl,
+    resumeCrawl,
+    discardCrawlResume,
     stopCrawl,
     fillMissingTids,
   };

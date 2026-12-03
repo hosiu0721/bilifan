@@ -20,6 +20,7 @@ const props = defineProps<{
   logs: CrawlLogLine[];
   followingsTruncated?: boolean;
   followingsWarning?: string;
+  resumeCount?: number;
 }>();
 
 const anyBusy = computed(() => props.running || props.syncing || props.tidsRunning || Boolean(props.otherBusy));
@@ -27,6 +28,8 @@ const anyBusy = computed(() => props.running || props.syncing || props.tidsRunni
 const emit = defineEmits<{
   syncFollowings: [];
   startCrawl: [];
+  resumeCrawl: [];
+  discardResume: [];
   stopCrawl: [];
   fillTids: [];
   clearCache: [];
@@ -173,7 +176,34 @@ const pct = computed(() => {
           >
             暗屏省电
           </button>
-          <button v-if="!running" type="button" class="bf-btn bf-btn-primary" :disabled="anyBusy" @click="emit('startCrawl')">开始抓取</button>
+          <button
+            v-if="!running && (resumeCount ?? 0) > 0"
+            type="button"
+            class="bf-btn bf-btn-primary"
+            :disabled="anyBusy"
+            @click="emit('resumeCrawl')"
+          >
+            继续上次抓取（剩余 {{ resumeCount }} 人）
+          </button>
+          <button
+            v-if="!running && (resumeCount ?? 0) > 0"
+            type="button"
+            class="bf-btn bf-btn-ghost"
+            :disabled="anyBusy"
+            @click="emit('discardResume')"
+          >
+            放弃续抓
+          </button>
+          <button
+            v-if="!running"
+            type="button"
+            class="bf-btn"
+            :class="{ 'bf-btn-primary': !(resumeCount ?? 0) }"
+            :disabled="anyBusy"
+            @click="emit('startCrawl')"
+          >
+            {{ (resumeCount ?? 0) > 0 ? '重新开始抓取' : '开始抓取' }}
+          </button>
           <button v-else type="button" class="bf-btn bf-btn-danger" @click="emit('stopCrawl')">停止抓取</button>
           <button type="button" class="bf-btn" :disabled="stats.ups === 0" @click="emit('nextStep')">下一步：数据检查</button>
         </div>

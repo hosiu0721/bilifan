@@ -1,0 +1,92 @@
+/* m8.css — 阶段 M8-2：分类芯片管理、同类合并栏、全清确认条与跨账号复制分类条样式 */
+
+.bf-cat-manager {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.bf-cat-manager-head {
+  margin-top: 0;
+}
+.bf-chip-del {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--bf-muted);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+}
+.bf-chip-del:hover {
+  background: #e4e5e9;
+  color: var(--bf-err);
+}
+
+.bf-merge-bar {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid #bae6fd;
+  border-radius: 6px;
+  background: #f0f9ff;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.bf-merge-head {
+  font-size: 13px;
+  color: #0369a1;
+  font-weight: 500;
+}
+.bf-merge-actions {
+  margin-top: 4px;
+}
+.bf-input-sm {
+  min-height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--bf-border);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--bf-text);
+  font: inherit;
+  width: 160px;
+}
+
+.bf-clear-confirm {
+  margin-top: 8px;
+  border-color: #fecaca;
+  background: #fef2f2;
+}
+.bf-clear-confirm-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.bf-acct-copy-bar {
+  margin-top: 8px;
+}
+.bf-acct-copy-bar select {
+  min-height: 34px;
+  padding: 0 8px;
+  border: 1px solid var(--bf-border);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--bf-text);
+  font: inherit;
+}
+
+@media (max-width: 767px) {
+  .bf-chip-del {
+    width: 24px;
+    height: 24px;
+  }
+  .bf-input-sm {
+    width: 100%;
+    min-height: 40px;
+  }
+}

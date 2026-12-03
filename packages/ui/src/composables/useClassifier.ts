@@ -1,36 +1,36 @@
 import { computed, ref } from 'vue';
-import type { CategoryDef, ClassifyGroup, ClassifyResult } from '@bilifan/host-contract';
+import type { CategoryDef, ClassifyGroup, ClassifyResult, UpSummary } from '@bilifan/host-contract';
 import {
   categoriesFromSelection,
   classifyAll,
   extractCandidates,
   groupResults,
-  isSpecialUp,
   MAX_NAME_LEN,
-  normalizeAvatarUrl,
+  norm,
   parseCategories,
   PRESETS,
   pruneInvalidAssignments,
   UNCLASSIFIED,
   type CandidateItem,
 } from '@bilifan/core';
-import { csvCell, type HostEnv } from '../context/host.js';
+import type { HostEnv } from '../context/host.js';
+import {
+  buildResultsCsvText,
+  filterUpsByClassifyScope,
+  formatCategoriesText,
+  mapClassifyOutputs,
+  mergeCandidatesIntoCategories,
+  mergeCategoryDefs,
+  mergeCategoryLists,
+  migrateAssignmentsOnMerge,
+  type ClassifyScope,
+} from './classifierHelpers.js';
 
-export type ClassifyScope = 'all' | 'unclassified' | 'orig-group' | 'selected';
+export type { ClassifyScope };
 
 export interface RunClassifyOptions {
   silent?: boolean;
   selectedMids?: ReadonlySet<number>;
-}
-
-function formatCategoriesText(cats: ReadonlyArray<CategoryDef>): string {
-  return cats
-    .map((c) => {
-      const kws = (c.keywords ?? []).filter(Boolean);
-      if (kws.length === 1 && kws[0] === c.name) return c.name;
-      return `${c.name}: ${kws.join(', ')}`;
-    })
-    .join('\n');
 }
 
 export function useClassifier(
@@ -89,16 +89,61 @@ export function useClassifier(
     catText.value = formatCategoriesText(PRESETS.slice(0, 6));
   }
 
-  async function analyzeCandidates(minUpCoverage = 2): Promise<void> {
-    const upsWithVideos = (await host.storage.listUpsWithVideos()).filter((u) => u.videos.length > 0);
-    if (!upsWithVideos.length) {
+  function getScopeStats(
+    ups: ReadonlyArray<UpSummary>,
+    selectedMids?: ReadonlySet<number>
+  ): { total: number; withVideos: number } {
+    const validCatNames = new Set(parsedCategories.value.map((c) => c.name));
+    const scoped = filterUpsByClassifyScope(ups, {
+      scope: classifyScope.value,
+      scopeOrigTag: scopeOrigTag.value,
+      selectedMids,
+      assignments: assignments.value,
+      validCatNames,
+      algoByMid: allAlgoMap,
+    });
+    return {
+      total: scoped.length,
+      withVideos: scoped.filter((u) => (u.videoCount ?? 0) > 0).length,
+    };
+  }
+
+  async function analyzeCandidates(
+    minUpCoverage = 2,
+    opts?: { selectedMids?: ReadonlySet<number> }
+  ): Promise<void> {
+    const allUps = await host.storage.listUpsWithVideos();
+    if (!allUps.length) {
       notify('还没有已抓取的视频数据，请先在步骤 1 抓取', 'warn');
+      return;
+    }
+    const latestAssigns = await host.storage.getAssignments();
+    const validCatNames = new Set(parsedCategories.value.map((c) => c.name));
+    const scopedUps = filterUpsByClassifyScope(allUps, {
+      scope: classifyScope.value,
+      scopeOrigTag: scopeOrigTag.value,
+      selectedMids: opts?.selectedMids,
+      assignments: latestAssigns,
+      validCatNames,
+      algoByMid: allAlgoMap,
+    });
+    if (!scopedUps.length) {
+      if (classifyScope.value === 'selected') notify('请先在「数据检查」页勾选至少一个 UP 主', 'warn');
+      else if (classifyScope.value === 'orig-group') notify('所选原 B 站分组下没有 UP 数据', 'warn');
+      else if (classifyScope.value === 'unclassified') notify('当前全库已没有待分类的未分类 UP', 'info');
+      else notify('暂无 UP 数据', 'warn');
+      return;
+    }
+    const upsWithVideos = scopedUps.filter((u) => u.videos.length > 0);
+    if (!upsWithVideos.length) {
+      notify('当前所选范围内没有已抓取的视频数据，请先在步骤 1 抓取或切换范围', 'warn');
       return;
     }
     const extracted = extractCandidates(upsWithVideos, { minUpCoverage, maxTags: 30 });
     candidates.value = extracted.candidates;
     selectedGroups.value = extracted.candidates.slice(0, 8).map((c) => c.tag);
-    notify(`提取到 ${extracted.candidates.length} 个候选标签`, 'ok');
+    const scopeHint = classifyScope.value === 'all' ? '' : `（基于局部范围 ${upsWithVideos.length} 人）`;
+    notify(`提取到 ${extracted.candidates.length} 个候选标签${scopeHint}`, 'ok');
   }
 
   async function applyCandidates(): Promise<void> {
@@ -106,7 +151,139 @@ export function useClassifier(
     const next = categoriesFromSelection({ groups: selectedGroups.value, base });
     catText.value = formatCategoriesText(next);
     await host.storage.setCategories(next);
+    checkStale(assignments.value, next);
+    if (results.value.length) applyManualOverrides();
     notify(`已生成 ${next.length} 个分类标准`, 'ok');
+  }
+
+  async function mergeSelectedCandidates(targetName: string): Promise<boolean> {
+    const cleanName = targetName.trim();
+    if (!cleanName) {
+      notify('请输入合并后的主分类名', 'warn');
+      return false;
+    }
+    if (cleanName.length > MAX_NAME_LEN) {
+      notify(`主分类名不能超过 ${MAX_NAME_LEN} 字`, 'warn');
+      return false;
+    }
+    const { categories, mergedTags, keywordCount } = mergeCandidatesIntoCategories({
+      existing: parsedCategories.value,
+      candidates: candidates.value,
+      selectedTags: selectedGroups.value,
+      targetName: cleanName,
+    });
+    if (!mergedTags.length) {
+      notify('请先勾选至少 2 个候选标签再合并', 'warn');
+      return false;
+    }
+    catText.value = formatCategoriesText(categories);
+    keepBase.value = true;
+    await host.storage.setCategories(categories);
+    const mergedNorms = new Set(mergedTags.map(norm));
+    selectedGroups.value = selectedGroups.value.filter((t) => !mergedNorms.has(norm(t)));
+    checkStale(assignments.value, categories);
+    if (results.value.length) applyManualOverrides();
+    notify(`已将 ${mergedTags.length} 个候选标签合并为分类「${cleanName}」（共 ${keywordCount} 个关键词）`, 'ok');
+    return true;
+  }
+
+  async function mergeExistingCategories(sourceNames: string[], targetName: string): Promise<boolean> {
+    const cleanTarget = targetName.trim();
+    if (!cleanTarget || sourceNames.length < 2) {
+      notify('请至少选择 2 个已有分类并指定主分类名', 'warn');
+      return false;
+    }
+    if (cleanTarget.length > MAX_NAME_LEN) {
+      notify(`主分类名不能超过 ${MAX_NAME_LEN} 字`, 'warn');
+      return false;
+    }
+    const { categories, migratedFrom } = mergeCategoryDefs({
+      categories: parsedCategories.value,
+      sourceNames,
+      targetName: cleanTarget,
+    });
+    catText.value = formatCategoriesText(categories);
+    await host.storage.setCategories(categories);
+
+    const fromNorms = new Set(migratedFrom.map(norm).filter(Boolean));
+    const latestAssigns = await host.storage.getAssignments();
+    const { nextAssignments, changedMids } = migrateAssignmentsOnMerge(latestAssigns, migratedFrom, cleanTarget);
+    for (const mid of changedMids) {
+      await host.storage.setAssignments(mid, nextAssignments[String(mid)] ?? []);
+    }
+    assignments.value = changedMids.length ? await host.storage.getAssignments() : latestAssigns;
+
+    if (fromNorms.size > 0) {
+      const remapAlgo = (item: ClassifyResult): ClassifyResult => {
+        if (!item.algoCategories?.length) return item;
+        const mapped = item.algoCategories.map((c) => (fromNorms.has(norm(c)) ? cleanTarget : c));
+        const deduped = [...new Set(mapped)];
+        return { ...item, algoCategories: deduped };
+      };
+      baseResults = baseResults.map(remapAlgo);
+      for (const [mid, item] of allAlgoMap) {
+        allAlgoMap.set(mid, remapAlgo(item));
+      }
+    }
+
+    checkStale(assignments.value, categories);
+    if (results.value.length) applyManualOverrides();
+    const migHint = changedMids.length ? `，并自动迁移 ${changedMids.length} 条手动归属` : '';
+    notify(`已将 ${sourceNames.length} 个分类合并为「${cleanTarget}」${migHint}`, 'ok');
+    return true;
+  }
+
+  async function deleteCategory(name: string): Promise<void> {
+    const targetNorm = norm(name);
+    const next = parsedCategories.value.filter((c) => norm(c.name) !== targetNorm);
+    catText.value = formatCategoriesText(next);
+    await host.storage.setCategories(next);
+    checkStale(assignments.value, next);
+    if (results.value.length) applyManualOverrides();
+    notify(`已删除分类「${name}」`, 'info');
+  }
+
+  async function clearAllCategories(alsoClearManualAndResults = false): Promise<void> {
+    catText.value = '';
+    await host.storage.setCategories([]);
+    if (alsoClearManualAndResults) {
+      const curAssigns = await host.storage.getAssignments();
+      for (const midStr of Object.keys(curAssigns)) {
+        await host.storage.setAssignments(Number(midStr), []);
+      }
+      assignments.value = {};
+      staleNotice.value = { count: 0, names: [] };
+      results.value = [];
+      groups.value = [];
+      baseResults = [];
+      allAlgoMap.clear();
+      lastTargetMids = null;
+      notify('已清空全部分类标准、手动归属与当前分类结果', 'ok');
+      return;
+    }
+    checkStale(assignments.value, []);
+    if (results.value.length) applyManualOverrides();
+    notify('已清空全部分类标准', 'ok');
+  }
+
+  async function importFromAccountCategories(uid: number, mode: 'merge' | 'replace'): Promise<boolean> {
+    try {
+      const incoming = (await host.storage.getAccountCategories?.(uid)) ?? [];
+      if (!incoming.length) {
+        notify('该账号本地库中暂无已保存的分类标准', 'warn');
+        return false;
+      }
+      const next = mergeCategoryLists(parsedCategories.value, incoming, mode);
+      catText.value = formatCategoriesText(next);
+      await host.storage.setCategories(next);
+      checkStale(assignments.value, next);
+      if (results.value.length) applyManualOverrides();
+      notify(`已从账号 ${uid} ${mode === 'replace' ? '覆盖' : '合并'}导入 ${incoming.length} 个分类标准`, 'ok');
+      return true;
+    } catch (e) {
+      notify(`从其他账号复制分类失败：${(e as Error).message}`, 'err');
+      return false;
+    }
   }
 
   async function importFromBiliGroups(mode: 'merge' | 'replace'): Promise<void> {
@@ -187,26 +364,26 @@ export function useClassifier(
     let targetUps = upsWithVideos;
     if (silent) {
       targetUps = lastTargetMids === null ? upsWithVideos : upsWithVideos.filter((u) => lastTargetMids!.has(u.mid));
-    } else if (classifyScope.value === 'all') {
-      lastTargetMids = null;
-      targetUps = upsWithVideos;
-    } else if (classifyScope.value === 'selected') {
-      const picked = selectedMids ?? new Set<number>();
-      targetUps = upsWithVideos.filter((u) => picked.has(u.mid));
-      if (!targetUps.length) {
-        notify('请先在「数据检查」页勾选至少一个要分类的 UP 主', 'warn');
-        return false;
-      }
-      lastTargetMids = new Set(targetUps.map((u) => u.mid));
-    } else if (classifyScope.value === 'unclassified') {
-      targetUps = upsWithVideos.filter((u) => {
-        const forced = latestAssigns[String(u.mid)];
-        if (forced?.some((name) => name === '未分类' || validCatNames.has(name))) return false;
-        const prevAlgo = allAlgoMap.get(u.mid);
-        if (prevAlgo && prevAlgo.primary && validCatNames.has(prevAlgo.primary)) return false;
-        return true;
+    } else {
+      targetUps = filterUpsByClassifyScope(upsWithVideos, {
+        scope: classifyScope.value,
+        scopeOrigTag: scopeOrigTag.value,
+        selectedMids,
+        assignments: latestAssigns,
+        validCatNames,
+        algoByMid: allAlgoMap,
       });
-      if (!targetUps.length) {
+      if (classifyScope.value === 'all') {
+        lastTargetMids = null;
+      } else if (!targetUps.length) {
+        if (classifyScope.value === 'selected') {
+          notify('请先在「数据检查」页勾选至少一个要分类的 UP 主', 'warn');
+          return false;
+        }
+        if (classifyScope.value === 'orig-group') {
+          notify('所选原 B 站分组下没有 UP 数据', 'warn');
+          return false;
+        }
         lastTargetMids = new Set();
         baseResults = [];
         results.value = [];
@@ -215,53 +392,14 @@ export function useClassifier(
         checkStale(assignments.value, cats);
         notify('当前全库已没有待分类的未分类 UP', 'info');
         return true;
+      } else {
+        lastTargetMids = new Set(targetUps.map((u) => u.mid));
       }
-      lastTargetMids = new Set(targetUps.map((u) => u.mid));
-    } else if (classifyScope.value === 'orig-group') {
-      const tag = Number(scopeOrigTag.value);
-      targetUps = upsWithVideos.filter((u) =>
-        tag === -10 ? isSpecialUp(u) : Number(u.origTag) === tag
-      );
-      if (!targetUps.length) {
-        notify('所选原 B 站分组下没有 UP 数据', 'warn');
-        return false;
-      }
-      lastTargetMids = new Set(targetUps.map((u) => u.mid));
     }
 
     const raw = classifyAll(targetUps, cats, { threshold: threshold.value, multi: multi.value });
-    const infoMap = new Map(
-      upsWithVideos.map((u) => [
-        u.mid,
-        {
-          uname: u.uname,
-          face: normalizeAvatarUrl(u.face),
-          videoCount: u.videoCount ?? u.videos.length,
-          fans: u.fans ?? null,
-          latestAt: u.latestAt ?? 0,
-          gone: !u.uname || /注销/.test(u.uname),
-        },
-      ])
-    );
-
-    const mappedNew = raw.map((r) => {
-      const info = infoMap.get(r.mid) ?? { uname: r.uname, face: '', videoCount: 0, fans: null, latestAt: 0, gone: false };
-      const algoCats =
-        r.status === 'nodata' ? [] : [r.primary, ...(r.secondary ?? [])].filter((x): x is string => Boolean(x));
-      const item: ClassifyResult = {
-        ...r,
-        face: normalizeAvatarUrl(r.face || info.face),
-        videoCount: info.videoCount,
-        fans: info.fans,
-        latestAt: info.latestAt,
-        gone: info.gone,
-        algoCategories: algoCats,
-        primary: r.primary ?? '未分类',
-        categories: algoCats,
-      };
-      allAlgoMap.set(r.mid, item);
-      return item;
-    });
+    const mappedNew = mapClassifyOutputs(raw, upsWithVideos);
+    for (const item of mappedNew) allAlgoMap.set(item.mid, item);
 
     // D25 纯子集模式：显式或静默重算均只保留当前目标集合的结果，绝不合入未选旧结果
     baseResults = mappedNew;
@@ -305,23 +443,7 @@ export function useClassifier(
   }
 
   async function exportResultsCsv(): Promise<void> {
-    const header = ['UID', 'UP主', '主分类', '全部分类', '置信度', '视频数', '粉丝数', '来源', '依据'].map(csvCell).join(',');
-    const lines = results.value.map((r) =>
-      [
-        r.mid,
-        r.uname,
-        r.primary ?? '未分类',
-        (r.categories ?? []).join(' / '),
-        r.scores[0]?.conf ?? 0,
-        r.videoCount ?? 0,
-        r.fans ?? '',
-        r.manual ? '手动' : '算法',
-        r.reason,
-      ]
-        .map(csvCell)
-        .join(',')
-    );
-    const csv = '\uFEFF' + [header, ...lines].join('\r\n');
+    const csv = buildResultsCsvText(results.value);
     await host.platform.saveFile(`bilifan-results-${new Date().toISOString().slice(0, 10)}.csv`, csv, 'text/csv;charset=utf-8');
   }
 
@@ -345,9 +467,15 @@ export function useClassifier(
     pruneStale,
     applyPresets,
     fillExample,
+    getScopeStats,
     analyzeCandidates,
     applyCandidates,
+    mergeSelectedCandidates,
+    mergeExistingCategories,
+    deleteCategory,
+    clearAllCategories,
     importFromBiliGroups,
+    importFromAccountCategories,
     runClassify,
     applyManualOverrides,
     setManualCategory,

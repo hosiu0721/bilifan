@@ -11,6 +11,7 @@
     "allow-db-get-active-scope",
     "allow-db-switch-scope",
     "allow-db-list-accounts",
+    "allow-db-get-account-categories",
     "allow-db-delete-account",
     "allow-channel-call",
     "allow-channel-reset",

@@ -50,4 +50,5 @@ export interface StoragePort {
   switchAccountScope?(uid: number): Promise<void>;
   listStoredAccounts?(): Promise<StoredAccountEntry[]>;
   deleteStoredAccount?(uid: number): Promise<void>;
+  getAccountCategories?(uid: number): Promise<CategoryDef[]>;
 }

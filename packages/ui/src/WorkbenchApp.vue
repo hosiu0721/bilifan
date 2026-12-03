@@ -158,6 +158,7 @@ async function handleClearCache(): Promise<void> {
   if (typeof window !== 'undefined' && !window.confirm('确认清空本地缓存与撤销记录吗？不会影响 B 站账号上的现有分组。')) {
     return;
   }
+  crawler.discardCrawlResume(true);
   await host.storage.clearAll();
   await guard.updateStoredAccount(null);
   await crawler.refreshLocal();
@@ -178,6 +179,11 @@ async function handleSyncFollowings(): Promise<void> {
 async function handleStartCrawl(): Promise<void> {
   if (!guard.confirmAccountAction('开始或继续抓取当前登录号关注视频')) return;
   await crawler.startCrawl();
+}
+
+async function handleResumeCrawl(): Promise<void> {
+  if (!guard.confirmAccountAction('继续上次未完成的抓取批次')) return;
+  await crawler.resumeCrawl();
 }
 
 async function handleRunClassify(): Promise<void> {
@@ -283,8 +289,11 @@ onMounted(async () => {
         :logs="crawler.logs.value"
         :followings-truncated="crawler.followingsTruncated.value"
         :followings-warning="crawler.followingsWarning.value"
+        :resume-count="crawler.resumeCount.value"
         @sync-followings="handleSyncFollowings()"
         @start-crawl="handleStartCrawl()"
+        @resume-crawl="handleResumeCrawl()"
+        @discard-resume="crawler.discardCrawlResume()"
         @stop-crawl="crawler.stopCrawl()"
         @fill-tids="crawler.fillMissingTids()"
         @clear-cache="handleClearCache()"
@@ -338,6 +347,8 @@ onMounted(async () => {
         v-model:keep-base="classifier.keepBase.value"
         :orig-group-options="guard.origGroupOptions.value"
         :selected-inspect-count="inspect.selectedMids.value.size"
+        :scope-target-stats="classifier.getScopeStats(crawler.ups.value, inspect.selectedMids.value)"
+        :other-accounts="guard.otherStoredAccounts.value"
         :parsed-categories="classifier.parsedCategories.value"
         :over-len-names="classifier.overLenNames.value"
         :candidates="classifier.candidates.value"
@@ -345,9 +356,14 @@ onMounted(async () => {
         :has-ups="crawler.stats.value.ups > 0"
         @apply-presets="(names) => classifier.applyPresets(names)"
         @fill-example="classifier.fillExample()"
-        @analyze-candidates="(m) => classifier.analyzeCandidates(m)"
+        @analyze-candidates="(m) => classifier.analyzeCandidates(m, { selectedMids: inspect.selectedMids.value })"
         @apply-candidates="classifier.applyCandidates()"
+        @merge-candidates="(name) => classifier.mergeSelectedCandidates(name)"
+        @merge-categories="(names, target) => classifier.mergeExistingCategories(names, target)"
+        @delete-category="(name) => classifier.deleteCategory(name)"
+        @clear-categories="(also) => classifier.clearAllCategories(also)"
         @import-groups="(m) => classifier.importFromBiliGroups(m)"
+        @import-account-categories="(uid, mode) => classifier.importFromAccountCategories(uid, mode)"
         @prune-stale="classifier.pruneStale()"
         @run-classify="handleRunClassify()"
       />

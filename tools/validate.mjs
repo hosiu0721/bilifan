@@ -151,6 +151,8 @@ const useSnapSrc = stripComments(read('packages/ui/src/composables/useGroupSnaps
 const useHostActSrc = stripComments(read('packages/ui/src/composables/useHostActions.ts'));
 const useCrossSrc = stripComments(read('packages/ui/src/composables/useCrossAccount.ts'));
 const useGuardSrc = stripComments(read('packages/ui/src/composables/useAccountGuard.ts'));
+const crawlResumeSrc = stripComments(read('packages/ui/src/composables/crawlBatchResume.ts'));
+const classifierHelperSrc = stripComments(read('packages/ui/src/composables/classifierHelpers.ts'));
 check(
   wbApp.includes('setBusyState') &&
     wbApp.includes('crossAccount.loadingDiff.value') &&
@@ -161,7 +163,9 @@ check(
     !useSnapSrc.includes('setBusyState') &&
     !useHostActSrc.includes('setBusyState') &&
     !useCrossSrc.includes('setBusyState') &&
-    !useGuardSrc.includes('setBusyState'),
+    !useGuardSrc.includes('setBusyState') &&
+    !crawlResumeSrc.includes('setBusyState') &&
+    !classifierHelperSrc.includes('setBusyState'),
   'UI 忙态：仅由 WorkbenchApp.vue 聚合单一处调用 setBusyState（含全量 composables 禁调检查）'
 );
 

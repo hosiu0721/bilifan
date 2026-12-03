@@ -302,3 +302,51 @@ export async function clearLegacyIfMatchingUid(baseName: string, targetUid: numb
     await Dexie.delete(baseName);
   }
 }
+
+export async function readDexieAccountCategories(
+  baseName: string,
+  activeUid: number,
+  activeDb: BilifanDexieDb,
+  targetUid: number
+): Promise<CategoryDef[]> {
+  const uid = normalizeScopeUid(targetUid);
+  if (uid <= 0) return [];
+
+  const toDefs = (rows: Array<CategoryDef & { idx?: number }>): CategoryDef[] =>
+    rows.map(({ name, keywords }) => ({ name, keywords: [...(keywords ?? [])] }));
+
+  if (uid === activeUid) {
+    return toDefs(await activeDb.categories.orderBy('idx').toArray());
+  }
+
+  const scopedName = resolveDexieDbName(baseName, uid);
+  if (await Dexie.exists(scopedName)) {
+    const tmp = new BilifanDexieDb(scopedName);
+    try {
+      return toDefs(await tmp.categories.orderBy('idx').toArray());
+    } finally {
+      tmp.close();
+    }
+  }
+
+  if (activeUid === 0) {
+    const accRow = await activeDb.meta.get('account');
+    const acc = (accRow?.value as AccountInfo | null) ?? null;
+    if (normalizeScopeUid(acc?.mid) === uid) {
+      return toDefs(await activeDb.categories.orderBy('idx').toArray());
+    }
+  } else if (await Dexie.exists(baseName)) {
+    const tmpLegacy = new BilifanDexieDb(baseName);
+    try {
+      const accRow = await tmpLegacy.meta.get('account');
+      const acc = (accRow?.value as AccountInfo | null) ?? null;
+      if (normalizeScopeUid(acc?.mid) === uid) {
+        return toDefs(await tmpLegacy.categories.orderBy('idx').toArray());
+      }
+    } finally {
+      tmpLegacy.close();
+    }
+  }
+
+  return [];
+}

@@ -47,6 +47,7 @@ export interface SqliteScopeController {
   switchAccountScope(uid: number): Promise<void>;
   listStoredAccounts(): Promise<StoredAccountEntry[]>;
   deleteStoredAccount(uid: number): Promise<void>;
+  getAccountCategories?(uid: number): Promise<CategoryDef[]>;
 }
 
 export function createTauriScopeController(): SqliteScopeController {
@@ -68,6 +69,15 @@ export function createTauriScopeController(): SqliteScopeController {
     },
     deleteStoredAccount: (uid: number) =>
       invoke<void>('db_delete_account', { uid: Math.trunc(Number(uid)) }),
+    getAccountCategories: async (uid: number) => {
+      const target = Number.isFinite(Number(uid)) && Number(uid) > 0 ? Math.trunc(Number(uid)) : 0;
+      if (target <= 0) return [];
+      const rows = await invoke<CategoryDef[]>('db_get_account_categories', { uid: target });
+      return (Array.isArray(rows) ? rows : []).map((r) => ({
+        name: String(r.name ?? ''),
+        keywords: Array.isArray(r.keywords) ? r.keywords.map(String) : [],
+      }));
+    },
   };
 }
 
@@ -138,6 +148,10 @@ export function createSqliteStorage(
     async deleteStoredAccount(uid: number): Promise<void> {
       await scopeCtrl.deleteStoredAccount(uid);
       schemaPromise = null;
+    },
+
+    async getAccountCategories(uid: number): Promise<CategoryDef[]> {
+      return (await scopeCtrl.getAccountCategories?.(uid)) ?? [];
     },
 
     async syncFollowings(meta: FollowingsMeta, list: RawFollowing[]): Promise<void> {

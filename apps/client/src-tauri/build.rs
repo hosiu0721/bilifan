@@ -4,6 +4,7 @@ const COMMANDS: &[&str] = &[
     "db_get_active_scope",
     "db_switch_scope",
     "db_list_accounts",
+    "db_get_account_categories",
     "db_delete_account",
     "channel_call",
     "channel_reset",

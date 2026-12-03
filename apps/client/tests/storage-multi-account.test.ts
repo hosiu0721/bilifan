@@ -209,6 +209,31 @@ function createMultiFileSqliteHarness(dataDir: string): {
         removeDbFiles(dbPathFor(uid));
       }
     },
+    async getAccountCategories(uid: number) {
+      const target = uid > 0 ? Math.trunc(uid) : 0;
+      if (target <= 0) return [];
+      const readCats = (conn: DatabaseSync) => {
+        const has = conn.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='categories'").get();
+        if (!has) return [];
+        const rows = conn.prepare('SELECT name, keywords_json FROM categories ORDER BY idx ASC').all() as Array<{
+          name: string;
+          keywords_json: string;
+        }>;
+        return rows.map((r) => ({
+          name: r.name,
+          keywords: JSON.parse(r.keywords_json) as string[],
+        }));
+      };
+      if (target === activeUid && db) return readCats(db);
+      const p = dbPathFor(target);
+      if (!existsSync(p)) return [];
+      const tmp = new DatabaseSync(p, { readOnly: true });
+      try {
+        return readCats(tmp);
+      } finally {
+        tmp.close();
+      }
+    },
   };
 
   return {
@@ -259,13 +284,15 @@ describe('M8-1 SQLite multi-account storage scopes & platform helpers', () => {
         { mid: 301, uname: '音乐UP', face: 'c.jpg', tag: [] },
       ]);
 
-      // 4. 列出本地已存账号列表
+      // 4. 列出本地已存账号列表，并在活跃库为 2002 时只读读取 1001 的分类标准
       const accounts = await storage.listStoredAccounts!();
       expect(accounts).toHaveLength(2);
       const entry1001 = accounts.find((a) => a.mid === 1001)!;
       const entry2002 = accounts.find((a) => a.mid === 2002)!;
       expect(entry1001.upCount).toBe(2);
       expect(entry2002.upCount).toBe(1);
+      expect(await storage.getAccountCategories!(1001)).toEqual([{ name: '科技', keywords: ['数码'] }]);
+      expect(await storage.getActiveAccountScope!()).toBe(2002);
 
       // 5. 切回 1001 数据完好如初
       await storage.switchAccountScope!(1001);

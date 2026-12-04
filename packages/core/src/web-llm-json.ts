@@ -93,7 +93,7 @@ function summarizeUpItem(up: UpRecord): WebAiExportItem {
     }
   }
   const topTags = [...tagCounts.entries()]
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh'))
     .slice(0, 10)
     .map(([name]) => name);
 

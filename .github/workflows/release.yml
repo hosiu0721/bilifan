@@ -79,6 +79,8 @@ jobs:
         with:
           name: bilifan-extension-mv3
           path: apps/extension/.output/*.zip
+          include-hidden-files: true
+          if-no-files-found: error
 
   build-desktop:
     name: Build Tauri Desktop (${{ matrix.platform }})

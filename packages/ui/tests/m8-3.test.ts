@@ -54,7 +54,7 @@ describe('M8-3 UX polish, settings center, close modal, batch/ZIP exports, and d
       hostKind: 'desktop',
       version: '2.0.0',
       supportsLoginWindow: true,
-      legacyInfo: { found: true, upCount: 5 },
+      showSettingsBadge: true,
     });
     expect(loggedTop).not.toContain('切换账号');
     expect(loggedTop).not.toContain('扫码登录');

@@ -280,3 +280,34 @@ export function buildResultsCsvText(results: ReadonlyArray<ClassifyResult>): str
   );
   return '\uFEFF' + [header, ...lines].join('\r\n');
 }
+
+export function buildManualOverrideResults(
+  baseResults: ReadonlyArray<ClassifyResult>,
+  validCatNames: ReadonlySet<string>,
+  assigns: Record<string, string[]>
+): ClassifyResult[] {
+  return baseResults.map((r) => {
+    const validAlgo = (r.algoCategories ?? []).filter((name) => validCatNames.has(name));
+    const forced = assigns[String(r.mid)];
+    if (forced && forced.length) {
+      if (forced.includes('未分类')) {
+        return {
+          ...r,
+          categories: [],
+          primary: r.status === 'nodata' ? r.primary : '未分类',
+          manual: true,
+        };
+      }
+      const validForced = forced.filter((name) => validCatNames.has(name));
+      if (validForced.length > 0) {
+        return { ...r, categories: [...validForced], primary: validForced[0]!, manual: true };
+      }
+    }
+    return {
+      ...r,
+      categories: validAlgo,
+      primary: r.status === 'nodata' ? r.primary : (validAlgo[0] ?? '未分类'),
+      manual: false,
+    };
+  });
+}

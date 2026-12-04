@@ -87,7 +87,7 @@ const pct = computed(() => {
   return Math.min(100, Math.round((props.progress.done / props.progress.total) * 100));
 });
 
-const filterTabs = computed<Array<{ id: InspectFilter; label: string; count: number }>>(() => [
+const allFilterTabs = computed<Array<{ id: InspectFilter; label: string; count: number }>>(() => [
   { id: 'all', label: '全部', count: props.counts.all },
   { id: 'videos', label: '已有视频', count: props.counts.videos },
   { id: 'no-upload', label: '确认无投稿', count: props.counts.noUpload },
@@ -96,6 +96,32 @@ const filterTabs = computed<Array<{ id: InspectFilter; label: string; count: num
   { id: 'no-fans', label: '缺粉丝数', count: props.counts.noFans },
   { id: 'special', label: '特别关注', count: props.counts.special },
 ]);
+
+const filterTabs = computed(() =>
+  allFilterTabs.value.filter((t) => t.id === 'all' || t.count > 0)
+);
+
+watch(
+  () =>
+    [
+      props.filter,
+      props.counts.videos,
+      props.counts.noUpload,
+      props.counts.fail,
+      props.counts.pending,
+      props.counts.noFans,
+      props.counts.special,
+    ] as const,
+  ([cur]) => {
+    if (cur === 'all') return;
+    const active = allFilterTabs.value.find((t) => t.id === cur);
+    if (!active || active.count <= 0) {
+      page.value = 1;
+      emit('update:filter', 'all');
+    }
+  },
+  { immediate: true }
+);
 
 function statusLabel(u: UpSummary): { text: string; cls: string } {
   if (u.videoCount > 0) return { text: `已有 ${u.videoCount} 视频`, cls: 'is-ok' };
@@ -182,6 +208,7 @@ function statusLabel(u: UpSummary): { text: string; cls: string } {
           </button>
 
           <button
+            v-if="counts.noFans > 0 || fansRunning"
             type="button"
             class="bf-btn"
             :disabled="anyBusy || counts.noFans === 0"

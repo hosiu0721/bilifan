@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import type { AccountInfo, HostKind, LegacyStoreInfo } from '@bilifan/host-contract';
+import type { AccountInfo, HostKind } from '@bilifan/host-contract';
 import { normalizeAvatarUrl } from '@bilifan/core';
 
 const props = defineProps<{
@@ -12,7 +12,7 @@ const props = defineProps<{
   busy?: boolean;
   supportsLoginWindow?: boolean;
   loginBusy?: boolean;
-  legacyInfo?: LegacyStoreInfo | null;
+  showSettingsBadge?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -78,7 +78,7 @@ const hostLabel: Record<HostKind, string> = {
       </button>
       <button type="button" class="bf-btn bf-btn-ghost bf-settings-btn" @click="emit('openSettings')">
         设置
-        <span v-if="legacyInfo?.found" class="bf-dot-badge" aria-label="发现旧版数据"></span>
+        <span v-if="showSettingsBadge" class="bf-dot-badge" aria-label="发现旧版数据"></span>
       </button>
     </div>
   </header>

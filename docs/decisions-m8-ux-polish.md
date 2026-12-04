@@ -59,3 +59,23 @@
 
 ### D39｜分类结果页二级导出菜单
 - **决策**：`StepResultPanel.vue` 将工具栏两个导出按钮合并为单个「导出结果 ▾」浮层菜单，支持切换导出范围（「全部结果」/「当前筛选或选中分组」）并分别导出 CSV 表格或 JSON 结果。
+
+---
+
+## 三、实测微调与可视化分类画板（D40–D41）
+
+### D40｜数据检查隐藏零数量分桶与设置红点已读消隐
+- **背景**：实测中步骤 2「数据检查」在无失败/缺粉丝数据项时仍展示多个 `0` 数量筛选胶囊与禁用按钮，增加视觉噪音；同时桌面端用户电脑长期保留只读 v1 旧数据库文件，导致右上角「设置」按钮上的旧版数据红点在导入后或已入库场景下始终常亮。
+- **决策**：
+  1. `StepInspectPanel.vue` 始终保留「全部」，其余 6 个状态筛选胶囊（`videos` / `no-upload` / `fail` / `pending` / `no-fans` / `special`）仅当 `count > 0` 时显示；同步通过 `watch(..., { immediate: true })` 保护，一旦当前激活筛选项数量归零立即自动回退至 `'all'` 并复位 `page = 1`；操作栏「一键补缺失粉丝数」仅在 `counts.noFans > 0 || fansRunning` 时展示。
+  2. `useAppSettings.ts` 维护本机持久化已读标记 `bf_legacy_badge_seen_v1`：`TopStatusBar.vue` 的红点 `showSettingsBadge` 仅在 `legacyFound && !legacyBadgeSeen && upsCount === 0` 时点亮；用户一旦打开「设置」弹窗或执行「导入旧版数据」即持久化 `legacyBadgeSeen = true`，红点立即消隐且跨重启不再重复打扰（设置弹窗内的「导入旧版数据」按钮仍按 `legacyInfo?.found` 保留）。
+
+### D41｜步骤 3 可视化拖拽分类卡片画板与文本批量模式折叠
+- **背景**：纯多行文本框（`分类名: 词1, 词2`）在调整分类层级、合并同类、跨类移词与拆分新类时不够直观，且单写分类名经 `parseCategories` 生成同名占位词后易造成视觉混淆。
+- **决策**：
+  1. 抽离纯逻辑模块 `categoryBoardOps.ts` 与状态控制器 `useCategoryBoard.ts`，新建 `CategoryVisualBoard.vue` 作为步骤 3「手动定义」默认视图；原 `<textarea class="bf-textarea">` 收纳进顶部「文本批量编辑模式」折叠开关，展开后与可视化卡片实时双向同步。
+  2. 渲染关键词胶囊时通过 `getDisplayKeywords` 过滤唯一同名占位词（`keywords.length === 1 && norm(keywords[0]) === norm(name)`），使其显示为「仅按分类名匹配」，避免删词后死灰复燃。
+  3. 基于 Pointer Events 实现兼容桌面鼠标与触控的拖拽体验（移动阈值 5px 防误触、浮动幽灵提示、目标卡高亮）：
+     - 拖分类标题 `⠿` 到另一分类卡 → 整类合并，自动迁移本地 `assignments` 并提供「⇄ 改用『源分类名』作主分类名」快捷互换按钮；
+     - 拖单个关键词胶囊到另一分类卡 → 跨分类移词；拖到末尾虚线卡 → 拆出新分类（点击虚线卡原地新建并自动聚焦改名）；
+     - 双击或点「改名」原地重命名（同步迁移本地 `assignments`，零失效告警）、`+词` 批量加词、胶囊/卡片 `×` 删除，并内置 20 步 `categories + assignments` 双态 `↶ 撤销` 栈。

@@ -1,4 +1,4 @@
-import { ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import type {
   ClosePreference,
   CloseRequestPayload,
@@ -18,6 +18,7 @@ import type { HostEnv } from '../context/host.js';
  */
 
 export const CLOSE_PREF_KEY = 'bf_window_close_pref_v1';
+export const LEGACY_BADGE_SEEN_KEY = 'bf_legacy_badge_seen_v1';
 
 export function normalizeClosePref(raw: unknown): ClosePreference {
   const s = String(raw ?? '').trim();
@@ -56,6 +57,29 @@ export function writeClosePref(pref: ClosePreference): ClosePreference {
   return normPref;
 }
 
+export function readLegacyBadgeSeen(): boolean {
+  const ls = getLocalStorageSafe();
+  if (!ls) return false;
+  try {
+    return ls.getItem(LEGACY_BADGE_SEEN_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function writeLegacyBadgeSeen(seen: boolean): boolean {
+  const ls = getLocalStorageSafe();
+  if (ls) {
+    try {
+      if (seen) ls.setItem(LEGACY_BADGE_SEEN_KEY, '1');
+      else ls.removeItem(LEGACY_BADGE_SEEN_KEY);
+    } catch {
+      /* 忽略存储受限异常 */
+    }
+  }
+  return seen;
+}
+
 export interface AppSettingsDeps {
   host: HostEnv;
   notify: (msg: string, level?: 'info' | 'ok' | 'warn' | 'err') => void;
@@ -63,6 +87,8 @@ export interface AppSettingsDeps {
   onReloadWorkspace: (opts: { autoClassify: boolean; resetToStep1WhenEmpty: boolean }) => Promise<void>;
   onChannelUpdated: () => Promise<boolean>;
   onSessionClearedToGuest: () => void;
+  getLegacyFound?: () => boolean;
+  getUpsCount?: () => number;
 }
 
 export function useAppSettings({
@@ -72,8 +98,11 @@ export function useAppSettings({
   onReloadWorkspace,
   onChannelUpdated,
   onSessionClearedToGuest,
+  getLegacyFound,
+  getUpsCount,
 }: AppSettingsDeps) {
   const settingsOpen = ref(false);
+  const legacyBadgeSeen = ref<boolean>(readLegacyBadgeSeen());
   const closePref = ref<ClosePreference>(readClosePref());
   const closeModalOpen = ref(false);
   const closePayload = ref<CloseRequestPayload>({
@@ -165,7 +194,25 @@ export function useAppSettings({
     }
   }
 
+  function markLegacyBadgeSeen(): void {
+    if (legacyBadgeSeen.value) return;
+    legacyBadgeSeen.value = writeLegacyBadgeSeen(true);
+  }
+
+  function shouldShowSettingsBadge(legacyFound: boolean, upsCount: number): boolean {
+    return Boolean(legacyFound) && !legacyBadgeSeen.value && upsCount === 0;
+  }
+
+  const showSettingsBadge = computed(() =>
+    shouldShowSettingsBadge(Boolean(getLegacyFound?.()), getUpsCount?.() ?? 0)
+  );
+
+  watch(settingsOpen, (isOpen) => {
+    if (isOpen) markLegacyBadgeSeen();
+  });
+
   async function openSettings(): Promise<void> {
+    markLegacyBadgeSeen();
     settingsOpen.value = true;
     await refreshAccountScopes();
   }
@@ -281,6 +328,8 @@ export function useAppSettings({
 
   return {
     settingsOpen,
+    legacyBadgeSeen,
+    showSettingsBadge,
     closePref,
     closeModalOpen,
     closePayload,
@@ -294,6 +343,8 @@ export function useAppSettings({
     unmountRuntimeListeners,
     refreshAccountScopes,
     openSettings,
+    markLegacyBadgeSeen,
+    shouldShowSettingsBadge,
     switchToStoredAccount,
     deleteStoredAccountCache,
     loginOrSwitchAccount,

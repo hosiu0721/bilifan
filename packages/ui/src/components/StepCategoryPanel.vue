@@ -3,8 +3,9 @@ import { ref, watch } from 'vue';
 import { MAX_NAME_LEN, PRESETS, type CandidateItem } from '@bilifan/core';
 import type { CategoryDef, StoredAccountEntry } from '@bilifan/host-contract';
 import type { ClassifyScope } from '../composables/useClassifier.js';
+import type { CategoryBoardController } from '../composables/useCategoryBoard.js';
 import CandidateMergeBox from './CandidateMergeBox.vue';
-import CategoryChipManager from './CategoryChipManager.vue';
+import CategoryVisualBoard from './CategoryVisualBoard.vue';
 
 export interface OrigGroupOption {
   tagid: number;
@@ -30,6 +31,8 @@ const props = defineProps<{
   staleNotice: { count: number; names: string[] };
   hasUps: boolean;
   initialTab?: 'manual' | 'auto' | 'preset';
+  initialTextEditMode?: boolean;
+  board?: CategoryBoardController;
 }>();
 
 const emit = defineEmits<{
@@ -55,6 +58,7 @@ const emit = defineEmits<{
 }>();
 
 const tab = ref<'manual' | 'auto' | 'preset'>(props.initialTab ?? 'manual');
+const textEditMode = ref(Boolean(props.initialTextEditMode));
 const minCoverage = ref(2);
 const minCoverageDirty = ref(false);
 const pickedPresets = ref<string[]>(['游戏', '动画', '科技数码', '音乐', '美食', '生活']);
@@ -151,20 +155,37 @@ function toggleCandidate(tag: string): void {
       </div>
 
       <div v-if="tab === 'manual'" class="bf-tabpane">
-        <textarea
-          class="bf-textarea"
-          rows="8"
-          spellcheck="false"
-          :value="catText"
-          placeholder="游戏: 单机, 实况, 攻略, 原神&#10;科技数码: 手机, 评测, 装机&#10;美食&#10;生活: vlog, 日常, 旅行"
-          @input="emit('update:catText', ($event.target as HTMLTextAreaElement).value)"
-        ></textarea>
-        <p class="bf-hint">
-          每行一个分类，格式 <code>分类名: 关键词1, 关键词2</code>；不写关键词则按分类名匹配。名称限 {{ MAX_NAME_LEN }} 字以内。
-        </p>
+        <div class="bf-actions-between bf-manual-mode-bar">
+          <span class="bf-muted">
+            名称限 {{ MAX_NAME_LEN }} 字以内；拖拽卡片与词条即可整理分类，也可切换文本批量编辑。
+          </span>
+          <button
+            type="button"
+            class="bf-btn bf-btn-ghost bf-btn-xs"
+            :aria-pressed="textEditMode"
+            @click="textEditMode = !textEditMode"
+          >
+            {{ textEditMode ? '收起文本编辑' : '文本批量编辑模式' }}
+          </button>
+        </div>
 
-        <CategoryChipManager
+        <div v-if="textEditMode" class="bf-text-edit-wrap">
+          <textarea
+            class="bf-textarea"
+            rows="8"
+            spellcheck="false"
+            :value="catText"
+            placeholder="游戏: 单机, 实况, 攻略, 原神&#10;科技数码: 手机, 评测, 装机&#10;美食&#10;生活: vlog, 日常, 旅行"
+            @input="emit('update:catText', ($event.target as HTMLTextAreaElement).value)"
+          ></textarea>
+          <p class="bf-hint">
+            每行一个分类，格式 <code>分类名: 关键词1, 关键词2</code>；不写关键词则按分类名匹配，与下方可视化卡片实时同步。
+          </p>
+        </div>
+
+        <CategoryVisualBoard
           :categories="parsedCategories"
+          :board="board"
           @delete-category="(name) => emit('deleteCategory', name)"
           @clear-categories="(alsoManual) => emit('clearCategories', alsoManual)"
           @merge-categories="(names, target) => emit('mergeCategories', names, target)"

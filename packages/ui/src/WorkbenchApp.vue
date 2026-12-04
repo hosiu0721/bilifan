@@ -136,6 +136,8 @@ const appSettings = useAppSettings({
     crawler.channelOk.value = false;
     crawler.channelText.value = '未登录 B 站';
   },
+  getLegacyFound: () => Boolean(legacyInfo.value?.found),
+  getUpsCount: () => crawler.stats.value.ups,
 });
 
 // 全仓唯一 setBusyState 写入出处
@@ -205,7 +207,7 @@ onUnmounted(() => {
       :busy="wbActions.anyTaskBusy.value"
       :supports-login-window="host.platform.capabilities.supportsLoginWindow"
       :login-busy="appSettings.loginBusy.value || loginBusy"
-      :legacy-info="legacyInfo"
+      :show-settings-badge="appSettings.showSettingsBadge.value"
       @check-channel="crawler.checkChannel()"
       @open-login="appSettings.loginOrSwitchAccount({ switchMode: false })"
       @open-settings="appSettings.openSettings()"
@@ -315,6 +317,7 @@ onUnmounted(() => {
         :candidates="classifier.candidates.value"
         :stale-notice="classifier.staleNotice.value"
         :has-ups="crawler.stats.value.ups > 0"
+        :board="classifier.board"
         @apply-presets="(names) => classifier.applyPresets(names)"
         @fill-example="classifier.fillExample()"
         @analyze-candidates="(m) => classifier.analyzeCandidates(m, { selectedMids: inspect.selectedMids.value })"
@@ -412,7 +415,7 @@ onUnmounted(() => {
       @delete-stored-account="(uid) => appSettings.deleteStoredAccountCache(uid)"
       @export-bundle="handleExportBundle()"
       @import-bundle="handleImportBundle()"
-      @import-legacy="handleImportLegacy()"
+      @import-legacy="appSettings.markLegacyBadgeSeen(); handleImportLegacy()"
       @open-diag="runDiag()"
       @export-diag-logs="appSettings.exportDiagLogs(crawler.account.value?.mid)"
       @open-dev="appSettings.refreshAccountScopes(); crossAccount.openModal()"

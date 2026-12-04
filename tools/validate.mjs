@@ -157,6 +157,8 @@ const appSettingsSrc = stripComments(read('packages/ui/src/composables/useAppSet
 const wbActionsSrc = stripComments(read('packages/ui/src/composables/useWorkbenchActions.ts'));
 const crossStorageSrc = stripComments(read('packages/ui/src/composables/crossAccountStorage.ts'));
 const webAiHelperSrc = stripComments(read('packages/ui/src/composables/webAiExportHelper.ts'));
+const catBoardOpsSrc = stripComments(read('packages/ui/src/composables/categoryBoardOps.ts'));
+const useCatBoardSrc = stripComments(read('packages/ui/src/composables/useCategoryBoard.ts'));
 check(
   wbApp.includes('setBusyState') &&
     wbApp.includes('wbActions.anyTaskBusy') &&
@@ -173,7 +175,9 @@ check(
     !appSettingsSrc.includes('setBusyState') &&
     !wbActionsSrc.includes('setBusyState') &&
     !crossStorageSrc.includes('setBusyState') &&
-    !webAiHelperSrc.includes('setBusyState'),
+    !webAiHelperSrc.includes('setBusyState') &&
+    !catBoardOpsSrc.includes('setBusyState') &&
+    !useCatBoardSrc.includes('setBusyState'),
   'UI 忙态：仅由 WorkbenchApp.vue 聚合单一处调用 setBusyState（含全量 composables 禁调检查）'
 );
 

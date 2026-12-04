@@ -139,9 +139,11 @@ describe('M5 UI SSR rendering contracts (D14/D15)', () => {
       followingsWarning: '已取到 2 / 2500 人，建议按名检索补充',
     });
 
-    for (const label of ['全部', '已有视频', '确认无投稿', '抓取失败', '从未抓过', '缺粉丝数', '特别关注']) {
+    for (const label of ['全部', '已有视频', '确认无投稿', '缺粉丝数', '特别关注']) {
       expect(html).toContain(label);
     }
+    expect(html).not.toContain('抓取失败');
+    expect(html).not.toContain('从未抓过');
     expect(html).toContain('已取到 2 / 2500 人');
     expect(html).toContain('从 B 站关注中搜索补充');
     expect(html).toContain('一键补缺失粉丝数');

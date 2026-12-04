@@ -16,6 +16,7 @@ import {
 } from '@bilifan/core';
 import type { HostEnv } from '../context/host.js';
 import {
+  buildManualOverrideResults,
   buildResultsCsvText,
   filterUpsByClassifyScope,
   formatCategoriesText,
@@ -26,6 +27,7 @@ import {
   migrateAssignmentsOnMerge,
   type ClassifyScope,
 } from './classifierHelpers.js';
+import { useCategoryBoard } from './useCategoryBoard.js';
 
 export type { ClassifyScope };
 
@@ -188,6 +190,33 @@ export function useClassifier(
     return true;
   }
 
+  function remapAlgoHistory(fromNames: ReadonlyArray<string>, toName: string): void {
+    const fromNorms = new Set(fromNames.map(norm).filter(Boolean));
+    if (!fromNorms.size) return;
+    const remapAlgo = (item: ClassifyResult): ClassifyResult => {
+      if (!item.algoCategories?.length) return item;
+      const mapped = item.algoCategories.map((c) => (fromNorms.has(norm(c)) ? toName : c));
+      return { ...item, algoCategories: [...new Set(mapped)] };
+    };
+    baseResults = baseResults.map(remapAlgo);
+    for (const [mid, item] of allAlgoMap) allAlgoMap.set(mid, remapAlgo(item));
+  }
+
+  const board = useCategoryBoard({
+    host,
+    notify,
+    parsedCategories,
+    assignments,
+    syncAfterChange: async (nextCats, opts = {}) => {
+      catText.value = formatCategoriesText(nextCats);
+      await host.storage.setCategories(nextCats);
+      if (opts.reloadAssigns) assignments.value = await host.storage.getAssignments();
+      if (opts.remapFrom?.length && opts.remapTo) remapAlgoHistory(opts.remapFrom, opts.remapTo);
+      checkStale(assignments.value, nextCats);
+      if (results.value.length) applyManualOverrides();
+    },
+  });
+
   async function mergeExistingCategories(sourceNames: string[], targetName: string): Promise<boolean> {
     const cleanTarget = targetName.trim();
     if (!cleanTarget || sourceNames.length < 2) {
@@ -198,6 +227,8 @@ export function useClassifier(
       notify(`主分类名不能超过 ${MAX_NAME_LEN} 字`, 'warn');
       return false;
     }
+    const latestAssigns = await host.storage.getAssignments();
+    board.recordUndo(`合并 ${sourceNames.length} 个分类为「${cleanTarget}」`, latestAssigns);
     const { categories, migratedFrom } = mergeCategoryDefs({
       categories: parsedCategories.value,
       sourceNames,
@@ -206,27 +237,12 @@ export function useClassifier(
     catText.value = formatCategoriesText(categories);
     await host.storage.setCategories(categories);
 
-    const fromNorms = new Set(migratedFrom.map(norm).filter(Boolean));
-    const latestAssigns = await host.storage.getAssignments();
     const { nextAssignments, changedMids } = migrateAssignmentsOnMerge(latestAssigns, migratedFrom, cleanTarget);
     for (const mid of changedMids) {
       await host.storage.setAssignments(mid, nextAssignments[String(mid)] ?? []);
     }
     assignments.value = changedMids.length ? await host.storage.getAssignments() : latestAssigns;
-
-    if (fromNorms.size > 0) {
-      const remapAlgo = (item: ClassifyResult): ClassifyResult => {
-        if (!item.algoCategories?.length) return item;
-        const mapped = item.algoCategories.map((c) => (fromNorms.has(norm(c)) ? cleanTarget : c));
-        const deduped = [...new Set(mapped)];
-        return { ...item, algoCategories: deduped };
-      };
-      baseResults = baseResults.map(remapAlgo);
-      for (const [mid, item] of allAlgoMap) {
-        allAlgoMap.set(mid, remapAlgo(item));
-      }
-    }
-
+    remapAlgoHistory(migratedFrom, cleanTarget);
     checkStale(assignments.value, categories);
     if (results.value.length) applyManualOverrides();
     const migHint = changedMids.length ? `，并自动迁移 ${changedMids.length} 条手动归属` : '';
@@ -235,6 +251,7 @@ export function useClassifier(
   }
 
   async function deleteCategory(name: string): Promise<void> {
+    board.recordUndo(`删除分类「${name}」`);
     const targetNorm = norm(name);
     const next = parsedCategories.value.filter((c) => norm(c.name) !== targetNorm);
     catText.value = formatCategoriesText(next);
@@ -245,10 +262,11 @@ export function useClassifier(
   }
 
   async function clearAllCategories(alsoClearManualAndResults = false): Promise<void> {
+    const curAssigns = await host.storage.getAssignments();
+    board.recordUndo('清空全部分类', curAssigns);
     catText.value = '';
     await host.storage.setCategories([]);
     if (alsoClearManualAndResults) {
-      const curAssigns = await host.storage.getAssignments();
       for (const midStr of Object.keys(curAssigns)) {
         await host.storage.setAssignments(Number(midStr), []);
       }
@@ -315,31 +333,7 @@ export function useClassifier(
 
   function applyManualOverrides(): void {
     const validCatNames = new Set(parsedCategories.value.map((c) => c.name));
-    const assigns = assignments.value;
-    const mapped = baseResults.map((r) => {
-      const validAlgo = (r.algoCategories ?? []).filter((name) => validCatNames.has(name));
-      const forced = assigns[String(r.mid)];
-      if (forced && forced.length) {
-        if (forced.includes('未分类')) {
-          return {
-            ...r,
-            categories: [],
-            primary: r.status === 'nodata' ? r.primary : '未分类',
-            manual: true,
-          };
-        }
-        const validForced = forced.filter((name) => validCatNames.has(name));
-        if (validForced.length > 0) {
-          return { ...r, categories: [...validForced], primary: validForced[0]!, manual: true };
-        }
-      }
-      return {
-        ...r,
-        categories: validAlgo,
-        primary: r.status === 'nodata' ? r.primary : (validAlgo[0] ?? '未分类'),
-        manual: false,
-      };
-    });
+    const mapped = buildManualOverrideResults(baseResults, validCatNames, assignments.value);
     results.value = mapped;
     groups.value = groupResults(mapped, { goneMode: goneMode.value });
   }
@@ -495,6 +489,7 @@ export function useClassifier(
     setManualCategoriesBatch,
     exportResultsJson,
     exportResultsCsv,
+    board,
     resetBase: () => {
       catText.value = '';
       assignments.value = {};
@@ -506,6 +501,7 @@ export function useClassifier(
       baseResults = [];
       allAlgoMap.clear();
       lastTargetMids = null;
+      board.resetBoardState();
     },
   };
 }

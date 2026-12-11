@@ -37,7 +37,7 @@ export function createTauriPlatform(): PlatformPort {
       supportsLoginWindow: true,
       supportsBatchFolderSave: !isAndroid,
     },
-    version: '2.0.0',
+    version: '2.0.1',
 
     async login(opts?: { clearSession?: boolean }): Promise<{ loggedIn: boolean; mid?: number }> {
       return invoke<{ loggedIn: boolean; mid?: number }>('open_bili_login', {

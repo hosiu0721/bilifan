@@ -13,7 +13,7 @@ function triggerDownloadBlob(blob: Blob, filename: string): void {
 
 export function createExtensionPlatform(): PlatformPort {
   const version =
-    typeof chrome !== 'undefined' && chrome.runtime?.getManifest ? chrome.runtime.getManifest().version : '2.0.0';
+    typeof chrome !== 'undefined' && chrome.runtime?.getManifest ? chrome.runtime.getManifest().version : '2.0.1';
 
   return {
     capabilities: {

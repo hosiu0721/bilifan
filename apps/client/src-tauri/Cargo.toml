@@ -1,6 +1,6 @@
 [package]
 name = "bilifan-client"
-version = "2.0.0"
+version = "2.0.1"
 description = "B站关注整理器跨平台客户端（Tauri v2 + SQLite，支持桌面与 Android）"
 authors = ["bilifan"]
 edition = "2021"

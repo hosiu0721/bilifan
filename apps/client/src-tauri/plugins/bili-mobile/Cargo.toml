@@ -1,6 +1,6 @@
 [package]
 name = "tauri-plugin-bili-mobile"
-version = "2.0.0"
+version = "2.0.1"
 description = "B站关注整理器 Android 内部桥接插件（隐藏子 WebView / 登录弹窗 / 常亮锁 / SAF）"
 edition = "2021"
 links = "tauri-plugin-bili-mobile"

@@ -4,6 +4,7 @@ import type { CategoryDef, ClassifyGroup, ClassifyResult, UpSummary } from '@bil
 import UpCardList from './UpCardList.vue';
 import SemanticAssistBox from './SemanticAssistBox.vue';
 import WebAiJsonBox from './WebAiJsonBox.vue';
+import { readUiPreferences, updateUiPreferences, type ResultSortBy } from '../composables/uiPreferences.js';
 
 const props = defineProps<{
   results: ClassifyResult[];
@@ -73,9 +74,14 @@ watch(
     activeGroup.value = '__all__';
   }
 );
+const initialPrefs = readUiPreferences();
 const search = ref('');
-const sortBy = ref<'conf' | 'fans' | 'latest' | 'name'>('conf');
-const desc = ref(true);
+const sortBy = ref<ResultSortBy>(initialPrefs.sortBy);
+const desc = ref(initialPrefs.desc);
+
+watch([sortBy, desc], ([nextSortBy, nextDesc]) => {
+  updateUiPreferences({ sortBy: nextSortBy, desc: nextDesc });
+});
 
 const filtered = computed(() => {
   const base =

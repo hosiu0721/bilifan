@@ -21,6 +21,7 @@ import {
   writeCrawlResume,
   type CrawlResumeBatch,
 } from './crawlBatchResume.js';
+import { initCrawlConfigFromPrefs, watchCrawlConfigPrefs } from './uiPreferences.js';
 
 export interface CrawlLogLine {
   id: number;
@@ -73,17 +74,8 @@ export function useCrawler(
   const followingsTruncated = ref(false);
   const followingsWarning = ref('');
 
-  const config = reactive<CrawlConfig>({
-    scope: 'auto',
-    mode: 'standard',
-    speed: 'normal',
-    recentN: 5,
-    hotN: 5,
-    limit: 0,
-    ttlHours: 0,
-    withInfo: true,
-    withTname: false,
-  });
+  const config = reactive<CrawlConfig>(initCrawlConfigFromPrefs());
+  watchCrawlConfigPrefs(config);
 
   const running = ref(false);
   const syncing = ref(false);

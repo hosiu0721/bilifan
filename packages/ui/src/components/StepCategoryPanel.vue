@@ -4,6 +4,7 @@ import { MAX_NAME_LEN, PRESETS, type CandidateItem } from '@bilifan/core';
 import type { CategoryDef, StoredAccountEntry } from '@bilifan/host-contract';
 import type { ClassifyScope } from '../composables/useClassifier.js';
 import type { CategoryBoardController } from '../composables/useCategoryBoard.js';
+import { readUiPreferences, updateUiPreferences } from '../composables/uiPreferences.js';
 import CandidateMergeBox from './CandidateMergeBox.vue';
 import CategoryVisualBoard from './CategoryVisualBoard.vue';
 
@@ -13,27 +14,32 @@ export interface OrigGroupOption {
   count: number;
 }
 
-const props = defineProps<{
-  catText: string;
-  parsedCategories: CategoryDef[];
-  overLenNames: string[];
-  threshold: number;
-  multi: boolean;
-  classifyScope?: ClassifyScope;
-  scopeOrigTag?: number;
-  origGroupOptions?: OrigGroupOption[];
-  selectedInspectCount?: number;
-  scopeTargetStats?: { total: number; withVideos: number };
-  otherAccounts?: StoredAccountEntry[];
-  candidates: CandidateItem[];
-  selectedGroups: string[];
-  keepBase: boolean;
-  staleNotice: { count: number; names: string[] };
-  hasUps: boolean;
-  initialTab?: 'manual' | 'auto' | 'preset';
-  initialTextEditMode?: boolean;
-  board?: CategoryBoardController;
-}>();
+const props = withDefaults(
+  defineProps<{
+    catText: string;
+    parsedCategories: CategoryDef[];
+    overLenNames: string[];
+    threshold: number;
+    multi: boolean;
+    classifyScope?: ClassifyScope;
+    scopeOrigTag?: number;
+    origGroupOptions?: OrigGroupOption[];
+    selectedInspectCount?: number;
+    scopeTargetStats?: { total: number; withVideos: number };
+    otherAccounts?: StoredAccountEntry[];
+    candidates: CandidateItem[];
+    selectedGroups: string[];
+    keepBase: boolean;
+    staleNotice: { count: number; names: string[] };
+    hasUps: boolean;
+    initialTab?: 'manual' | 'auto' | 'preset';
+    initialTextEditMode?: boolean;
+    board?: CategoryBoardController;
+  }>(),
+  {
+    initialTextEditMode: undefined,
+  }
+);
 
 const emit = defineEmits<{
   'update:catText': [v: string];
@@ -58,7 +64,14 @@ const emit = defineEmits<{
 }>();
 
 const tab = ref<'manual' | 'auto' | 'preset'>(props.initialTab ?? 'manual');
-const textEditMode = ref(Boolean(props.initialTextEditMode));
+const textEditMode = ref(
+  props.initialTextEditMode !== undefined
+    ? Boolean(props.initialTextEditMode)
+    : readUiPreferences().textEditMode
+);
+watch(textEditMode, (v) => {
+  updateUiPreferences({ textEditMode: v });
+});
 const minCoverage = ref(2);
 const minCoverageDirty = ref(false);
 const pickedPresets = ref<string[]>(['游戏', '动画', '科技数码', '音乐', '美食', '生活']);

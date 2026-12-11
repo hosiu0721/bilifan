@@ -28,6 +28,7 @@ import {
   type ClassifyScope,
 } from './classifierHelpers.js';
 import { useCategoryBoard } from './useCategoryBoard.js';
+import { readUiPreferences, watchClassifierPrefs } from './uiPreferences.js';
 
 export type { ClassifyScope };
 
@@ -40,15 +41,18 @@ export function useClassifier(
   host: HostEnv,
   notify: (msg: string, level?: 'info' | 'ok' | 'warn' | 'err') => void
 ) {
+  const initialPrefs = readUiPreferences();
   const catText = ref('');
-  const threshold = ref(0.3);
-  const multi = ref(true);
-  const goneMode = ref<'group' | 'last'>('group');
-  const classifyScope = ref<ClassifyScope>('all');
+  const threshold = ref(initialPrefs.threshold);
+  const multi = ref(initialPrefs.multi);
+  const goneMode = ref<'group' | 'last'>(initialPrefs.goneMode);
+  const classifyScope = ref<ClassifyScope>(initialPrefs.classifyScope);
   const scopeOrigTag = ref<number>(0);
   const candidates = ref<CandidateItem[]>([]);
   const selectedGroups = ref<string[]>([]);
-  const keepBase = ref(true);
+  const keepBase = ref(initialPrefs.keepBase);
+
+  watchClassifierPrefs({ threshold, multi, goneMode, classifyScope, keepBase });
 
   const results = ref<ClassifyResult[]>([]);
   const groups = ref<ClassifyGroup[]>([]);

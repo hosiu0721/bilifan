@@ -4,6 +4,7 @@ import { MAX_NAME_LEN } from '@bilifan/core';
 import type { CategoryDef } from '@bilifan/host-contract';
 import { getDisplayKeywords } from '../composables/categoryBoardOps.js';
 import type { CategoryBoardController } from '../composables/useCategoryBoard.js';
+import ClearCategoriesModal from './ClearCategoriesModal.vue';
 
 const props = defineProps<{
   categories: CategoryDef[];
@@ -34,7 +35,6 @@ const selectedForMerge = ref<string[]>([]);
 const mergeTargetName = ref('');
 const mergeNameEdited = ref(false);
 const clearConfirmOpen = ref(false);
-const alsoClearManual = ref(false);
 
 const lastMergeInfo = computed(() => props.board?.lastMergeInfo.value ?? null);
 const canUndo = computed(() => Boolean(props.board?.canUndo.value));
@@ -221,10 +221,9 @@ function confirmMerge(): void {
   mergeMode.value = false;
 }
 
-function confirmClear(): void {
-  emit('clearCategories', alsoClearManual.value);
+function confirmClear(alsoManual: boolean): void {
+  emit('clearCategories', alsoManual);
   clearConfirmOpen.value = false;
-  alsoClearManual.value = false;
 }
 
 onUnmounted(() => {
@@ -250,7 +249,7 @@ onUnmounted(() => {
           v-if="categories.length > 0 && !mergeMode"
           type="button"
           class="bf-btn bf-btn-ghost bf-btn-xs"
-          @click="clearConfirmOpen = true; alsoClearManual = false"
+          @click="clearConfirmOpen = true"
         >
           清空全部分类
         </button>
@@ -427,19 +426,12 @@ onUnmounted(() => {
       </button>
     </div>
 
-    <div v-if="clearConfirmOpen" class="bf-notice-bar bf-clear-confirm" role="alertdialog" aria-label="清空分类确认">
-      <div class="bf-clear-confirm-body">
-        <strong>确认清空当前全部分类标准吗？</strong>
-        <label class="bf-check">
-          <input v-model="alsoClearManual" type="checkbox" />
-          同时清空本地手动修改过的分类归属与当前分类结果
-        </label>
-      </div>
-      <div class="bf-actions-inline">
-        <button type="button" class="bf-btn bf-btn-danger bf-btn-xs" @click="confirmClear">确认清空</button>
-        <button type="button" class="bf-btn bf-btn-ghost bf-btn-xs" @click="clearConfirmOpen = false">取消</button>
-      </div>
-    </div>
+    <ClearCategoriesModal
+      :open="clearConfirmOpen"
+      :category-count="categories.length"
+      @confirm="confirmClear"
+      @cancel="clearConfirmOpen = false"
+    />
 
     <div
       v-if="dragging?.active"

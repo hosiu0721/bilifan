@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import type { CategoryDef, ClassifyResult } from '@bilifan/host-contract';
 import {
   buildWebAiPrompt,
@@ -15,6 +15,11 @@ import {
   exportWebAiShardsViaPlatform,
   type GeneratedShardItem,
 } from '../composables/webAiExportHelper.js';
+import {
+  readUiPreferences,
+  updateUiPreferences,
+  type WebAiExportScope,
+} from '../composables/uiPreferences.js';
 
 const props = defineProps<{
   results: ClassifyResult[];
@@ -30,9 +35,17 @@ const emit = defineEmits<{
 }>();
 
 const host = useHost();
+const initialPrefs = readUiPreferences();
 const expanded = ref(false);
-const exportScope = ref<'unclassified' | 'filtered' | 'selected'>('unclassified');
-const shardSize = ref(80);
+const exportScope = ref<WebAiExportScope>(initialPrefs.exportScope);
+const shardSize = ref(initialPrefs.shardSize);
+
+watch([exportScope, shardSize], ([nextScope, nextSize]) => {
+  updateUiPreferences({
+    exportScope: nextScope,
+    shardSize: clampWebAiShardSize(nextSize),
+  });
+});
 const exporting = ref(false);
 const promptText = ref('');
 const showPromptFallback = ref(false);
@@ -45,7 +58,10 @@ const allowedNames = computed(() =>
   props.categories.map((c) => c.name.trim()).filter((n) => n && !UNCLASSIFIED.has(n))
 );
 
+const allNonGoneCount = computed(() => props.results.filter((r) => !r.gone).length);
+
 const scopeTargets = computed<ClassifyResult[]>(() => {
+  if (exportScope.value === 'all') return props.results.filter((r) => !r.gone);
   if (exportScope.value === 'filtered') return props.filtered;
   if (exportScope.value === 'selected') {
     const picked = props.selectedMids ?? new Set<number>();
@@ -236,6 +252,7 @@ function handleAdopt(): void {
           <span class="bf-muted">导出范围</span>
           <select v-model="exportScope">
             <option value="unclassified">当前未分类</option>
+            <option value="all">全部 UP（不含已注销，{{ allNonGoneCount }}）</option>
             <option value="filtered">当前筛选列表（{{ filtered.length }}）</option>
             <option value="selected">数据检查勾选（{{ selectedMids?.size ?? 0 }}）</option>
           </select>
